@@ -109,11 +109,24 @@ def fresh(tmp, state_ai_fail=None):
     for d in ("data", "prompts"):
         shutil.rmtree(os.path.join(tmp, d), ignore_errors=True)
         shutil.copytree(os.path.join(ROOT, d), os.path.join(tmp, d))
+    # every scenario starts from a clean report state: a real failure in the repository's live files must not leak in
+    p = os.path.join(tmp, "data", "state.json")
+    st = json.load(open(p, encoding="utf-8"))
+    st.pop("ai_fail", None)
+    st.pop("ai_tries", None)
     if state_ai_fail is not None:
-        p = os.path.join(tmp, "data", "state.json")
-        st = json.load(open(p, encoding="utf-8"))
         st["ai_fail"] = state_ai_fail
-        json.dump(st, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+    json.dump(st, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+    # the last successful report is pinned to 13 November 2026, before the fake clock's days (16-17 November)
+    dp = os.path.join(tmp, "data.json")
+    dd = json.load(open(dp, encoding="utf-8"))
+    dd["ai"]["latest"]["date"] = "2026-11-13"
+    dd["ai"]["latest"]["generated_utc"] = "2026-11-13T14:07:02+00:00"
+    json.dump(dd, open(dp, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))  # as the platform writes it
+    sp = os.path.join(tmp, "status.json")
+    ss = json.load(open(sp, encoding="utf-8"))
+    (ss.get("sources") or {}).pop("ai", None)
+    json.dump(ss, open(sp, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
 
 
 def msg(text, stop="end_turn"):
@@ -369,6 +382,26 @@ def test_schema(tmp, F):
     check(json.load(open("data.json", encoding="utf-8"))["ai"]["latest"].get("structured") is False, "schema: the report records that it was written as free text")
 
 
+def test_nowcast_cot(tmp, F):
+    """تقدير COT المخفي: الاتجاه وحده ودقته المقيسة، بلا حجم ولا احتمال (30 نوفمبر 2026)."""
+    fresh(tmp)
+    CLOCK[0] = at(16, 14, 7)
+    r = F.nowcast_cot(json.load(open("data.json", encoding="utf-8")))
+    check(r is not None and "track_record_104w" in r, "cot nowcast: returns a record with its track record")
+    flat = json.dumps(r)
+    check(not any(k in flat for k in ("net_estimate", "net_change_contracts", "p_net_long_reduced", "error_1sd")),
+          "cot nowcast: no size, error band or probability is given")
+    tr = r["track_record_104w"]
+    check(tr["price_sign_hit_rate"] is not None and 0 <= tr["price_sign_hit_rate"] <= 1 and 90 <= tr["weeks"] <= 104,
+          f"cot nowcast: hit rate of the price-sign rule over the last 104 weeks ({tr})")
+    nc = r.get("nowcast")
+    check(nc is None or nc["direction"] in ("net long increased", "net long reduced", "unclear"),
+          f"cot nowcast: direction only ({nc})")
+    if nc:
+        dp = r["inputs"]["price_change_pct"]
+        check((dp > 0) == (nc["direction"] == "net long increased"), "cot nowcast: direction follows the sign of the price change")
+
+
 def main():
     tmp, F, G = setup()
     try:
@@ -379,6 +412,7 @@ def main():
         test_kinds_and_leaks(tmp, F)
         test_guard(tmp, F, G)
         test_schema(tmp, F)
+        test_nowcast_cot(tmp, F)
         check(NET == [], f"network: no HTTP request left the test ({len(NET)} attempted: {NET[:3]})")
     finally:
         os.chdir(ROOT)
