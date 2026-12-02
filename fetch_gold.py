@@ -3281,60 +3281,41 @@ def nowcast_real_yield(d):
 
 
 def nowcast_cot(d):
-    """تقدير تقرير COT القادم قبل صدوره: تغيّر صافي Long لدى Managed Money من ثلاثاء إلى ثلاثاء يُقدَّر من
-    حركة السعر وتغيّر Open Interest. التدريب على 3 سنوات من الأسابيع، والتطبيق على CME اليومي منذ آخر ثلاثاء."""
+    """تقدير اتجاه تقرير COT القادم قبل صدوره: الاتجاه وحده، بإشارة تغيّر سعر الذهب منذ آخر ثلاثاء.
+    قِيس في 30 نوفمبر 2026 على 104 أسابيع خارج العيّنة: انحدار على السعر وتغيّر OI أصاب الاتجاه بنسبة 0.67، وهي نسبة
+    قاعدة «إشارة السعر» نفسها، وخطأ الحجم فيه (±13 ألف عقد) أكبر من تذبذب التغيّر الأسبوعي نفسه (10.5 ألف). لذلك لا
+    يُعطى النموذج حجمًا ولا احتمالًا، بل الاتجاه ودقته المقيسة حيًّا على آخر 104 أسابيع."""
     daily = load(PRICES_OUT, {}).get("daily") or []
     mm = (d.get("cot_disagg") or {}).get("mm") or []
-    oi_w = {r[0]: r[4] for r in d.get("noncomm") or []}
     od = d.get("oi_daily") or []
-    if len(mm) < 300 or not daily:
+    if len(mm) < 110 or not daily:
         return None
     px = lambda x: _price_at(daily, x)
     rows = []
     for a, b in zip(mm, mm[1:]):
-        if a[0] in oi_w and b[0] in oi_w and px(a[0]) and px(b[0]):
-            rows.append(((b[1] - b[2]) - (a[1] - a[2]), (px(b[0]) / px(a[0]) - 1) * 100, oi_w[b[0]] - oi_w[a[0]]))
-    W = 156
-    if len(rows) < W + 60:
-        return None
-    hits = n = 0
-    errs = []
-    for i in range(len(rows) - 104, len(rows)):          # آخر سنتين، خارج العيّنة
-        fw = _ols(rows[i - W:i])
-        if not fw:
-            continue
-        f = fw[0] + fw[1] * rows[i][1] + fw[2] * rows[i][2]
-        errs.append(rows[i][0] - f)
-        n += 1
-        hits += (f > 0) == (rows[i][0] > 0)
-    fit = _ols(rows[-W:])
-    sd = statistics.pstdev(errs) if errs else None
+        if px(a[0]) and px(b[0]):
+            rows.append(((b[1] - b[2]) - (a[1] - a[2]), px(b[0]) / px(a[0]) - 1))
+    last = [r for r in rows[-104:] if r[0] != 0 and r[1] != 0]
+    hit = sum((r[0] > 0) == (r[1] > 0) for r in last) / len(last) if last else None
     t0 = mm[-1][0]
     t1 = (dt.date.fromisoformat(t0) + dt.timedelta(days=7)).isoformat()
     later = [r for r in od if t0 < r[0] <= t1]
     base = next((r for r in od if r[0] == t0), None)
     last_px_day = max((r[0] for r in daily if t0 < r[0] <= t1), default=None)
-    if not fit or not last_px_day:
-        return {"last_cot_week_ending": t0, "nowcast": None, "note": "no price data since the last COT week yet"}
+    out = {"last_cot_week_ending": t0, "next_cot_week_ending": t1, "managed_money_net_last": mm[-1][1] - mm[-1][2],
+           "method": "direction only: same sign as the gold price change since the last COT Tuesday",
+           "track_record_104w": {"price_sign_hit_rate": round(hit, 2) if hit is not None else None, "weeks": len(last),
+                                 "note": "a regression on price and open interest had the same hit rate and a size error "
+                                         "larger than the weekly change itself, so no size or probability is given"}}
+    if not last_px_day:
+        return {**out, "nowcast": None, "note": "no price data since the last COT week yet"}
     dp = (px(last_px_day) / px(t0) - 1) * 100
     doi = (later[-1][1] - base[1]) if (later and base) else None
-    if doi is None:                                       # بدون OI يومي: نموذج السعر وحده
-        fit = _ols([(r[0], r[1]) for r in rows[-W:]])
-        f = fit[0] + fit[1] * dp
-    else:
-        f = fit[0] + fit[1] * dp + fit[2] * doi
-    net0 = mm[-1][1] - mm[-1][2]
-    p_down = _p_below_zero(f, sd)
-    return {"last_cot_week_ending": t0, "next_cot_week_ending": t1, "managed_money_net_last": net0,
-            "inputs": {"price_change_pct": round(dp, 2), "price_through": last_px_day,
-                       "cme_oi_change": doi, "oi_through": later[-1][0] if later else None},
-            "nowcast": {"net_change_contracts": int(round(f)), "net_estimate": int(round(net0 + f)),
-                        "error_1sd_contracts": int(round(sd)) if sd else None,
-                        "p_net_long_reduced": round(p_down, 2) if p_down is not None else None,
-                        "covers_full_week": bool(last_px_day >= t1)},
-            "method": "Managed Money weekly net change regressed on gold price change and open-interest change (3 years)",
-            "track_record_104w": {"direction_hit_rate": round(hits / n, 2) if n else None,
-                                  "error_1sd_contracts": int(round(sd)) if sd else None}}
+    out["inputs"] = {"price_change_pct": round(dp, 2), "price_through": last_px_day,
+                     "cme_oi_change": doi, "oi_through": later[-1][0] if later else None}
+    out["nowcast"] = {"direction": "net long increased" if dp > 0 else "net long reduced" if dp < 0 else "unclear",
+                      "covers_full_week": bool(last_px_day >= t1)}
+    return out
 
 
 def nowcast_central_banks(d):
