@@ -33,3 +33,4 @@ jobs:
           pip install requests          # fetch_gold.py يستوردها في أعلاه؛ الاختبار نفسه لا يتصل بالشبكة
           python tests/test_track.py
           python tests/test_report.py
+          node tests/middleware_test.mjs      # تسجيل الدخول (Node المثبت في ubuntu-latest)
