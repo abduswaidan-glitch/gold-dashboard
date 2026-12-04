@@ -1572,12 +1572,15 @@ def direction_filter(d, now=None):
                        for k, v in sorted(stage_h.items())}}
     swing = [{"days": h, "usd": round(su * math.sqrt(h), 1), "lo": round(c - su * math.sqrt(h), 1),
               "hi": round(c + su * math.sqrt(h), 1), "cover": _pct(swing_cov[h])} for h in FILTER_SWING]
+    # لقطة GEX متوقفة (gex.stale، من 4 ديسمبر): مستوياتها تخرج من القائمة المعروضة والمناطق وسطر TradingView حتى تتجدد.
+    # مدخل التقييم (cur.levels) لا يتغير: إخراجها من التقييم قرار لصاحب المنصة
+    shown = [x for x in levels if not (g.get("stale") and x["id"] in LV_GROUPS["gex"])]
     return {"asof": days[i], "close": round(c, 2), "day_ret": round(lr[i] * 100, 2), "z": cur["z"],
             "ma200": round(m200, 1), "ma50": round(m50, 1), "mom120": round(mom120, 1), "above200": above,
             "regime": regime, "signal": signal, "bucket": ("down" if dn else "up") + "_" + ("above" if above else "below"),
             "sigma_pct": round(sig * 100, 2), "sigma_usd": round(su, 1), "bands": bands,
-            "levels": sorted(levels, key=lambda x: -x["v"]), "gex": gex, "invalidation": inval, "stages": stages,
-            "zones": level_zones(levels, c, su),
+            "levels": sorted(shown, key=lambda x: -x["v"]), "gex": gex, "invalidation": inval, "stages": stages,
+            "zones": level_zones(shown, c, su),
             "swing": swing, "regime_up10": {k: {"n": len(v), "up10": _pct(v)} for k, v in reg10.items()},
             "stats": {"buckets": stats, "base_up1": _pct(base), "edge_eras": eras, "since": days[250]},
             "track": score_filter(cur, days, px, bars)}
@@ -3796,8 +3799,8 @@ AI_REPORT_SCHEMA = _obj({
 
 class ClaudeHTTPError(RuntimeError):
     def __init__(self, status, text):
-        super().__init__(f"Claude API HTTP {status}: {text[:200]}")
         self.status = status
+        self.body = str(text)            # الجسم الخام للفحص داخل الكود فقط (مثل رفض التخزين المؤقت)؛ لا يُطبع ولا يُنشر
         # نوع الخطأ (error.type) ورمزه (error.details.error_code) من الـ API: قيمتان ثابتتان من قائمة معروفة، لا الرسالة.
         # يُقبل فقط ما كان حروفًا صغيرة وشرطة سفلية، فلا يمر منه حرف من نص حرّ إلى الملفات العامة.
         err = {}
@@ -3813,6 +3816,9 @@ class ClaudeHTTPError(RuntimeError):
         self.etype = et
         code = str((err.get("details") or {}).get("error_code") or "") if isinstance(err.get("details"), dict) else ""
         self.code = code if re.fullmatch(r"[a-z_]{1,60}", code) else ""
+        # نص الاستثناء = الحالة والنوع والرمز فقط (من 4 ديسمبر): str(e) وrepr(e) يصلان إلى سجل Actions العام وإلى status.json
+        # من مسارات لا تمر بـ _ai_failure (جلب WGC و13F والترجمة وملاحظة التموضع)، فلا يحملان شيئًا من جسم الخطأ
+        super().__init__(f"Claude API HTTP {self.tag()}")
 
     def tag(self):
         """«400 invalid_request_error» أو «429 rate_limit_error/enforced_spend_limit_reached»: آمن للنشر."""
@@ -4065,7 +4071,7 @@ def ai_report(data, prev, new_major, releases):
                 raise                                # خطأ خادم أو ضغط: نعيد المحاولة في التشغيل التالي بدل تكرار طلب مكلف
             resp = None
             rejected[e.tag()] = rejected.get(e.tag(), 0) + 1
-            if use_cache and "cach" in str(e).lower():
+            if use_cache and "cach" in e.body.lower():
                 use_cache = False                    # التخزين المؤقت مرفوض: نعيد نفس المحاولة بدونه
                 log("AI request: caching rejected, retrying without it:", _ai_failure(e)[1])
                 continue

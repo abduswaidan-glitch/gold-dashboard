@@ -200,7 +200,7 @@ def faults():
     now = dt.datetime.now(dt.timezone.utc)
     rows, hard = [], []
     for name, v in sorted((S.get("sources") or {}).items()):
-        if v.get("ok", True) or v.get("skipped"):
+        if v.get("ok", True):            # من 4 ديسمبر: المصدر الفاشل يُحسب ولو تخطاه التشغيل (skipped = غير مستحق، يحمل آخر حالة)
             continue
         last = v.get("last_ok")
         # التقرير اليومي يحمل failed_since: مدة فشله تُقاس من أول فشل، لأن آخر نجاح له عمره يوم كامل بطبيعته

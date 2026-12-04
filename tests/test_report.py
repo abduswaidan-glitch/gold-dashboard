@@ -329,6 +329,15 @@ def test_http_detail(tmp, F):
         check(want in err, f"http detail: {status}: the published error keeps status, type and code ({want!r} in {err!r})")
         check(len(err) <= 140, f"http detail: {status}: the error fits the page's 140-character line ({len(err)})")
         check(not leaked(published(), raw), f"http detail: {status}: no server message in the log, status.json, state.json or data.json")
+    for status, raw, want in cases:
+        e = F.ClaudeHTTPError(status, raw)
+        check(SECRET_API not in str(e) + repr(e) and "message" not in str(e),
+              f"http detail: {status}: str(e) and repr(e) carry no text from the error body ({str(e)!r})")
+    fresh(tmp)
+    ai, st, n = run(F, at(16, 14, 7), F.ClaudeHTTPError(400, body("invalid_request_error", message="prompt caching is not supported " + SECRET_API)))
+    check(any("caching rejected" in x for x in LOGS) and n == 9,
+          f"http detail: a caching rejection is still read from the body and retried without caching (requests {n})")
+    check(not leaked(published(), SECRET_API), "http detail: the caching rejection leaves no body text in the log or published files")
     e = F.ClaudeHTTPError(429, body("rate_limit_error", "enforced_spend_limit_reached"))
     check(F._ai_failure(e) == ("http", "http: 429 rate_limit_error/enforced_spend_limit_reached"),
           f"http detail: a 429 that is raised at once carries its type and code ({F._ai_failure(e)})")
@@ -353,12 +362,22 @@ def test_gex_stale(tmp, F):
         check(False, "gex stale: the repository copy of data.json has a GEX snapshot with a session")
         return
     day = real_dt.date.fromisoformat(ses)
+    fl = os.path.join("data", "filter_log.json")                   # سجلات ما بعد اللقطة تُحذف: سجل اليوم يُكتب من هذا التشغيل
+    json.dump([e for e in json.load(open(fl, encoding="utf-8")) if e["date"] <= ses], open(fl, "w", encoding="utf-8"), ensure_ascii=False)
     late = real_dt.datetime.combine(day + real_dt.timedelta(days=14), real_dt.time(22, 7, 1), UTC)
     run(F, FakeDT(late.year, late.month, late.day, 22, 7, 1, tzinfo=UTC), F.ClaudeHTTPError(400, '{"error":{"type":"invalid_request_error"}}'))
     d = json.load(open("data.json", encoding="utf-8"))
     st = (d.get("gex") or {}).get("stale") or {}
     check(st.get("session") == ses and st.get("weekdays", 0) >= 9, f"gex stale: two weeks later data.json marks the snapshot stopped ({st})")
     check(((d.get("direction_filter") or {}).get("gex") or {}).get("stale") == st, "gex stale: the direction filter carries the same mark")
+    GX = set(F.LV_GROUPS["gex"])
+    df = d.get("direction_filter") or {}
+    ids = {x["id"] for x in df.get("levels") or []} | {m for z in df.get("zones") or [] for m in z.get("members") or []}
+    check(not ids & GX, f"gex stale: no GEX level in the shown levels or zones ({sorted(ids & GX)})")
+    check("ZG=" not in str(df.get("tv_code")) and "CW=" not in str(df.get("tv_code")), "gex stale: the TradingView line carries no GEX level")
+    rec = {e["date"]: e for e in json.load(open(os.path.join("data", "filter_log.json"), encoding="utf-8"))}.get(df.get("asof")) or {}
+    check(any(lid == "zero_gamma" for lid, _ in rec.get("levels") or []),
+          "gex stale: the scoring record keeps its levels unchanged (excluding them from scoring is the owner's decision)")
     dg = (F.ai_digest(d).get("gld_options_gamma") or {}).get("stale") or {}
     check(dg.get("session") == ses and "STOPPED" in dg.get("note", ""), "gex stale: the report digest tells the model the GEX is from an old session")
     # لقطة حديثة: العلم القديم يُزال
@@ -370,6 +389,8 @@ def test_gex_stale(tmp, F):
     run(F, FakeDT(nxt.year, nxt.month, nxt.day, 22, 7, 1, tzinfo=UTC), F.ClaudeHTTPError(400, '{"error":{"type":"invalid_request_error"}}'))
     d = json.load(open("data.json", encoding="utf-8"))
     check("stale" not in (d.get("gex") or {}), "gex stale: a snapshot from the previous session is not marked, and an old mark is removed")
+    ids = {x["id"] for x in (d.get("direction_filter") or {}).get("levels") or []}
+    check("zero_gamma" in ids, f"gex stale: a fresh snapshot still gives Zero Gamma and the walls ({sorted(ids & set(F.LV_GROUPS['gex']))})")
 
 
 def test_guard(tmp, F, G):
@@ -392,6 +413,11 @@ def test_guard(tmp, F, G):
     CLOCK[0] = at(17, 14, 30)
     rows, hard = G.faults()
     check(hard == ["ai"], f"guard: failing for more than 24 hours since the first failure is a violation (hard: {hard})")
+    S = json.load(open("status.json", encoding="utf-8"))
+    S["sources"]["gex"] = {"ok": False, "skipped": True, "last_ok": "2026-11-14T21:07:01+00:00", "error": "HTTP 403"}
+    json.dump(S, open("status.json", "w", encoding="utf-8"), ensure_ascii=False)
+    rows, hard = G.faults()
+    check("gex" in hard, f"guard: a source failing for days counts even when this run skipped it (hard: {hard})")
     C = G.code_consts()
     lock = G.LOCK.search(G.rd(G.CONST, ""))
     check(bool(lock) and lock.group(1) == G.scoring_fingerprint(C), "guard: the scoring lock is untouched")
