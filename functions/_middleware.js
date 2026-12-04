@@ -2,6 +2,12 @@
 // الاسم وكلمة المرور من أسرار المشروع في Cloudflare فقط (BASIC_USER وBASIC_PASS): لا يُكتبان في أي ملف.
 // إن غاب أحدهما يُغلق الموقع (503) بدل أن يُفتح بلا حماية.
 const REALM = 'gold';
+// حد المحاولات (قرار صاحب المنصة 4 ديسمبر: 5): بعد 5 محاولات خاطئة من العنوان نفسه يُقفل الدخول منه LOCK_SECONDS،
+// حتى بكلمة المرور الصحيحة. العدّاد في Workers KV (ربط AUTH_KV) لأن قواعد WAF المجانية لا تغطي *.pages.dev
+// ولا تعدّ الردود الفاشلة وحدها. KV متسق في النهاية (نحو 60 ثانية بين المواقع)، فالحد تقريبي لا دقيق.
+// فتح القفل يدويًا: حذف المفتاح fail:<IP> من AUTH_KV (لا يحتاج كلمة المرور).
+const MAX_FAILS = 5;
+const LOCK_SECONDS = 900;
 const enc = new TextEncoder();
 
 async function digest(s) {
@@ -37,10 +43,27 @@ export async function onRequest(context) {
   if (!user || !pass) {
     return new Response('Site locked: credentials are not configured', { status: 503, headers: { 'Cache-Control': 'no-store' } });
   }
-  const cred = parse(context.request.headers.get('Authorization'));
+  const kv = context.env.AUTH_KV;
+  if (!kv) {   // بلا عدّاد يصير التخمين بلا حد: يُغلق الموقع كما يُغلق حين تغيب كلمة المرور
+    return new Response('Site locked: attempt counter is not configured', { status: 503, headers: { 'Cache-Control': 'no-store' } });
+  }
+  const key = 'fail:' + (context.request.headers.get('CF-Connecting-IP') || 'unknown');
+  const fails = parseInt((await kv.get(key)) || '0', 10) || 0;
+  if (fails >= MAX_FAILS) {
+    return new Response('Too many failed attempts. Try again later.', {
+      status: 429, headers: { 'Retry-After': String(LOCK_SECONDS), 'Cache-Control': 'no-store' },
+    });
+  }
+  const header = context.request.headers.get('Authorization');
+  if (!header) return deny();   // أول طلب من المتصفح بلا اعتماد: تحدٍّ فقط، لا يُحسب محاولة
+  const cred = parse(header);
   // كلا الفحصين يُحسبان دائمًا: الزمن لا يكشف أيهما أخطأ
   const ok = cred && (await same(cred[0], user)) & (await same(cred[1], pass));
-  if (!ok) return deny();
+  if (!ok) {
+    await kv.put(key, String(fails + 1), { expirationTtl: LOCK_SECONDS });
+    return deny();
+  }
+  if (fails) await kv.delete(key);   // دخول ناجح يصفّر العدّاد
   const res = await context.next();
   const out = new Response(res.body, res);
   out.headers.set('Cache-Control', 'private, no-store');   // لا تحفظ الصفحة ولا بياناتها في أي ذاكرة وسيطة مشتركة
