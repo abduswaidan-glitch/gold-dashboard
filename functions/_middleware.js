@@ -17,7 +17,7 @@ async function same(a, b) {
 }
 
 function parse(header) {
-  const m = /^Basic\s+([A-Za-z0-9+/=]+)$/.exec(header || '');
+  const m = /^Basic\s+([A-Za-z0-9+/=]+)$/i.exec(header || '');
   if (!m) return null;
   let raw;
   // atob يعطي بايتات؛ المتصفح يرسل UTF-8 (charset في التحدي)، فتُفك بايتاته كي تمر كلمة مرور فيها حروف عربية

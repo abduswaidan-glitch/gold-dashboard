@@ -17,6 +17,8 @@ check('correct credentials pass', r.status === 200 && (await r.text()) === 'page
 check('private cache header', r.headers.get('Cache-Control') === 'private, no-store');
 check('content type kept', r.headers.get('Content-Type') === 'text/html');
 
+r = await onRequest(ctx('basic ' + btoa(`${U}:${P}`)));   // RFC 7617: اسم المخطط لا يحسّ بحالة الأحرف
+check('lowercase scheme passes', r.status === 200);
 const A = 'ذهب-٢٠٢٦';   // كلمة مرور فيها حروف عربية: المتصفح يرسلها UTF-8
 r = await onRequest(ctx(basic(U, A), { BASIC_USER: U, BASIC_PASS: A }));
 check('non-ASCII password passes', r.status === 200);
