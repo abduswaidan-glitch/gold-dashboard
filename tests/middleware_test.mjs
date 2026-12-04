@@ -84,6 +84,13 @@ for (let k = 1; k <= 5; k++) await onRequest(ctx(basic(U, 'x')));
 await KV.delete('fail:203.0.113.7');
 r = await onRequest(ctx(basic(U, P)));
 check('manual unlock by deleting the key', r.status === 200);
+// طلب بلا عنوان IP يُرفض بلا عدّ، وطلب بلا اعتماد لا يقرأ العدّاد
+KV = fakeKV(); let reads = 0; const g = KV.get.bind(KV); KV.get = async (k) => { reads++; return g(k); };
+r = await onRequest(ctx(null));
+check('no credentials -> no KV read', r.status === 401 && reads === 0);
+n0 = reached;
+r = await onRequest({ env: { BASIC_USER: U, BASIC_PASS: P, AUTH_KV: KV }, request: { headers: new Headers({ Authorization: basic(U, P) }) }, next: async () => { reached++; return new Response('x'); } });
+check('no CF-Connecting-IP -> 400, not counted', r.status === 400 && reached === n0 && KV.m.size === 0);
 // بلا ربط KV يُغلق الموقع
 n0 = reached;
 r = await onRequest(ctx(basic(U, P), { BASIC_USER: U, BASIC_PASS: P }));

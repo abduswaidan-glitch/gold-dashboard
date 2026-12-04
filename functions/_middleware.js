@@ -47,15 +47,18 @@ export async function onRequest(context) {
   if (!kv) {   // بلا عدّاد يصير التخمين بلا حد: يُغلق الموقع كما يُغلق حين تغيب كلمة المرور
     return new Response('Site locked: attempt counter is not configured', { status: 503, headers: { 'Cache-Control': 'no-store' } });
   }
-  const key = 'fail:' + (context.request.headers.get('CF-Connecting-IP') || 'unknown');
+  const header = context.request.headers.get('Authorization');
+  if (!header) return deny();   // أول طلب من المتصفح بلا اعتماد: تحدٍّ فقط، لا يُحسب ولا يقرأ العدّاد
+  const ip = context.request.headers.get('CF-Connecting-IP');
+  // طلبات الحافة تحمل العنوان دائمًا؛ طلب بلا عنوان يُرفض بلا عدّ بدل عدّاد مشترك للجميع
+  if (!ip) return new Response('Bad request', { status: 400, headers: { 'Cache-Control': 'no-store' } });
+  const key = 'fail:' + ip;
   const fails = parseInt((await kv.get(key)) || '0', 10) || 0;
   if (fails >= MAX_FAILS) {
     return new Response('Too many failed attempts. Try again later.', {
       status: 429, headers: { 'Retry-After': String(LOCK_SECONDS), 'Cache-Control': 'no-store' },
     });
   }
-  const header = context.request.headers.get('Authorization');
-  if (!header) return deny();   // أول طلب من المتصفح بلا اعتماد: تحدٍّ فقط، لا يُحسب محاولة
   const cred = parse(header);
   // كلا الفحصين يُحسبان دائمًا: الزمن لا يكشف أيهما أخطأ
   const ok = cred && (await same(cred[0], user)) & (await same(cred[1], pass));
