@@ -1647,6 +1647,8 @@ ABOUT.gex = () => [
 const gexMk = g => { const m = (g || {}).market;
   if (m && m.session) return m.phase === 'rth' ? fStamp.format(new Date(m.utc)) : `${'إغلاق جلسة'} ${fDay.format(toDate(m.session))}`;
   return g && g.asof ? `${'وقت الجلب'} ${fStamp.format(new Date(g.asof))}` : ''; };
+/* gex.stale (fetch_gold.gex_stale): the snapshot missed 2+ weekdays, so every GEX number, "live" included, is from that session */
+const gexStale = g => (g || {}).stale ? `<span class="fresh stale">${'GEX متوقف: آخر لقطة من جلسة'} ${fDay.format(toDate(g.stale.session))}</span>` : '';
 R.gex = () => {
   const g = DATA.gex;
   let h = head('GEX على GLD: مستويات Gamma',
@@ -1657,10 +1659,11 @@ R.gex = () => {
   const r = g.gc_ratio, lvl = v => v == null ? '—' : `${r ? USD(v * r) : USD(v)}`, gld = v => v == null ? '' : `GLD ${bd(nf2.format(v))}`;
   const q = QUAD()[gexQuad(g)], mUSD = v => bd(sg(v) + '$' + nf0.format(Math.abs(v)) + 'M');
   const lv = g.live || {}, liveT = lv.total_m != null ? lv.total_m : null, tm = s => s ? fStamp.format(new Date(s)) : '';
+  if (g.stale) h += `<p class="warn">${gexStale(g)} ${'مصدر Cboe يفشل منذ تلك الجلسة. كل الأرقام هنا، ومنها Net GEX «الحي»، محسوبة من تلك اللقطة القديمة، لا من مراكز اليوم.'}</p>`;
   h += `<div class="brief gex-quad"><h3><span class="bias ${q[1]}">${q[0]}</span></h3><p>${q[2]}</p></div>`;
   const fig = (label, v, sub, c = '') => `<div class="fig"><h3>${label}</h3><div class="v ${c}">${v}</div><div class="sub">${sub}</div></div>`;
   h += `<div class="figs">
-    ${liveT != null ? fig('Net GEX عند سعر GC الحي', mUSD(liveT), `${liveT >= 0 ? 'موجب: تخميد' : 'سالب: تضخيم'} · GC ${bd(nf1.format(lv.price_gc))} · ${tm(lv.utc)}`, cls(liveT)) : ''}
+    ${liveT != null ? fig('Net GEX عند سعر GC الحي', mUSD(liveT), `${liveT >= 0 ? 'موجب: تخميد' : 'سالب: تضخيم'} · GC ${bd(nf1.format(lv.price_gc))} · ${tm(lv.utc)}${g.stale ? ` · ${'من لقطة'} ${fDay.format(toDate(g.stale.session))}` : ''}`, cls(liveT)) : ''}
     ${fig('Net GEX (لقطة GLD)', mUSD(g.total_m), `${'عند سعر GLD'} ${bd(nf2.format(g.spot))} · ${gexMk(g)}`, cls(g.total_m))}
     ${fig('السعر الحالي ≈ GC', lv.price_gc ? USD(lv.price_gc) : lvl(g.spot), lv.s_gld ? `GLD ≈ ${bd(nf2.format(lv.s_gld))}` : gld(g.spot))}
     ${fig('Zero Gamma (كل الاستحقاقات)', lvl(g.zero_all), g.zero_all == null ? 'لا يوجد انقلاب قريب' : gld(g.zero_all))}
@@ -1742,6 +1745,7 @@ function filterHTML(){
   const gx = f.gex, gxB = gx && (gx.regime === 'positive'
     ? ['neu', 'Gamma موجبة: حركة مخمَّدة، الحواف للارتداد']
     : ['mix', 'Gamma سالبة: حركة مضخَّمة، الكسر قد يمتد']);
+  if (gxB && gx.stale) gxB[1] += ` · ${'متوقفة منذ'} ${fDay.format(toDate(gx.stale.session))}`;
   const NM = {close: 'إغلاق آخر جلسة', ma200: 'MA200', ma50: 'MA50',
     pdh: 'أعلى الجلسة السابقة', pdl: 'أدنى الجلسة السابقة',
     pwh: 'أعلى الأسبوع السابق', pwl: 'أدنى الأسبوع السابق',
@@ -2163,7 +2167,7 @@ function renderMast(){
   const gx = DATA.gex;
   if (gx && gx.spot){ const qq = QUAD()[gexQuad(gx)];
     const gt = gx.live && gx.live.total_m != null ? gx.live.total_m : gx.total_m;
-    k.push(['GEX على GLD', `<em class="${cls(gt)}">${bd(sg(gt) + '$' + nf0.format(Math.abs(gt)) + 'M')}</em>`, qq[0]]); }
+    k.push(['GEX على GLD', `<em class="${cls(gt)}">${bd(sg(gt) + '$' + nf0.format(Math.abs(gt)) + 'M')}</em>`, gx.stale ? `<span class="fresh stale">${'متوقف منذ'} ${fDay.format(toDate(gx.stale.session))}</span>` : qq[0]]); }
   const cbs = (DATA.central_banks || {}).series || [];
   if (cbs.length > 1){ const a = cbs[cbs.length - 1], b = cbs[cbs.length - 2];
     k.push(['البنوك المركزية المُبلِّغة', TN0(a[1]), `<span class="${cls(a[1] - b[1])}">${sTN(a[1] - b[1])}</span> ${'آخر شهر'}`]); }
