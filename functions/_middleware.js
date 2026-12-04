@@ -20,7 +20,9 @@ function parse(header) {
   const m = /^Basic\s+([A-Za-z0-9+/=]+)$/.exec(header || '');
   if (!m) return null;
   let raw;
-  try { raw = atob(m[1]); } catch { return null; }
+  // atob يعطي بايتات؛ المتصفح يرسل UTF-8 (charset في التحدي)، فتُفك بايتاته كي تمر كلمة مرور فيها حروف عربية
+  try { raw = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(m[1]), (c) => c.charCodeAt(0))); }
+  catch { return null; }
   const i = raw.indexOf(':');
   return i < 0 ? null : [raw.slice(0, i), raw.slice(i + 1)];
 }

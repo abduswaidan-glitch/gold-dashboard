@@ -16,6 +16,12 @@ check('correct credentials pass', r.status === 200 && (await r.text()) === 'page
 check('private cache header', r.headers.get('Cache-Control') === 'private, no-store');
 check('content type kept', r.headers.get('Content-Type') === 'text/html');
 
+const A = 'ذهب-٢٠٢٦';   // كلمة مرور فيها حروف عربية: المتصفح يرسلها UTF-8
+r = await onRequest(ctx(basic(U, A), { BASIC_USER: U, BASIC_PASS: A }));
+check('non-ASCII password passes', r.status === 200);
+r = await onRequest(ctx('Basic ' + Buffer.from([0x74, 0x3a, 0xff, 0xfe]).toString('base64')));
+check('invalid UTF-8 -> 401', r.status === 401);
+
 for (const [name, auth] of [['no header', null], ['wrong password', basic(U, 'x')], ['wrong user', basic('x', P)],
     ['empty', basic('', '')], ['bearer', 'Bearer abc'], ['bad base64', 'Basic !!!'], ['no colon', 'Basic ' + btoa('abc')],
     ['password prefix', basic(U, P.slice(0, -1))]]) {
