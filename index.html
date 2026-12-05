@@ -1626,7 +1626,7 @@ function fedHTML(f){
 ABOUT.gex = () => [
   ['ماذا يعرض؟', 'خريطة Gamma لخيارات صندوق GLD، أكبر صندوق ذهب في العالم: Net GEX، وCall Wall وPut Wall، ومستوى Zero Gamma (الـ HVL) لكل الاستحقاقات ولأقرب استحقاق. ويظهر كل مستوى أيضًا بما يعادله على عقد الذهب GC.'],
   ['المصدر وطريقة الحساب', 'سلسلة خيارات GLD من Cboe مجانًا بتأخير 15 دقيقة. GEX لكل عقد = Gamma × Open Interest × 100 × السعر² × 1٪، والـ Calls موجبة والـ Puts سالبة (العرف المعتاد: المتعاملون Long Calls وShort Puts). Zero Gamma هو السعر الذي ينقلب عنده المجموع من سالب إلى موجب، بإعادة حساب Gamma بنموذج Black-Scholes. ما يعادل GC = مستوى GLD × (سعر GC ÷ سعر GLD).'],
-  ['كيف تقرؤه؟', 'أرقام محسوبة تُعرض كبيانات: Net GEX بإشارته وحجمه، والسعر الذي ينقلب عنده مجموع Gamma (Zero Gamma)، وسعرا التنفيذ بأكبر Gamma للـ Calls وللـ Puts (Call Wall وPut Wall). لا تُعرض هنا مستويات دعم أو مقاومة ولا تفسير لسلوك السعر عندها: اختبار هذه المستويات تاريخيًا لم يثبت ذلك.'],
+  ['كيف تقرؤه؟', 'أرقام محسوبة تُعرض كبيانات: Net GEX بإشارته وحجمه، والسعر الذي ينقلب عنده مجموع Gamma (Zero Gamma)، وسعرا التنفيذ بأكبر Gamma للـ Calls وللـ Puts (Call Wall وPut Wall). لا تُعرض هنا مستويات دعم أو مقاومة ولا تفسير لسلوك السعر عندها: اختُبرت هذه المستويات تاريخيًا فلم تصمد أكثر من مستويات عشوائية.'],
   ['الحدود', 'Open Interest يتحدث مرة يوميًا، فلا يرى هذا القسم تدفقات الحجم خلال الجلسة ولا 0DTE لحظيًا كما في الاشتراكات المدفوعة. افتراض مراكز المتعاملين قد يكون خاطئًا. GLD يتبع الذهب الفوري، والمعادل على GC تقريبي. نعرض المستويات المحسوبة فقط لا بيانات Cboe الخام. التحديث كل 3 ساعات تقريبًا في أيام العمل.'],
 ];
 /* GLD market time of the snapshot's inputs (gex.market), not the fetch time: in session its time, otherwise the session close */
@@ -1704,7 +1704,7 @@ function calendarHTML(){
 function filterHTML(){
   const f = DATA.direction_filter;
   if (!f || !f.bands) return '';
-  const st = f.stats || {}, bk = st.buckets || {}, tr = f.track || {}, su = f.sigma_usd, P = v => bd('$' + nf1.format(v));
+  const st = f.stats || {}, bk = st.buckets || {}, su = f.sigma_usd, P = v => bd('$' + nf1.format(v));
   const RG = {up: ['pos', 'نظام صاعد'], down: ['neg', 'نظام هابط'], mixed: ['mix', 'نظام مختلط']};
   const rg = RG[f.regime] || RG.mixed, e = bk.down_above || {};
   const sigB = f.signal === 'long_edge'
@@ -1747,51 +1747,8 @@ function filterHTML(){
     ${BK.filter(([k]) => bk[k]).map(([k, n]) => `<tr class="${k === f.bucket ? 'df-cur' : ''}"><td>${n}${k === f.bucket ? ` <span class="chip">${'الآن'}</span>` : ''}</td><td class="n">${pc(bk[k].up1)}</td><td class="n">${pc(bk[k].up5)}</td><td class="n">${bd(nf0.format(bk[k].n))}</td></tr>`).join('')}
     <tr><td class="muted">${'كل الجلسات'}</td><td class="n muted">${pc(st.base_up1)}</td><td></td><td class="n muted">${st.base_n ? bd(nf0.format(st.base_n)) : ''}</td></tr></tbody></table></div>
     ${er.length > 1 ? `<p class="df-line">${'ثبات القاعدة الوحيدة (جلسة هابطة فوق MA200)'}: ${er.map((x, i) => `${bd(x.from + (i === er.length - 1 ? '+' : '–' + (+er[i + 1].from - 1)))} → ${'الجلسة التالية'} ${vs(x.up1, x.n, x.base_up1, x.base_n)}${CM}${'بعد 10 جلسات'} ${vs(x.up10, x.n10 || x.n, x.base_up10, x.base_n10)}`).join(' · ')}</p>` : ''}
-    <h3 class="rv-title">${'التقييم اليومي'}</h3>`;
-  const c = tr.cover || {};
-  h += tr.scored ? `<p class="df-line">${`منذ ${fDay.format(toDate(tr.since))}: ${nf0.format(tr.scored)} جلسة مقيَّمة`} ·
-      ${f.bands.map(b => `±${bd(nf1.format(b.k) + 'σ')}: ${pc(c[String(b.k)])} <span class="muted">(${'المتوقع'} ${pc(b.cover)})</span>`).join(' · ')}
-      ${tr.edge_n ? ` · ${'ميزة Long أصابت'} ${pc(tr.edge_up1)} (${bd(nf0.format(tr.edge_n))})` : ''}</p>
-      ${tr.levels ? `<p class="df-line"><b>${'المستويات'}:</b> ${[['gex', 'GEX (Zero Gamma والـ Walls والـ Strikes)'], ['sigma', 'نطاقات σ'], ['prior', 'أعلى وأدنى سابق'], ['ma', 'MA50 / MA200'], ['vp', 'Volume Profile (POC / VAH / VAL)']].filter(([k]) => tr.levels[k]).map(([k, n]) => { const x = tr.levels[k];
-        return `${n}: ${x.touched ? `لُمست ${nf0.format(x.touched)} مرة، وصمدت ${nf0.format(x.held)}٪` : 'لم تُلمس بعد'}`; }).join(' · ')}</p>
-      <p class="df-line muted">${'«صمد» = لمسه السعر ثم أغلقت الجلسة على جهته الأصلية. مستويات GEX تستحق وزنًا إن صمدت أكثر من المستويات العادية بفارق واضح.'}</p>` : ''}`
-    : `<p class="empty">${'يبدأ التقييم بعد إغلاق الجلسة التالية: هل بقي الإغلاق داخل النطاقات؟ وهل صدقت الميزة حين ظهرت؟'}</p>`;
+`;
   return h + '</section>';
-}
-
-/* ---------- bias track record ---------- */
-const DIRS = () => ({up: ['↑', 'صعود', 'up'], flat: ['→', 'عرضي', 'flat'], down: ['↓', 'هبوط', 'down']});
-function trackHTML(){
-  const t = DATA.outlook_track, rows = t ? t.rows.slice().reverse() : [];
-  const D = DIRS(), B = BIAS();
-  let h = `<section class="ai-card track"><h3>${'سجل أداء الانحياز'}</h3>
-    <p class="explain">${'كل انحياز يُقارن بعد 14 يومًا بإغلاق الذهب (GC): صعود إن زاد أكثر من 2٪، وهبوط إن نقص أكثر من 2٪، وإلا عرضي. مقياس Brier من 0 (مثالي) إلى 2، والأقل أفضل. التوقعات اليومية تتداخل في أفق 14 يومًا، فالعيّنة الفعلية هي عدد النوافذ المستقلة لا عدد التوقعات: لا تُعرض المتوسطات قبل 13 نافذة (حكم أولي)، والحكم النهائي عند 26.'}</p>`;
-  if (!rows.length) return h + `<p class="empty">${'يبدأ السجل مع أول تقرير جديد، ويظهر أول تقييم بعد 14 يومًا منه.'}</p></section>`;
-  const s = t.summary;
-  /* the sample is the number of independent 14-day windows, not the number of overlapping daily forecasts: below the
-     preliminary threshold no average (hit rate, Brier) is shown, and no figure is coloured or compared with a "guess" */
-  const w = s.windows || 0, wb = s.windows_base || 0, need = s.windows_prelim || 13, fin = s.windows_final || 26;
-  const ready = w >= need && s.hit != null;                                   // the summary withholds averages below the threshold
-  const based = wb >= need && s.brier_base != null && s.brier_paired != null; // comparison with the base rate: its own windows
-  const dw = (s.direction || {}).windows || 0;
-  if (s.n || s.pending) h += `<div class="figs">
-    <div class="fig"><h3>${'توقعات مُقيَّمة'}</h3><div class="v">${bd(nf0.format(s.n || 0))}</div><div class="sub">${'بانتظار التقييم'}: ${bd(nf0.format(s.pending || 0))}</div></div>
-    <div class="fig"><h3>${'النوافذ المستقلة'}</h3><div class="v">${bd(nf0.format(w))}</div><div class="sub">${`منها ${nf0.format(wb)} بمعدل تاريخي · الحكم الأولي عند ${nf0.format(need)} والنهائي عند ${nf0.format(fin)}`}</div></div>
-    ${ready ? `<div class="fig"><h3>${'الانحياز أصاب'}</h3><div class="v">${bd(nf0.format(s.hit) + '%')}</div><div class="sub">${`من ${nf0.format(s.n)} توقعًا متداخلًا؛ خط الأساس قيد المراجعة`}</div></div>
-    <div class="fig"><h3>${'متوسط Brier'}</h3><div class="v">${bd(nf2.format(based ? s.brier_paired : s.brier))}</div><div class="sub">${based ? `${'المعدل التاريخي'}: ${bd(nf2.format(s.brier_base))} · ${`على ${nf0.format(s.n_base)} توقعًا لها معدل تاريخي`}` : `${`لا مقارنة بالمعدل التاريخي قبل ${nf0.format(need)} نافذة لها معدل (الآن ${nf0.format(wb)})`}`}</div></div>
-    <div class="fig"><h3>${'احتمال النتيجة الفعلية'}</h3><div class="v">${bd(nf0.format(s.p_outcome) + '%')}</div><div class="sub">${'متوسط ما أعطاه النموذج للنتيجة التي وقعت'}</div></div>` : ''}
-    ${ready && dw >= need && s.direction.hit !== undefined ? `<div class="fig"><h3>${'الميل حين تحرّك السعر أكثر من 2٪'}</h3><div class="v">${s.direction.hit == null ? '—' : bd(nf0.format(s.direction.hit) + '%')}</div><div class="sub">${`من ${nf0.format(s.direction.n_lean)} توقعًا في ${nf0.format(dw)} نافذة مستقلة`}</div></div>` : ''}</div>
-    <p class="muted">${!ready ? `عيّنة غير كافية للحكم: ${nf0.format(w)} من ${nf0.format(need)} نوافذ مستقلة. نسبة الإصابة ومتوسط Brier لا يُعرضان قبل ذلك، لأن قلة النوافذ تجعل أي نسبة مضلِّلة. نتيجة كل توقع في الجدول أدناه.`
-      : !based ? `لا حكم بالمهارة بعد: ${nf0.format(wb)} من ${nf0.format(need)} نوافذ مستقلة لها معدل تاريخي. الأرقام أعلاه وصف للسجل، لا دليل مهارة.`
-      : wb < fin ? `مؤشر أولي (${nf0.format(wb)} من ${nf0.format(fin)} نافذة لها معدل تاريخي). لا تلوين ولا حكم بالمهارة قبل حساب فاصل الثقة.`
-      : `بلغت العيّنة عتبة الحكم النهائي (${nf0.format(wb)} نافذة لها معدل تاريخي).`}</p>`;
-  h += `<div class="tablebox"><table data-hm="3"><thead><tr><th>${'التاريخ'}</th><th>${'الانحياز'}</th><th>${bd(`${D.up[0]} / ${D.flat[0]} / ${D.down[0]}`)}</th><th class="n">${'سعر البداية'}</th><th class="n">${'بعد 14 يومًا'}</th><th>${'النتيجة'}</th><th class="n">Brier</th></tr></thead><tbody>
-    ${rows.map(e => { const p = Object.fromEntries(e.dirs.map((d, i) => [d, e.p[i]])), r = e.result;
-      const due = new Date(toDate(e.base.date).getTime() + t.days * 864e5);
-      return `<tr><td>${fDay.format(toDate(e.date))}</td><td><span class="bias ${B[e.bias][0]} sm">${B[e.bias][1]}</span></td><td>${bd(`${p.up}% / ${p.flat}% / ${p.down}%`)}</td><td class="n">${USD(e.base.price)}</td>
-        ${r ? `<td class="n">${USD(r.price)} <span class="${cls(r.ret)}">${sPCT(r.ret)}</span></td><td><span class="${D[r.outcome][2]}">${D[r.outcome][0]} ${D[r.outcome][1]}</span> ${r.bias_hit ? '✓' : '✗'}</td><td class="n">${bd(nf2.format(r.brier))}</td>`
-          : `<td class="n muted" colspan="3">${'يُقيَّم في'} ${fDay.format(due)}</td>`}</tr>`; }).join('')}</tbody></table></div></section>`;
-  return h;
 }
 
 /* ---------- forced-selling (margin liquidation) monitor ---------- */
@@ -1873,7 +1830,7 @@ function aiIntro(){
       <div><h2>${'الملخص والتقرير'} <span class="ai-model"><!--a:model-->Claude Opus 5.5<!--/a--></span></h2><p>${'قراءة يومية تربط كل أقسام المنصة في صورة واحدة، يكتبها <!--a:model-->Claude Opus 5.5<!--/a--> كل يوم عمل الساعة <!--a:report_time-->9:00<!--/a--> بتوقيت نيويورك، قبل افتتاح السوق بنصف ساعة.'}</p></div></div>
     <div class="dossier-body">
       <section><h3>${'ما هذا القسم؟'}</h3>
-        <p>${'تقرير يومي يكتبه <!--a:model-->Claude Opus 5.5<!--/a--> من شركة Anthropic. يقرأ أحدث بيانات أقسام المنصة والتقويم الاقتصادي الأمريكي وعناوين الأخبار اللحظية، ويبحث في أخبار اليوم المؤثرة على الذهب، ثم يكتب ملخصًا سريعًا وتقريرًا مفصّلًا يبيّن أين تتفق البيانات وأين تتعارض، ويختم بانحيازه التحليلي وثلاثة احتمالات مقدّرة بالنسبة المئوية مع سبب كل احتمال.'}</p></section>
+        <p>${'تقرير يومي يكتبه <!--a:model-->Claude Opus 5.5<!--/a--> من شركة Anthropic. يقرأ أحدث بيانات أقسام المنصة والتقويم الاقتصادي الأمريكي وعناوين الأخبار اللحظية، ويبحث في أخبار اليوم المؤثرة على الذهب، ثم يكتب ملخصًا سريعًا وتقريرًا مفصّلًا يبيّن أين تتفق البيانات وأين تتعارض.'}</p></section>
       <section><h3>${'على أي بيانات يعتمد؟'}</h3>
         <p>${'حيازات الدول والبنوك المركزية (IMF)، ومراكز COT لأربع فئات مع مؤشر التطرف (CFTC)، وتسليمات COMEX بأسماء البنوك وخزائنها (CME)، وتدفقات صناديق GLD وIAU وGLDM (SPDR وiShares)، وحيازات المؤسسات الكبرى (SEC 13F)، وفرق EFP وعلاوة شنغهاي (COMEX ولندن وبورصة شنغهاي)، والعائد الحقيقي والدولار (FRED)، ومستويات Gamma لصندوق GLD (Cboe).'}</p></section>
       <section><h3>${'الأحداث والمصادر'}</h3>
@@ -1901,12 +1858,12 @@ R.ai = () => {
       ${(r.trigger || []).filter((t, i, a) => a.indexOf(t) === i && TRIG[t]).map(t => `<span class="chip">${'سبب التحديث'}: ${TRIG[t]}</span>`).join('')}</div>
     <h2>${esc(rep.headline || '')}</h2>
     <h3 style="margin:0 0 4px;font-size:15px">${'الملخص'}</h3>
-    <ul class="ai-summary">${(rep.summary || []).map(s => `<li>${esc(s)}</li>`).join('')}</ul>${outlookHTML(r, rep)}</article>`;
+    <ul class="ai-summary">${(rep.summary || []).map(s => `<li>${esc(s)}</li>`).join('')}</ul></article>`;
   const secs = rep.sections || [];
   if (secs.length) h += `<details class="ai-full"><summary>${'التقرير المفصّل'} <small class="muted">(${bd(nf0.format(secs.length))} ${'أقسام'})</small></summary>
     <div class="ai-grid">${secs.map(s => `<div class="ai-card"><h3>${esc(s.title)}</h3><p>${esc(s.body)}</p></div>`).join('')}</div></details>`;
-  // the filter and the track record come after the detailed report
-  h += `${filterHTML()}${trackHTML()}`;
+  // the direction filter comes after the detailed report
+  h += filterHTML();
   h += `<div class="ai-grid">
     <div class="ai-card"><h3>الأحداث المؤثرة</h3>${(rep.events || []).map(e => { const d = evDate(e), age = d ? Math.round((toDate(r.date) - toDate(d)) / 864e5) : null;
       const chip = d ? `<span class="ev-date${age > 2 ? ' old' : ''}" title="${e.date_from === 'page' ? 'تاريخ نشر الصفحة كما تعلنه هي' : e.date_from === 'url' ? 'التاريخ المكتوب في رابط المصدر' : 'تاريخ الخبر'}">${e.date_from ? 'نُشر ' : ''}${fDay.format(toDate(d))}${age === 0 ? ' · اليوم' : age === 1 ? ' · أمس' : age === 2 ? ' · قبل يومين' : age > 2 && age <= 10 ? ` · قبل ${bd(nf0.format(age))} أيام` : age > 10 ? ` · قبل ${bd(nf0.format(age))} يومًا` : ''}</span>` : '<span class="ev-date old">التاريخ غير معروف</span>';
@@ -1917,45 +1874,9 @@ R.ai = () => {
   const src = (r.sources || []).filter(s => safeUrl(s.url));
   if (src.length) h += `<div class="ai-card" style="margin-bottom:14px"><h3>${'مصادر البحث'}</h3><div class="ai-src">${src.map(s =>
     `<span>${esc(s.title || hostOf(s.url))} ${extLink(s.url)}</span>`).join('')}</div></div>`;
-  h += `<p class="disclaimer">${'محتوى تعليمي وليس نصيحة استثمارية. هذا التقرير مكتوب آليًا بالذكاء الاصطناعي وقد يحتوي أخطاء أو تفسيرات غير دقيقة، والانحياز والاحتمالات تقديرات تحليلية وليست توصيات؛ تحقّق من الأرقام في أقسامها قبل أي قرار.'}</p>`;
+  h += `<p class="disclaimer">${'محتوى تعليمي وليس نصيحة استثمارية. هذا التقرير مكتوب آليًا بالذكاء الاصطناعي وقد يحتوي أخطاء أو تفسيرات غير دقيقة؛ تحقّق من الأرقام في أقسامها قبل أي قرار.'}</p>`;
   return h;
 };
-
-/* the model's bias and its three scenarios, shown under the summary */
-const BIAS = () => ({bullish:['pos', 'صاعد'], bearish:['neg', 'هابط'],
-  neutral:['neu', 'محايد']});
-/* lean = P(up) − P(down): shows the tilt that a "neutral" label can hide */
-function leanHTML(o){
-  if (!o.dirs) return '';
-  const P = Object.fromEntries(o.dirs.map((d, i) => [d, +o.p[i] || 0])), x = (P.up || 0) - (P.down || 0);
-  const t = x >= 10 ? ['pos', 'ميل صعودي واضح']
-    : x >= 4 ? ['pos', 'ميل صعودي طفيف']
-    : x <= -10 ? ['neg', 'ميل هبوطي واضح']
-    : x <= -4 ? ['neg', 'ميل هبوطي طفيف']
-    : ['neu', 'بلا ميل'];
-  return `<span class="bias sm ${t[0]}">${t[1]}</span><small class="muted">${bd(`↑ ${P.up}% / ↓ ${P.down}%`)}</small>`;
-}
-function outlookHTML(r, rep){
-  const o = r.outlook, ro = rep.outlook, sc = (ro && ro.scenarios) || [];
-  if (!o || !BIAS()[o.bias] || !Array.isArray(o.p) || sc.length < 3) return '';
-  const [bc, bl] = BIAS()[o.bias], nm = modelName(r.model);
-  return `<section class="ai-outlook">
-    <div class="ol-head"><h3>${`انحياز ${nm} والاحتمالات الثلاثة`}</h3>
-      <small>${o.dirs ? 'الأفق: 14 يومًا · صعود أو هبوط = تحرّك أكثر من 2٪ · يُقيَّم تلقائيًا'
-        : 'الأفق: حتى التقرير الكبير القادم (أسبوع إلى أسبوعين)'}</small></div>
-    <div class="ol-bias"><span class="bias ${bc}">${'الانحياز'}: ${bl}</span>${leanHTML(o)}<p>${esc(ro.bias_note || '')}</p>${ro.flip ? `<p class="ol-flip"><b>ما يقلب الانحياز:</b> ${esc(ro.flip)}</p>` : ''}</div>
-    <details class="ai-full ol-fold"><summary>${'الاحتمالات الثلاثة'}</summary>
-    <ol class="ol-scn">${sc.slice(0, 3).map((s, i) => { const p = Math.max(0, Math.min(100, +o.p[i] || 0));
-      const dd = o.dirs && DIRS()[o.dirs[i]];
-      return `<li><span class="ol-p">${bd(nf0.format(p) + '%')}</span><div class="ol-t"><b>${dd ? `<span class="dir ${dd[2]}">${dd[0]} ${dd[1]}</span> ` : ''}${esc(s.title)}</b><span>${esc(s.why)}</span>${s.trigger ? `<span class="ol-trig">⚡ ${esc(s.trigger)}</span>` : ''}</div><span class="ol-bar"><i style="width:${p}%"></i></span></li>`; }).join('')}</ol></details>
-    <div class="abc"><h3>${'السيناريوهات A وB وC'}</h3>
-      ${sc.slice(0, 3).map((s, k) => { const dd = o.dirs && DIRS()[o.dirs[k]];
-        return `<div class="abc-row"><span class="abc-l">${'ABC'[k]}</span><div class="abc-t">
-          <b>${dd ? `<span class="dir ${dd[2]}">${dd[0]} ${dd[1]}</span> ` : ''}${esc(s.title)}</b>
-          <span>${esc(s.why)}</span>${s.trigger ? `<span class="ol-trig">⚡ ${esc(s.trigger)}</span>` : ''}
-        </div></div>`; }).join('')}</div>
-  </section>`;
-}
 
 /* ---------- floating "copy data for Claude" button ---------- */
 function digestText(){
@@ -2013,9 +1934,7 @@ function digestText(){
       `Zero Gamma ${f(gq.zero_all)} | ${'أقرب استحقاق'} ${f(gq.zero_near)} | Put Wall ${f(gq.put_wall)} | Call Wall ${f(gq.call_wall)}`); }
   const ai = DATA.ai && DATA.ai.latest, rep = ai && aiRep(ai);
   if (rep){ out.push('', `## ${'تقرير الذكاء الاصطناعي'} (${fDay.format(toDate(ai.date))})`, rep.headline || '', ...(rep.summary || []).map(s => `- ${s}`));
-    const o = ai.outlook, sc = (rep.outlook && rep.outlook.scenarios) || [];
-    if (o && BIAS()[o.bias] && sc.length >= 3) out.push(`${'الانحياز'}: ${BIAS()[o.bias][1]}`,
-      ...sc.slice(0, 3).map((s, i) => `- ${o.p[i]}% ${s.title}: ${s.why}`)); }
+  }
   out.push('', 'ملاحظة: محتوى تعليمي، وليس نصيحة استثمارية.');
   const txt = out.join('\n');
   return isAr() ? txt.replace(/, /g, '، ') : txt.replace(/، /g, ', ');

@@ -23,6 +23,10 @@ const GONE = [
   [/POC الجلسة السابقة|VAH الجلسة السابقة|VAL الجلسة السابقة|POC الأسبوع السابق|Single prints/, 'Volume Profile levels'],
   [/أعلى الجلسة السابقة|أدنى الجلسة السابقة|أعلى الأسبوع السابق|أدنى الأسبوع السابق/, 'prior highs/lows as levels'],
   [/خريطة المستويات/, 'level map'],
+  [/سجل أداء الانحياز|متوسط Brier|النوافذ المستقلة/, 'bias track record'],
+  [/التقييم اليومي|جلسة مقيَّمة|لُمست \d+ مرة/, 'daily filter scoring panel'],
+  [/الاحتمالات الثلاثة|السيناريوهات A وB وC|ما يقلب الانحياز|الانحياز:|ميل صعودي|ميل هبوطي/, 'model bias, probabilities and scenarios'],
+  [/لم يُختبر|قيد الاختبار|لم يثبت|ليست ميزة مختبرة/, 'anything described as untested'],
 ];
 
 (async () => {
@@ -43,7 +47,7 @@ const GONE = [
         await p.waitForTimeout(150);
         // نص التقرير الذي يكتبه النموذج بيانات، وتعالجه المرحلة 3 (إعادة بناء التقرير)؛ هنا يُفحص ما تكتبه الصفحة نفسها
         text[t] = await p.evaluate(() => { const c = document.body.cloneNode(true);
-          c.querySelectorAll('article.ai-report, details.ai-full, .ai-grid').forEach(x => x.remove()); return c.innerText; });
+          c.querySelectorAll('script, style, article.ai-report, details.ai-full, .ai-grid').forEach(x => x.remove()); return c.textContent; });
         const over = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
         check(over <= 0, `@${width} ${t}: no horizontal overflow (${over})`);
       }
@@ -60,6 +64,9 @@ const GONE = [
       check(/MA200/.test(a) && /MA50/.test(a) && /σ/.test(a), `${tag}: MA200, MA50 and σ bands kept as numbers`);
       // البند 8: الميزة تُقارن بنسبة الصعود في كل الجلسات من العيّنة نفسها، مع n، لا بـ 50%
       await p.click('#tabs [data-v="ai"]'); await p.waitForTimeout(150);
+      // البند 10: أقسام الانحياز وتقييمه غائبة من DOM (قسم الاحتمالات كان داخل مقال التقرير، فلا يكفيه فحص النص)
+      const left = await p.$$eval('section.ai-outlook, section.track, .ol-scn, .abc', xs => xs.length);
+      check(left === 0, `${tag}: no bias/probability/scenario or track-record section in the DOM (${left})`);
       const df = await p.evaluate(() => { const x = document.querySelector('section.dfilter'); return x ? x.textContent : ''; });
       if (/ميزة Long:/.test(df)) check(/ميزة Long: الجلسة التالية صعدت \d+٪ \(\d[\d,]*\) مقابل \d+٪ \(\d[\d,]*\) في كل الجلسات/.test(df), `${tag}: edge badge X% (n) vs base Y% (n)`);
       const st = (JSON.parse(require('fs').readFileSync(DATA, 'utf8')).direction_filter || {}).stats || {};
