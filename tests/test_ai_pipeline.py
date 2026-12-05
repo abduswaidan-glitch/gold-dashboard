@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""اختبارات التقرير الذكي بعد إعادة البناء (الدليل 3.1): خط الأساس، وجدول الأرقام، وتدقيق البيانات، وبوابة الحكم مع
+إعادة واحدة، والقالب، والبوابة النهائية، وعدم تسرّب الحزمة المخفية.
+
+    python tests/test_ai_pipeline.py
+
+بلا شبكة ولا طلب مدفوع: كل ردّ نموذج هنا وهمي، والوحدة لا تتصل بأي خادم.
+"""
+import copy
+import datetime as dt
+import json
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import ai_pipeline as ap  # noqa: E402
+
+FAILS = []
+TODAY = dt.date(2026, 12, 5)
+SECRET_NUM = 987654.321              # داخل الحزمة المخفية فقط
+SECRET_INT = 4242421
+
+
+def check(cond, name):
+    print(("ok   " if cond else "FAIL ") + name)
+    if not cond:
+        FAILS.append(name)
+
+
+def digest():
+    return {
+        "gold_price_usd_oz": {"last": 3810.8, "close": 3810.8, "close_date": "2026-12-04", "change_1w_pct": 4.7},
+        "cot_contracts": {"managed_money": {"date": "2026-12-01", "net": 92294, "net_change_1w": -9117}},
+        "futures_positioning": {"oi_1w": {"from": "2026-11-24", "to": "2026-12-01", "oi_change": -23830, "read": "short_covering"},
+                                "oi_daily_reads": [{"sessions": 1, "to": "2026-12-03", "oi_change": 831, "read": "new_longs"},
+                                                   {"sessions": 5, "to": "2026-12-03", "oi_change": -24580, "read": "short_covering"}],
+                                "roll": {"next_expiry": "2027-02-24"}},
+        "gold_etfs": {"GLD": {"date": "2026-12-03", "holdings_t": 1032.72, "flow_20d_t": -7.79}},
+        "global_gold_etfs_wgc_latest_month": {"data_month": "2026-10", "global_flow_usd_bn": 2.7,
+                                              "regions": {"north_america": {"flow_usd_bn": -0.512}},
+                                              "headline_ar": "تدفقات بلغت 2.7 مليار دولار"},
+        "central_banks": {"as_of": "2026-09-01", "total_t": 31314.12},
+        "us_10y_real_yield_tips_pct": {"date": "2026-12-02", "value": 2.91},
+        "us_10y_nominal_yield_pct": {"date": "2026-12-02", "value": 5.07},
+        "dollar_index_dxy": {"date": "2026-12-04", "value": 104.926},
+        "fed_and_inflation": {"fed_upper": ["2026-12-04", 4.0], "next_meeting": "2026-12-16"},
+        "comex_vaults": {"date": "2026-12-02", "total_t": 698.19},
+        "gld_options_gamma": {"asof": "2026-11-19T21:07:01+00:00", "total_m": -1150.8},
+        "institutions_13f_latest_quarter": {"quarter_end": "2026-06-30", "total_t": 884.14},
+        "statistical_direction_filter": {"asof": "2026-12-03", "signal": "none",
+                                         "bands": [{"k": 1.0, "lo": 3692.5, "hi": 3849.3, "cover": 71.9}]},
+        "economic_calendar": {"upcoming_14d": [{"title": "CPI m/m", "forecast": "0.3%", "previous": "0.4%",
+                                                "vienna": "Wed 2026-12-09 14:30"}]},
+        "your_track_record": {"scored_reports": 21, "avg_brier": 0.649},
+        "hidden_nowcasts": {"note": "PRIVATE", "cot_managed_money": {"est": SECRET_NUM, "n": SECRET_INT}},
+        "hidden_correlations": {"note": "PRIVATE", "r": SECRET_NUM},
+    }
+
+
+def judge_obj(**kw):
+    o = {"data_audit": [{"id": "gld_options_gamma.total_m", "note": "لقطة GEX قديمة"}],
+         "news": [{"date": "2026-12-04", "url": "https://www.reuters.com/a", "grade": 2, "fact": "NFP rose 92K"},
+                  {"date": "2026-12-04", "url": "https://blog.example.com/b", "grade": 3, "fact": "rumour"}],
+         "drivers": [{"section": "us_10y_real_yield_tips_pct", "evidence_ids": ["us_10y_real_yield_tips_pct.value"],
+                      "basis": "official", "direction": "down", "why": "ارتفاع العائد الحقيقي يضغط على الذهب"},
+                     {"section": "cot_contracts", "evidence_ids": ["cot_contracts.managed_money.net", "news[0]"],
+                      "basis": "official", "direction": "unclear", "why": "المضاربون قلّصوا صافي المراكز"}],
+         "probabilities": {"up": 28, "flat": 50, "down": 22},
+         "prob_reason": "قريبة من المعدل التاريخي", "flip": "عودة العائد الحقيقي إلى الانخفاض"}
+    o.update(kw)
+    return o
+
+
+def resp(obj, stop="end_turn"):
+    text = obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False)
+    return {"stop_reason": stop, "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": text}]}
+
+
+def daily_series():
+    """سلسلة مصطنعة: 250 جلسة ثابتة ثم قفزات معروفة، لنتيجة يمكن حسابها باليد."""
+    d0, rows, p = dt.date(2008, 1, 1), [], 100.0
+    for i in range(400):
+        day = d0 + dt.timedelta(days=i)
+        if day.weekday() >= 5:
+            continue
+        rows.append([day.isoformat(), p])
+        p = p * (1.01 if (i // 30) % 2 == 0 else 0.99)
+    return rows
+
+
+# ---------------------------------------------------------------- خط الأساس
+
+def manual_rate(rows, warmup=200):
+    ds = [dt.date.fromisoformat(r[0]) for r in rows]
+    c = {"up": 0, "flat": 0, "down": 0}
+    for j in range(warmup, len(rows)):
+        due = ds[j] + dt.timedelta(days=14)
+        if due >= ds[-1]:
+            break
+        k = max(i for i in range(len(ds)) if ds[i] <= due)
+        r = rows[k][1] / rows[j][1] - 1
+        c["up" if r > 0.02 else "down" if r < -0.02 else "flat"] += 1
+    n = sum(c.values())
+    return {k: round(v / n * 100, 1) for k, v in c.items()}, n
+
+
+rows = daily_series()
+b = ap.baseline_rate(rows)
+m, n = manual_rate(rows)
+check(b and b["n"] == n and all(b[k] == m[k] for k in m), "baseline: 14 calendar days, close on/before due, ±2%, after 200 sessions")
+check(b and abs(b["up"] + b["flat"] + b["down"] - 100) < 0.2, "baseline: shares sum to 100")
+real = os.path.join(ROOT, "prices.json")
+if os.path.exists(real):
+    rb = ap.baseline_rate(json.load(open(real)).get("daily") or [])
+    check(rb and rb["n"] > 4000 and 25 < rb["up"] < 35 and 45 < rb["flat"] < 55, f"baseline on prices.json in the measured range: {rb}")
+
+# ---------------------------------------------------------------- جدول الأرقام وتدقيق البيانات
+
+g = digest()
+table = ap.number_table(g)
+check(not any(k.split(".")[0] in ap.HIDDEN + ap.JUDGE_ONLY for k in table), "table: no hidden or track-record ids")
+check(SECRET_NUM not in [e["v"] for e in table.values()], "table: no hidden value")
+check(table.get("fed_and_inflation.fed_upper[1]", {}).get("date") == "2026-12-04", "table: [date, value] pairs carry their date")
+check(table.get("economic_calendar.upcoming_14d[0].forecast", {}).get("v") == "0.3%", "table: numeric strings kept")
+check(table.get("economic_calendar.upcoming_14d[0].title", {}).get("kind") == "text", "table: event title as a text token")
+check("global_gold_etfs_wgc_latest_month.headline_ar" not in table, "table: free text from data is not a token")
+
+audit = ap.data_audit(g, TODAY)
+st = {r["section"]: r for r in audit["rows"]}
+check(st["futures_positioning"]["date"] == "2026-12-03", "audit: future dates (contract expiry) are not the data date")
+check(st["global_gold_etfs_wgc_latest_month"]["age_days"] == 35, "audit: monthly data dated at month end")
+check(st["gld_options_gamma"]["status"] == "older_than_horizon", "audit: stale GEX snapshot is older than the horizon")
+check(st["cot_contracts"]["status"] == "within_horizon", "audit: COT within the horizon")
+check(not audit["conflicts"], "audit: no conflict when GLD and WGC agree and COT and daily OI agree")
+g2 = copy.deepcopy(g)
+g2["gold_etfs"]["GLD"]["flow_20d_t"] = 5.0
+g2["futures_positioning"]["oi_daily_reads"][1]["read"] = "new_shorts"
+g2.pop("comex_vaults")
+a2 = ap.data_audit(g2, TODAY)
+check({c["kind"] for c in a2["conflicts"]} == {"gld_vs_wgc", "cot_vs_daily_oi"}, "audit: both source conflicts detected")
+check(a2["missing"] == ["comex_vaults"], "audit: missing input named")
+
+# ---------------------------------------------------------------- بوابة الحكم
+
+sections = {s for s in g if s not in ap.HIDDEN + ap.JUDGE_ONLY}
+ok, errs = ap.gate_judge(resp(judge_obj()), table, sections)
+check(ok is not None and not errs, f"gate_judge: valid output passes {errs}")
+bad = {
+    "sum": judge_obj(probabilities={"up": 30, "flat": 50, "down": 22}),
+    "range": judge_obj(probabilities={"up": 120, "flat": -10, "down": -10}),
+    "float": judge_obj(probabilities={"up": 28.5, "flat": 50, "down": 21.5}),
+    "audit_id": judge_obj(data_audit=[{"id": "no.such.id", "note": "ملاحظة"}]),
+    "hidden_id": judge_obj(drivers=[{"section": "cot_contracts", "evidence_ids": ["hidden_nowcasts.cot_managed_money.est"],
+                                     "basis": "estimate", "direction": "down", "why": "تقدير"}]),
+    "section": judge_obj(drivers=[{"section": "hidden_nowcasts", "evidence_ids": ["cot_contracts.managed_money.net"],
+                                   "basis": "official", "direction": "down", "why": "سبب"}]),
+    "grade3_top": judge_obj(drivers=[{"section": "cot_contracts", "evidence_ids": ["news[1]"], "basis": "official",
+                                      "direction": "down", "why": "خبر"}]),
+    "digit": judge_obj(prob_reason="العائد عند 2.91"),
+    "indic_digit": judge_obj(flip="فوق ٤٣٨٢"),
+    "ar_word": judge_obj(flip="إن ارتفع العائد ثلاثة أسابيع"),
+    "ar_word_prefixed": judge_obj(prob_reason="هبط بالمئة تقريبًا"),
+    "en_word": judge_obj(prob_reason="up five percent"),
+    "hidden_name": judge_obj(prob_reason="بحسب hidden_nowcasts"),
+    "url": judge_obj(news=[{"date": "2026-12-04", "url": "javascript:x", "grade": 2, "fact": "x"}]),
+    "no_drivers": judge_obj(drivers=[]),
+}
+for name, obj in bad.items():
+    o, e = ap.gate_judge(resp(obj), table, sections)
+    check(o is None and e, f"gate_judge rejects {name}: {e}")
+for stop in ("refusal", "max_tokens", "pause_turn"):
+    o, e = ap.gate_judge(resp(judge_obj(), stop=stop), table, sections)
+    check(o is None and e == [f"stop_reason={stop}"], f"gate_judge: stop_reason {stop} is rejected before parsing")
+o, e = ap.gate_judge(resp('{"probabilities": '), table, sections)
+check(o is None and e == ["json"], "gate_judge: broken JSON rejected")
+check(ap.gate_judge(resp(judge_obj(prob_reason="خبر NFP يدعم الدولار")), table, sections)[0] is not None,
+      "gate_judge: Latin abbreviations are not numbers")
+
+# إعادة واحدة فقط، وكل طلب يُعدّ
+calls = []
+
+
+def fake(seq):
+    def call(system, user):
+        calls.append(user)
+        return seq[min(len(calls) - 1, len(seq) - 1)]
+    return call
+
+
+calls.clear()
+out, e, n = ap.run_judge(fake([resp(bad["sum"]), resp(judge_obj())]), "sys", "U", table, sections)
+check(out is not None and n == 2 and "probabilities:sum=102" in calls[1] and calls[1].startswith("U"),
+      "run_judge: one retry names the failed check, as a fresh request")
+calls.clear()
+out, e, n = ap.run_judge(fake([resp(bad["sum"])]), "sys", "U", table, sections)
+check(out is None and n == 2 and len(calls) == 2 and e, "run_judge: never more than two paid calls in one run")
+calls.clear()
+out, e, n = ap.run_judge(fake([resp(judge_obj())]), "sys", "U", table, sections)
+check(out is not None and n == 1, "run_judge: no retry when the first output passes")
+
+# ---------------------------------------------------------------- القالب والبوابة النهائية والملء
+
+page, lab, status = ap.run(g, rows, TODAY, fake([resp(judge_obj())]), "claude-opus-5-5", owner_prompt="OWNER",
+                           now_utc=dt.datetime(2026, 12, 5, 14, tzinfo=dt.timezone.utc))
+check(status["ok"] and page is not None, f"run: published {status}")
+blob = json.dumps(page, ensure_ascii=False)
+check(not re.search(r"\{[^{}]*\}", " ".join(t for _, t in ap._texts(page))), "fill: no token left")
+check(str(SECRET_NUM) not in blob and str(SECRET_INT) not in blob and "PRIVATE" not in blob, "page: no hidden number or text")
+base = ap.baseline_rate(rows)
+check(f"{base['up']}٪" in page["summary"] and f"{base['flat']}٪" in page["summary"], "summary: official = code base rate")
+check("28٪" not in blob and "22٪" not in blob, "page: the judge's probabilities are not shown (lab only)")
+check(lab["judge"]["probabilities"] == {"up": 28, "flat": 50, "down": 22}, "lab: the judge's reading is logged")
+check(lab["fingerprint"] == ap.pipeline_fingerprint("claude-opus-5-5", "OWNER"), "lab: fingerprint logged with each report")
+check(any(ap.EARLY_PENDING in t for t in page["drivers"]), "drivers: early estimate column waits for the decision (item 9)")
+check(any("2026-12-09 14:30" in t and "0.3%" in t and "0.4%" in t for t in page["events"]), "events: time, forecast and previous")
+check(page["sources"][0]["host"] == "www.reuters.com" and "fact" not in page["sources"][0], "sources: host and link, no fact text")
+check(any("أقدم من أفق التوقع" in t for t in page["audit"]), "audit block: stale inputs shown")
+
+ext = ap.extend_table(table, audit, base)
+good = {"summary": "صعود {baseline.up}٪ منذ {date:cot_contracts.managed_money.net}", "changed": [], "audit": [], "drivers": [],
+        "events": [], "tools": [], "sources": []}
+check(ap.gate_final(good, ext) == [], "gate_final: tokens only pass")
+for name, text in {"digit": "صعود 29٪", "date": "منذ 2026-12-04", "indic": "صعود ٢٩٪", "word": "منذ ثلاثة أيام",
+                   "word_al": "خلال الأسبوعين والعشرين", "en": "about five percent",
+                   "hidden_token": "{hidden_nowcasts.cot_managed_money.est}", "track_token": "{your_track_record.avg_brier}",
+                   "unknown": "{no.such}", "date_no_date": "{date:const.horizon_days}", "hidden_name": "nowcast"}.items():
+    p2 = dict(good, summary=text)
+    check(ap.gate_final(p2, ext), f"gate_final rejects {name}")
+check(ap.gate_final(dict(good, summary="ا" * (ap.MAX_TEXT_CHARS + 1)), ext), "gate_final: length limit")
+check(ap.gate_final(dict(good, sources=[{"url": "ftp://x"}]), ext), "gate_final: source must be http(s)")
+
+# البوابة النهائية تمنع النشر وتعيد None (يبقى آخر تقرير سليم عند المستدعي)
+orig = ap.LABELS["us_10y_real_yield_tips_pct"]
+ap.LABELS["us_10y_real_yield_tips_pct"] = "العائد الحقيقي لعشر سنوات"
+p3, lab3, st3 = ap.run(g, rows, TODAY, fake([resp(judge_obj())]), "claude-opus-5-5")
+ap.LABELS["us_10y_real_yield_tips_pct"] = orig
+check(p3 is None and st3["stage"] == "gate_final" and lab3["gate_final"], "run: a number word in the template blocks publishing")
+p4, lab4, st4 = ap.run(g, rows, TODAY, fake([resp(bad["sum"])]), "claude-opus-5-5")
+check(p4 is None and st4["stage"] == "gate_judge" and st4["calls"] == 2, "run: judge failure keeps the last good report")
+
+# ما تغيّر منذ التقرير السابق
+prev = {"drivers": [{"section": "gold_etfs"}], "audit": {"rows": [{"section": "cot_contracts", "date": "2026-11-24"}]}}
+p5, _, _ = ap.run(g, rows, TODAY, fake([resp(judge_obj())]), "claude-opus-5-5", prev=prev)
+check(any("دخل" in t for t in p5["changed"]) and any("خرج" in t for t in p5["changed"])
+      and any("قراءة جديدة" in t and "COT" in t for t in p5["changed"]), "changed: drivers in/out and new releases")
+
+# ---------------------------------------------------------------- البصمة وشكل الطلبات
+
+f0 = ap.pipeline_fingerprint("claude-opus-5-5", "O")
+check(f0 == ap.pipeline_fingerprint("claude-opus-5-5", "O"), "fingerprint: stable")
+check(len({f0, ap.pipeline_fingerprint("claude-fable-5-2", "O"), ap.pipeline_fingerprint("claude-opus-5-5", "O2"),
+           ap.pipeline_fingerprint("claude-opus-5-5", "O", writer="model")}) == 4, "fingerprint: model, owner text and writer mode change it")
+saved = ap.JUDGE_SYSTEM
+ap.JUDGE_SYSTEM = saved + " "
+check(ap.pipeline_fingerprint("claude-opus-5-5", "O") != f0, "fingerprint: judge instructions change it")
+ap.JUDGE_SYSTEM = saved
+
+jp = ap.judge_payload("s", "u", "claude-opus-5-5", "xhigh", 5)
+check("thinking" not in jp and "tool_choice" not in jp and "budget_tokens" not in json.dumps(jp),
+      "judge payload: no thinking switch, budget or forced tool (Opus 5.5 rejects them)")
+check(jp["output_config"]["format"]["schema"] is ap.JUDGE_SCHEMA and jp["output_config"]["effort"] == "xhigh", "judge payload: schema and effort")
+wp = ap.writer_model_payload(judge_obj(), ext)
+check(wp["model"] == "claude-sonnet-5-5" and wp["output_config"]["effort"] == "low" and "tools" not in wp
+      and "thinking" not in wp, "writer payload: Sonnet 5.5, adaptive at low effort, no tools")
+wmsg = json.loads(wp["messages"][0]["content"])["judge"]
+check("probabilities" not in wmsg and "prob_reason" not in wmsg, "writer payload: the judge's reading is not sent to the writer")
+check("3810.8" not in json.dumps(wp) and str(SECRET_NUM) not in json.dumps(wp), "writer payload: ids and dates only, no values")
+
+
+def schema_ok(s):
+    """قيود المخطط التي لا تدعمها structured outputs (مهارة claude-api)."""
+    if isinstance(s, dict):
+        if s.get("type") == "object" and s.get("additionalProperties") is not False:
+            return False
+        if any(k in s for k in ("minimum", "maximum", "multipleOf", "minLength", "maxLength")):
+            return False
+        return all(schema_ok(v) for v in s.values())
+    if isinstance(s, list):
+        return all(schema_ok(v) for v in s)
+    return True
+
+
+check(schema_ok(ap.JUDGE_SCHEMA) and schema_ok(ap.WRITER_SCHEMA), "schemas: additionalProperties false, no numeric or length limits")
+
+# ---------------------------------------------------------------- عزل الفرع: لا استدعاء من الإنتاج قبل 3.3
+
+src = open(os.path.join(ROOT, "ai_pipeline.py"), encoding="utf-8").read()
+check(not re.search(r"^\s*(import|from)\s+(requests|urllib\.request|http\.client|socket|fetch_gold)\b", src, re.M),
+      "ai_pipeline: no network or production imports")
+for f in ("fetch_gold.py", "run_loop.sh", ".github/workflows/deploy.yml"):
+    path = os.path.join(ROOT, f)
+    if os.path.exists(path):
+        check("ai_pipeline" not in open(path, encoding="utf-8").read(), f"{f}: does not call ai_pipeline before 3.3")
+
+print(f"\n{len(FAILS)} failed" if FAILS else "\nall passed")
+sys.exit(1 if FAILS else 0)
