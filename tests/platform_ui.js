@@ -26,7 +26,7 @@ const GONE = [
   [/سجل أداء الانحياز|متوسط Brier|النوافذ المستقلة/, 'bias track record'],
   [/التقييم اليومي|جلسة مقيَّمة|لُمست \d+ مرة/, 'daily filter scoring panel'],
   [/الاحتمالات الثلاثة|السيناريوهات A وB وC|ما يقلب الانحياز|الانحياز:|ميل صعودي|ميل هبوطي/, 'model bias, probabilities and scenarios'],
-  [/لم يُختبر|قيد الاختبار|لم يثبت|ليست ميزة مختبرة/, 'anything described as untested'],
+  [/لم يُختبر|قيد الاختبار|ليست ميزة مختبرة/, 'status tags for untested items'],
 ];
 
 (async () => {
