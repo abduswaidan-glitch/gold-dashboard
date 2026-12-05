@@ -6,7 +6,7 @@
 //    ونص كل كتلة كما ملأه الكود حرفيًا، ولا عبارة أخرجها الدليل 2.1 في الصفحة كلها، ولا أخطاء JS ولا تمرير أفقي.
 // 2) kept: آخر تشغيل فشل في الفحوص ← إشارة في الصفحة، ويبقى آخر تقرير سليم معروضًا.
 // 3) hostile: نص ورابط عدائيان لا ينفّذان شيئًا (الهروب وsafeUrl).
-// 4) mixed: التقارير القديمة تُعرض بطريقتها، والجديدة بالصيغة الجديدة.
+// 4) mixed: التقارير القديمة تُعرض بطريقتها بلا قسم انحياز أو احتمالات (4e88c89)، والجديدة بالصيغة الجديدة.
 // لا يكتب في المستودع شيئًا.
 const {chromium} = require('playwright');
 const {spawn} = require('child_process');
@@ -88,8 +88,11 @@ async function open(b, name, width) {
       const first = await p.evaluate(() => !!document.querySelector('section.ai-page'));
       const chips = await p.$$('.ai-dates [data-act="aidate"]');
       await chips[chips.length - 1].click(); await p.waitForTimeout(150);
-      const oldv = await p.evaluate(() => ({old: !!document.querySelector('article.ai-report'), neu: !!document.querySelector('section.ai-page')}));
+      const oldv = await p.evaluate(() => ({old: !!document.querySelector('article.ai-report'), neu: !!document.querySelector('section.ai-page'),
+        left: document.querySelectorAll('section.ai-outlook, section.track, .ol-scn, .abc').length}));
       check(errs.length === 0 && first && oldv.old && !oldv.neu, `${tag}: latest uses the new view, an older report keeps the old view`);
+      // كما في 4e88c89: لا قسم انحياز ولا احتمالات ولا سيناريوهات في عرض التقرير القديم. نص التقارير القديمة نفسه ينتظر قرار عبدو (F22)
+      check(oldv.left === 0, `${tag}: old view has no bias, probability or scenario section (${oldv.left})`);
       await p.close();
     }
   } finally {

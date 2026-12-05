@@ -257,6 +257,9 @@ check(len({f0, ap.pipeline_fingerprint("claude-fable-5-2", "O"), ap.pipeline_fin
 saved = ap.JUDGE_SYSTEM
 ap.JUDGE_SYSTEM = saved + " "
 check(ap.pipeline_fingerprint("claude-opus-5-5", "O") != f0, "fingerprint: judge instructions change it")
+fable = open(os.path.join(ROOT, "prompts", "fable.md"), encoding="utf-8").read()
+check(ap.pipeline_fingerprint("claude-opus-5-5", fable) != ap.pipeline_fingerprint("claude-opus-5-5", fable + " "),
+      "fingerprint: any edit to prompts/fable.md changes it")
 ap.JUDGE_SYSTEM = saved
 
 jp = ap.judge_payload("s", "u", "claude-opus-5-5", "xhigh", 5)
