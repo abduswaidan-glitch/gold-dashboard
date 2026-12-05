@@ -23,6 +23,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: البيانات من gold-data (بعد التحويل، الدليل 1.4)
+        env:
+          DATA_REPO: ${{ vars.DATA_MODE == 'private' && 'abduswaidan-glitch/gold-data' || '' }}
+          DATA_REPO_TOKEN: ${{ secrets.DATA_READ_TOKEN }}     # توكن قراءة فقط: الفحص لا يكتب
+        run: |
+          if [ -n "$DATA_REPO" ] && [ -n "$DATA_REPO_TOKEN" ]; then bash data_sync.sh pull; else echo "data stays as committed in this repository"; fi
+
       - name: فحص الدستور
         env:
           GH_TOKEN: ${{ github.token }}

@@ -68,6 +68,20 @@ check "no DATA_REPO -> pull fails" '[ "$rc" -ne 0 ]'
 # التوكن لا يدخل عنوان المستودع ولا إعدادات النسخة
 check "token never stored in clone config" '! grep -q "x-access-token" "$T/clone/.git/config"'
 
+# التحويل الأول: gold-data مستودع فارغ بلا أي commit. السحب يُبقي ملفات شجرة العمل (البذرة)، والدفع ينشئ الفرع main
+git init -q --bare -b main "$T/empty.git"
+mkdir -p "$T/seedwork/data" && cd "$T/seedwork"
+echo '{"seed":1}' > data.json; echo '{"st":1}' > data/state.json
+( DATA_REMOTE="$T/empty.git" DATA_DIR="$T/emptyclone"; data_pull >/dev/null 2>&1 ); rc=$?
+check "empty gold-data: pull succeeds" '[ "$rc" -eq 0 ]'
+check "empty gold-data: working tree kept as seed" '[ "$(cat data.json)" = "{\"seed\":1}" ]'
+( DATA_REMOTE="$T/empty.git" DATA_DIR="$T/emptyclone"; data_push "seed" >/dev/null 2>&1 ); rc=$?
+check "empty gold-data: first push creates main" '[ "$rc" -eq 0 ] && [ "$(git --git-dir="$T/empty.git" show main:data.json)" = "{\"seed\":1}" ]'
+check "empty gold-data: data/ seeded too" '[ "$(git --git-dir="$T/empty.git" show main:data/state.json)" = "{\"st\":1}" ]'
+( DATA_REMOTE="$T/empty.git" DATA_DIR="$T/emptyclone"; data_pull >/dev/null 2>&1 ); rc=$?
+check "empty gold-data: next pull works" '[ "$rc" -eq 0 ]'
+cd "$T/work"
+
 # run_loop.sh في وضع gold-data: تحديث واحد يدفع إلى gold-data ولا يدفع إلى المستودع العام
 git init -q --bare -b main "$T/public.git"
 git clone -q "$T/public.git" "$T/pub" 2>/dev/null

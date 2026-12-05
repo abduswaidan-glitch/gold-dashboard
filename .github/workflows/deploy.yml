@@ -46,7 +46,7 @@ jobs:
         if: env.CF_TOKEN != ''
         env:
           DATA_REPO: ${{ vars.DATA_MODE == 'private' && 'abduswaidan-glitch/gold-data' || '' }}
-          DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+          DATA_REPO_TOKEN: ${{ secrets.DATA_READ_TOKEN }}     # توكن قراءة فقط: النشر لا يكتب في gold-data
         run: |
           if [ -n "$DATA_REPO" ]; then bash data_sync.sh pull || echo "gold-data unavailable: page numbers stay as committed"; fi
           python constitution_guard.py --fix-data || true
