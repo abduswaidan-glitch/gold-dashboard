@@ -96,6 +96,70 @@ n0 = reached;
 r = await onRequest(ctx(basic(U, P), { BASIC_USER: U, BASIC_PASS: P }));
 check('missing AUTH_KV -> 503 closed', r.status === 503 && reached === n0);
 
+// البيانات من gold-data (الدليل 1.4): قائمة بيضاء حرفية بعد نجاح الدخول، والتوكن لا يظهر في أي رد
+const TOKEN = 'github_pat_TEST_TOKEN_must_not_leak';
+const realFetch = globalThis.fetch;
+let calls = [];
+let ghReply = () => new Response('{"ok":1}', { status: 200, headers: { 'Content-Type': 'application/vnd.github.raw', 'X-GitHub-Request-Id': 'abc' } });
+globalThis.fetch = async (url, init = {}) => { calls.push({ url: String(url), headers: init.headers || {} }); return ghReply(String(url)); };
+const dctx = (path, { method = 'GET', env = { BASIC_USER: U, BASIC_PASS: P, AUTH_KV: fakeKV(), DATA_READ_TOKEN: TOKEN }, auth = basic(U, P) } = {}) => ({
+  env, request: { method, url: 'https://gold.pages.dev' + path, headers: new Headers({ ...(auth ? { Authorization: auth } : {}), 'CF-Connecting-IP': '198.51.100.9' }) },
+  next: async () => { reached++; return new Response('static', { headers: { 'Content-Type': 'text/html' } }); },
+});
+const GH = 'https://api.github.com/repos/abduswaidan-glitch/gold-data/contents/';
+for (const f of ['data.json', 'prices.json', 'status.json', 'news.json']) {
+  calls = []; n0 = reached;
+  r = await onRequest(dctx('/' + f + '?t=1733390000000'));
+  const body = await r.text();
+  check(`${f}: served from gold-data`, r.status === 200 && body === '{"ok":1}' && reached === n0);
+  check(`${f}: exact GitHub URL`, calls.length === 1 && calls[0].url === GH + f);
+  check(`${f}: raw media type and token header`, calls[0].headers.Accept === 'application/vnd.github.raw+json' && calls[0].headers.Authorization === `Bearer ${TOKEN}`);
+  check(`${f}: JSON content type, no-store`, r.headers.get('Content-Type') === 'application/json; charset=utf-8' && r.headers.get('Cache-Control') === 'private, no-store');
+  check(`${f}: GitHub headers not passed on`, r.headers.get('X-GitHub-Request-Id') === null);
+}
+// مسارات خارج القائمة: لا طلب إلى GitHub، وتذهب إلى الأصول الثابتة. «/../data.json» و«/%2e%2e/data.json» يطبّعهما URL إلى /data.json
+for (const p of ['/data/state.json', '/data/scorecard.json', '/data/', '/data.json/', '/DATA.JSON', '/data.json.bak', '/x/data.json',
+    '/data%2Fstate.json', '/index.html', '/', '/macro-platform/other.json']) {
+  calls = []; n0 = reached;
+  r = await onRequest(dctx(p));
+  check(`${p}: not fetched from GitHub`, calls.length === 0 && reached === n0 + 1 && (await r.text()) === 'static');
+}
+for (const p of ['/../data.json', '/%2e%2e/data.json', '/./data.json']) {
+  calls = [];
+  r = await onRequest(dctx(p));
+  check(`${p}: normalised to /data.json only`, calls.length === 1 && calls[0].url === GH + 'data.json');
+}
+// بلا دخول ناجح: لا طلب إلى GitHub
+calls = [];
+r = await onRequest(dctx('/data.json', { auth: basic(U, 'wrong') }));
+check('wrong password: data not fetched', r.status === 401 && calls.length === 0);
+r = await onRequest(dctx('/data.json', { auth: null }));
+check('no credentials: data not fetched', r.status === 401 && calls.length === 0);
+// غير GET/HEAD لا يجلب البيانات
+calls = [];
+r = await onRequest(dctx('/data.json', { method: 'POST' }));
+check('POST: not fetched', calls.length === 0);
+// غياب التوكن، أو فشل GitHub، أو انقطاع الشبكة: 503 بنص ثابت، بلا جسم الخطأ ولا التوكن
+calls = [];
+r = await onRequest(dctx('/data.json', { env: { BASIC_USER: U, BASIC_PASS: P, AUTH_KV: fakeKV() } }));
+check('missing DATA_READ_TOKEN -> 503, no request', r.status === 503 && calls.length === 0);
+for (const [name, reply] of [['401', () => new Response(`{"message":"Bad credentials ${TOKEN}"}`, { status: 401 })],
+    ['404', () => new Response('{"message":"Not Found"}', { status: 404 })],
+    ['network', () => { throw new Error('boom ' + TOKEN); }]]) {
+  ghReply = reply;
+  r = await onRequest(dctx('/status.json'));
+  const t = await r.text();
+  check(`GitHub ${name} -> 503 fixed text`, r.status === 503 && t === 'Data temporarily unavailable' && r.headers.get('Cache-Control') === 'no-store');
+  check(`GitHub ${name} -> token not in reply`, !t.includes(TOKEN) && ![...r.headers.values()].some((v) => v.includes(TOKEN)));
+}
+ghReply = () => new Response('{"items":[]}', { status: 200 });
+// عناوين منصة الاقتصاد الكلي: من github.io، بلا توكن
+calls = [];
+r = await onRequest(dctx('/macro-platform/news.json?t=5'));
+check('macro news relayed', r.status === 200 && calls.length === 1 && calls[0].url === 'https://abduswaidan-glitch.github.io/macro-platform/news.json');
+check('macro news: no token sent', !JSON.stringify(calls[0].headers).includes(TOKEN));
+globalThis.fetch = realFetch;
+
 // _routes.json: تسجيل الدخول أمام كل مسار. أي exclude يفتح ملفات (مثل /data/*) بلا كلمة مرور، فيفشل الاختبار
 const routes = JSON.parse(readFileSync(new URL('../_routes.json', import.meta.url), 'utf-8'));
 check('_routes.json version 1', routes.version === 1);

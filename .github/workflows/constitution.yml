@@ -34,3 +34,4 @@ jobs:
           python tests/test_track.py
           python tests/test_report.py
           node tests/middleware_test.mjs      # تسجيل الدخول (Node المثبت في ubuntu-latest)
+          bash tests/test_data_sync.sh         # البيانات في gold-data: سحب ودفع وتشغيلان متداخلان، بمستودعات محلية

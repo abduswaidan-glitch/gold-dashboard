@@ -10,6 +10,47 @@ const MAX_FAILS = 5;
 const LOCK_SECONDS = 900;
 const enc = new TextEncoder();
 
+// البيانات لا تُنشر ملفاتٍ ثابتة (حد 500 نشر شهريًا في الخطة المجانية): بعد نجاح الدخول تُجلب من المستودع الخاص gold-data
+// عبر GitHub API بتوكن قراءة فقط (DATA_READ_TOKEN). قائمة بيضاء حرفية: أربعة مسارات بالضبط، والمسار المطلوب من GitHub
+// يؤخذ من هذه القائمة لا من الطلب. أي مسار آخر (ومنه data/ كلها) يذهب إلى الأصول الثابتة. جسم خطأ GitHub لا يمر إلى المتصفح.
+const DATA_REPO = 'abduswaidan-glitch/gold-data';
+const DATA_FILES = new Map([
+  ['/data.json', 'data.json'],
+  ['/prices.json', 'prices.json'],
+  ['/status.json', 'status.json'],
+  ['/news.json', 'news.json'],
+]);
+// عناوين منصة الاقتصاد الكلي: كانت على النطاق نفسه في GitHub Pages، فتُمرَّر من الخادم كما هي (بلا توكن).
+const MACRO_PATH = '/macro-platform/news.json';
+const MACRO_URL = 'https://abduswaidan-glitch.github.io/macro-platform/news.json';
+const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store' };
+const unavailable = () => new Response('Data temporarily unavailable', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
+
+async function relay(url, headers) {
+  let r;
+  try { r = await fetch(url, { headers }); } catch { return unavailable(); }
+  if (!r.ok) return unavailable();
+  return new Response(r.body, { status: 200, headers: JSON_HEADERS });
+}
+
+function dataResponse(request, env) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return null;
+  const path = new URL(request.url).pathname;
+  const file = DATA_FILES.get(path);
+  if (file) {
+    const token = env.DATA_READ_TOKEN;
+    if (!token) return unavailable();
+    return relay(`https://api.github.com/repos/${DATA_REPO}/contents/${file}`, {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github.raw+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'gold-dashboard-pages',
+    });
+  }
+  if (path === MACRO_PATH) return relay(MACRO_URL, { 'User-Agent': 'gold-dashboard-pages' });
+  return null;
+}
+
 async function digest(s) {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s)));
 }
@@ -67,6 +108,8 @@ export async function onRequest(context) {
     return deny();
   }
   if (fails) await kv.delete(key);   // دخول ناجح يصفّر العدّاد
+  const data = dataResponse(context.request, context.env);
+  if (data) return data;
   const res = await context.next();
   const out = new Response(res.body, res);
   out.headers.set('Cache-Control', 'private, no-store');   // لا تحفظ الصفحة ولا بياناتها في أي ذاكرة وسيطة مشتركة

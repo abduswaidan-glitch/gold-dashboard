@@ -1,0 +1,69 @@
+name: نشر المنصة إلى Cloudflare Pages
+
+# الدليل 1.4: الصفحة وتسجيل الدخول فقط تُنشر هنا. البيانات لا تُنشر ملفاتٍ: الـ middleware يجلبها من gold-data بعد الدخول.
+# النشر عند تغيّر الكود، ومرة يوميًا لتحديث أرقام البيانات المكتوبة في index.html (حارس الدستور --fix-data)، ويدويًا.
+# الحد في الخطة المجانية 500 نشر شهريًا؛ هذا الملف يستعمل نحو 35-45.
+on:
+  push:
+    branches: [main]
+    paths: [index.html, "functions/**", _routes.json, data_sync.sh, .github/workflows/deploy.yml]
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-pages          # منفصلة عن gold-data حتى لا يلغي نشرٌ معلّق تحديثًا معلّقًا أو ينتظر خلف حلقة 5.5 ساعات
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - name: بلا مفتاح Cloudflare لا نشر
+        if: env.CF_TOKEN == ''
+        run: echo "CLOUDFLARE_API_TOKEN is not set; nothing to deploy"
+
+      - uses: actions/checkout@v4
+        if: env.CF_TOKEN != ''
+
+      - uses: actions/setup-python@v5
+        if: env.CF_TOKEN != ''
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        if: env.CF_TOKEN != ''
+        with:
+          node-version: "22"
+
+      - name: أرقام البيانات في الصفحة من gold-data
+        if: env.CF_TOKEN != ''
+        env:
+          DATA_REPO: ${{ vars.DATA_MODE == 'private' && 'abduswaidan-glitch/gold-data' || '' }}
+          DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+        run: |
+          if [ -n "$DATA_REPO" ]; then bash data_sync.sh pull || echo "gold-data unavailable: page numbers stay as committed"; fi
+          python constitution_guard.py --fix-data || true
+
+      - name: بناء المجلد المنشور (الصفحة ومسارات Cloudflare فقط)
+        if: env.CF_TOKEN != ''
+        run: |
+          mkdir -p _site
+          cp index.html _routes.json _site/
+
+      - name: النشر
+        if: env.CF_TOKEN != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT: ${{ vars.CF_PAGES_PROJECT || 'gold-dashboard' }}
+        run: |
+          # يُشغَّل من جذر المستودع: wrangler يرفع مجلد functions الموجود حيث يُشغَّل الأمر
+          npx --yes wrangler@4.165.0 pages project create "$PROJECT" --production-branch=main 2>/dev/null || true
+          npx --yes wrangler@4.165.0 pages deploy _site --project-name="$PROJECT" --branch=main
