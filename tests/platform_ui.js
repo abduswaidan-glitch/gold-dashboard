@@ -58,6 +58,12 @@ const GONE = [
       check(/Call Wall/.test(g) && /Put Wall/.test(g) && /Zero Gamma/.test(g) && /Net GEX/.test(g), `${tag}: GEX numbers kept (Call/Put Wall, Zero Gamma, Net GEX)`);
       const a = text.ai || '';
       check(/MA200/.test(a) && /MA50/.test(a) && /σ/.test(a), `${tag}: MA200, MA50 and σ bands kept as numbers`);
+      // البند 8: الميزة تُقارن بنسبة الصعود في كل الجلسات من العيّنة نفسها، مع n، لا بـ 50%
+      await p.click('#tabs [data-v="ai"]'); await p.waitForTimeout(150);
+      const df = await p.evaluate(() => { const x = document.querySelector('section.dfilter'); return x ? x.textContent : ''; });
+      if (/ميزة Long:/.test(df)) check(/ميزة Long: الجلسة التالية صعدت \d+٪ \(\d[\d,]*\) مقابل \d+٪ \(\d[\d,]*\) في كل الجلسات/.test(df), `${tag}: edge badge X% (n) vs base Y% (n)`);
+      const st = (JSON.parse(require('fs').readFileSync(DATA, 'utf8')).direction_filter || {}).stats || {};
+      if ((st.edge_eras || []).every(e => e.base_n)) check((df.match(/مقابل \d+% \(\d[\d,]*\) في كل جلسات الحقبة/g) || []).length === 2 * st.edge_eras.length, `${tag}: each era: rule vs all sessions of that era, both with n`);
       await p.close();
     }
   } finally {

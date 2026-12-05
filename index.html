@@ -1708,7 +1708,8 @@ function filterHTML(){
   const RG = {up: ['pos', 'نظام صاعد'], down: ['neg', 'نظام هابط'], mixed: ['mix', 'نظام مختلط']};
   const rg = RG[f.regime] || RG.mixed, e = bk.down_above || {};
   const sigB = f.signal === 'long_edge'
-    ? ['pos', `ميزة Long: صعدت الجلسة التالية ${nf0.format(e.up1)}٪ تاريخيًا`]
+    ? ['pos', `ميزة Long: الجلسة التالية صعدت ${nf0.format(e.up1)}٪${e.n ? ` (${nf0.format(e.n)})` : ''} `
+        + `مقابل ${nf0.format(st.base_up1)}٪${st.base_n ? ` (${nf0.format(st.base_n)})` : ''} في كل الجلسات`]
     : ['neu', 'لا ميزة إحصائية: الجهتان مفتوحتان'];
   const NM = {close: 'إغلاق آخر جلسة', ma200: 'MA200',
     zero_gamma: 'Zero Gamma (من GLD)', call_wall: 'Call Wall (من GLD)', put_wall: 'Put Wall (من GLD)',
@@ -1725,6 +1726,7 @@ function filterHTML(){
   const BK = [['down_above', 'جلسة هابطة · فوق MA200'], ['up_above', 'جلسة صاعدة · فوق MA200'],
     ['down_below', 'جلسة هابطة · تحت MA200'], ['up_below', 'جلسة صاعدة · تحت MA200']];
   const CM = '، ', er = st.edge_eras || [], pc = v => v == null ? '—' : bd(nf0.format(v) + '%');
+  const vs = (v, n, b, bn) => `${pc(v)} (${bd(nf0.format(n || 0))})${b != null && bn ? ` ${'مقابل'} ${pc(b)} (${bd(nf0.format(bn))}) ${'في كل جلسات الحقبة'}` : ''}`;
   let h = `<section class="ai-card dfilter">${f.tv_code ? '<button type="button" class="df-copy" data-tv-copy>انسخ المستويات</button>' : ''}<div class="ol-head"><h3>${'فلتر الاتجاه الإحصائي'}</h3>
     <small>${`للجلسة التالية بعد إغلاق ${fDay.format(toDate(f.asof))} · قواعد مختبرة منذ 2008 · ليس توقعًا`}</small></div>
     <p class="explain">${'اختبرنا 45 عاملًا (الاتجاه، والزخم، وCOT، والعوائد، والدولار، والصناديق، وغيرها) على بيانات الذهب منذ 2008: لا شيء منها يتنبأ باتجاه الجلسة التالية بدقة تُذكر، إلا قاعدة واحدة ثابتة عبر الحقب. أما حجم الحركة فيمكن تقديره جيدًا. لذلك يحدد هذا الفلتر الجهة المفضّلة وحدود الحركة المتوقعة؛ والدخول نفسه من الـ order flow عند أحد المستويات.'}</p>
@@ -1743,8 +1745,8 @@ function filterHTML(){
     <h3 class="rv-title">${'ماذا حدث تاريخيًا بعد كل حالة'}</h3>
     <div class="tablebox"><table class="pos-t"><thead><tr><th>${'الحالة'}</th><th class="n">${'الجلسة التالية صاعدة'}</th><th class="n">${'بعد 5 جلسات'}</th><th class="n">${'العدد'}</th></tr></thead><tbody>
     ${BK.filter(([k]) => bk[k]).map(([k, n]) => `<tr class="${k === f.bucket ? 'df-cur' : ''}"><td>${n}${k === f.bucket ? ` <span class="chip">${'الآن'}</span>` : ''}</td><td class="n">${pc(bk[k].up1)}</td><td class="n">${pc(bk[k].up5)}</td><td class="n">${bd(nf0.format(bk[k].n))}</td></tr>`).join('')}
-    <tr><td class="muted">${'كل الجلسات'}</td><td class="n muted">${pc(st.base_up1)}</td><td></td><td></td></tr></tbody></table></div>
-    ${er.length > 1 ? `<p class="df-line">${'ثبات القاعدة الوحيدة (جلسة هابطة فوق MA200)'}: ${er.map((x, i) => `${bd(x.from + (i === er.length - 1 ? '+' : '–' + (+er[i + 1].from - 1)))} → ${pc(x.up1)} ${'في الجلسة التالية'}${CM}${pc(x.up10)} ${'بعد 10 جلسات'} (${bd(nf0.format(x.n))})`).join(' · ')}</p>` : ''}
+    <tr><td class="muted">${'كل الجلسات'}</td><td class="n muted">${pc(st.base_up1)}</td><td></td><td class="n muted">${st.base_n ? bd(nf0.format(st.base_n)) : ''}</td></tr></tbody></table></div>
+    ${er.length > 1 ? `<p class="df-line">${'ثبات القاعدة الوحيدة (جلسة هابطة فوق MA200)'}: ${er.map((x, i) => `${bd(x.from + (i === er.length - 1 ? '+' : '–' + (+er[i + 1].from - 1)))} → ${'الجلسة التالية'} ${vs(x.up1, x.n, x.base_up1, x.base_n)}${CM}${'بعد 10 جلسات'} ${vs(x.up10, x.n10 || x.n, x.base_up10, x.base_n10)}`).join(' · ')}</p>` : ''}
     <h3 class="rv-title">${'التقييم اليومي'}</h3>`;
   const c = tr.cover || {};
   h += tr.scored ? `<p class="df-line">${`منذ ${fDay.format(toDate(tr.since))}: ${nf0.format(tr.scored)} جلسة مقيَّمة`} ·

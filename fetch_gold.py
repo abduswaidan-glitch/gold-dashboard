@@ -1472,7 +1472,8 @@ def direction_filter(d, now=None):
     feat = lambda i: (lr[i] < 0, px[i] > ma(i, 200))
     # إحصاءات تاريخية تُعاد حسابها كل يوم (لا أرقام مكتوبة باليد)
     buckets, cover, base = {}, {k: [] for k in FILTER_BANDS}, []
-    eras = [{"from": a[:4], "n": 0, "up1": [], "up10": []} for a, _ in FILTER_ERAS]
+    # لكل حقبة: نتيجة القاعدة، ونسبة الصعود في كل جلسات الحقبة نفسها (الدليل 2.1: الميزة تُقاس بها لا بـ 50%)
+    eras = [{"from": a[:4], "n": 0, "up1": [], "up10": [], "all1": [], "all10": []} for a, _ in FILTER_ERAS]
     reg10, swing_cov, stage_h = {}, {h: [] for h in FILTER_SWING}, {}
     stage_at = lambda i: sum(px[i] > ma(i, w) for w in (20, 50, 200))
     regime_at = lambda i: ("up" if px[i] > ma(i, 200) and px[i] > px[i - 120] else
@@ -1495,14 +1496,19 @@ def direction_filter(d, now=None):
         base.append(nx > 0)
         for k in FILTER_BANDS:
             cover[k].append(abs(nx) <= k * vol[i])
-        if dn and above:
-            for e, (a, z) in zip(eras, FILTER_ERAS):
-                if a <= days[i] <= z:
+        for e, (a, z) in zip(eras, FILTER_ERAS):
+            if a <= days[i] <= z:
+                e["all1"].append(nx > 0)
+                if i + 10 < n:
+                    e["all10"].append(px[i + 10] > px[i])
+                if dn and above:
                     e["up1"].append(nx > 0)
                     if i + 10 < n:
                         e["up10"].append(px[i + 10] > px[i])
     stats = {k: {"n": len(v["up1"]), "up1": _pct(v["up1"]), "up5": _pct(v["up5"])} for k, v in buckets.items()}
-    eras = [{"from": e["from"], "n": len(e["up1"]), "up1": _pct(e["up1"]), "up10": _pct(e["up10"])} for e in eras]
+    eras = [{"from": e["from"], "n": len(e["up1"]), "up1": _pct(e["up1"]), "up10": _pct(e["up10"]), "n10": len(e["up10"]),
+             "base_n": len(e["all1"]), "base_up1": _pct(e["all1"]), "base_n10": len(e["all10"]), "base_up10": _pct(e["all10"])}
+            for e in eras]
     i = n - 1
     c, m200, m50, sig = px[i], ma(i, 200), ma(i, 50), vol[i]
     mom120 = math.log(c / px[i - 120]) * 100
@@ -1582,7 +1588,7 @@ def direction_filter(d, now=None):
             "levels": sorted(shown, key=lambda x: -x["v"]), "gex": gex, "invalidation": inval, "stages": stages,
             "zones": level_zones(shown, c, su),
             "swing": swing, "regime_up10": {k: {"n": len(v), "up10": _pct(v)} for k, v in reg10.items()},
-            "stats": {"buckets": stats, "base_up1": _pct(base), "edge_eras": eras, "since": days[250]},
+            "stats": {"buckets": stats, "base_up1": _pct(base), "base_n": len(base), "edge_eras": eras, "since": days[250]},
             "track": score_filter(cur, days, px, bars)}
 
 
