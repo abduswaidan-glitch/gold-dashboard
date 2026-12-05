@@ -291,6 +291,12 @@ tr:last-child td{border-bottom:0}
 .ai-summary{margin:0;padding-inline-start:20px}
 .ai-summary li{margin:6px 0;font-size:15px}
 .ai-summary li::marker{color:var(--gold)}
+.ai-page{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);box-shadow:var(--shadow);padding:18px 20px;margin-bottom:16px;border-top:4px solid var(--gold)}
+.ai-page .ai-grid{margin:14px 0 0}.ai-page>.ai-card{margin-top:14px;box-shadow:none}.ai-page .ai-card{box-shadow:none}
+.ai-line{font-size:17px;line-height:1.75;font-weight:600;margin:12px 0 0;overflow-wrap:anywhere}
+.ai-page li{overflow-wrap:anywhere;line-height:1.7}.ai-page bdi{white-space:nowrap}.ai-drivers li::marker{color:var(--gold);font-weight:700}
+.ai-status .chip.ok{color:var(--buy);border-color:var(--buy)}.ai-status .chip.bad{color:var(--sell);border-color:var(--sell)}
+.ai-sources ul{list-style:none;padding:0}.ai-sources li{padding:6px 0;border-bottom:1px solid var(--rule)}.ai-sources li:last-child{border-bottom:0}
 .ai-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-bottom:16px}
 .ai-card{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);padding:14px 16px;box-shadow:var(--shadow)}
 .ai-card h3{margin:0 0 6px;font-size:15.5px}
@@ -1909,6 +1915,46 @@ function aiIntro(){
     </div></div>`;
 }
 
+/* الدليل 3.2: تقرير ai_pipeline. كل رقم في النص ملأه الكود من جدول المنصة؛ والاحتمالات الرسمية خط الأساس.
+   قراءة نموذج الحكم واحتمالاته في سجل المختبر فقط، فلا حقل لها هنا. */
+const GRADE = {1: ['t1', 'مصدر رسمي'], 2: ['t2', 'وكالة أو صحيفة كبرى'], 3: ['t3', 'مصدر ثانوي']};
+function aiPage(r){
+  const p = r.page || {}, s = p.status || {}, run = (DATA.ai || {}).last_run;
+  /* التواريخ ISO داخل نص عربي تنقلب بلا عزل اتجاه */
+  const tx = v => esc(v).replace(/\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?/g, m => `<bdi dir="ltr">${m}</bdi>`);
+  const li = xs => (Array.isArray(xs) ? xs : []).map(x => `<li>${tx(x)}</li>`).join('');
+  const block = (cls, title, xs, ordered) => (Array.isArray(xs) && xs.length)
+    ? `<div class="ai-card ${cls}"><h3>${title}</h3>${ordered ? `<ol>${li(xs)}</ol>` : `<ul>${li(xs)}</ul>`}</div>` : '';
+  const n = k => bd(nf0.format(+s[k] || 0));
+  const kept = run && run.ok === false
+    ? `<p class="warn">${'آخر تشغيل للتقرير لم يجتز الفحوص'}${run.utc ? ` (${fStamp.format(new Date(run.utc))})` : ''}${'، فالمعروض آخر تقرير سليم.'}</p>` : '';
+  const src = (p.sources || []).filter(x => safeUrl(x.url)).map(x => {
+    const g = GRADE[x.grade], d = /^\d{4}-\d{2}-\d{2}$/.test(x.date || '') ? x.date : null;
+    return `<li>${d ? `<span class="ev-date">${fDay.format(toDate(d))}</span> ` : ''}${g ? `<span class="ev-tier ${g[0]}">${g[1]}</span> ` : ''}${extLink(x.url)}</li>`; }).join('');
+  return kept + `<section class="ai-page">
+    <div class="ai-top ai-status">
+      <span>${fDay.format(toDate(s.date || r.date))}</span>
+      ${r.generated_utc ? `<span>${'كُتب في'} ${fStamp.format(new Date(r.generated_utc))}</span>` : ''}
+      <span class="ai-model"><bdi>${esc(modelName(s.model || r.model))}</bdi></span>
+      <span class="chip">${'أقدم من أفق التوقع'}: ${n('older_than_horizon')}</span>
+      <span class="chip">${'غائب'}: ${n('missing')}</span>
+      <span class="chip">${'تعارض'}: ${n('conflicts')}</span>
+      <span class="chip ${s.checks === 'pass' ? 'ok' : 'bad'}">${s.checks === 'pass' ? 'اجتاز فحوص الكود' : 'لم يجتز فحوص الكود'}</span>
+    </div>
+    <p class="ai-line">${tx(p.summary || '')}</p>
+    <div class="ai-grid">
+      ${block('ai-changed', 'ما الذي تغيّر منذ التقرير السابق', p.changed)}
+      ${block('ai-audit', 'تدقيق البيانات', p.audit)}
+    </div>
+    ${block('ai-drivers', 'المحركات مرتبة', p.drivers, true)}
+    <div class="ai-grid">
+      ${block('ai-events', 'الأحداث القادمة', p.events)}
+      ${block('ai-tools', 'ما تقوله الأدوات المثبتة', p.tools)}
+    </div>
+    ${src ? `<div class="ai-card ai-sources"><h3>${'المصادر'}</h3><ul>${src}</ul></div>` : ''}
+  </section>`;
+}
+
 R.ai = () => {
   const ai = DATA.ai, list = ai && ai.history ? ai.history.slice().reverse() : [];
   let h = aiIntro() + sourceWarn('ai');
@@ -1920,6 +1966,7 @@ R.ai = () => {
     f13: 'ملفات 13F جديدة', wgc: 'تقرير WGC الشهري', manual: 'طلب يدوي', discovery: 'مرحلة الاكتشاف'};
   h += `<div class="ai-dates" role="group" aria-label="${'التقارير السابقة'}">${list.map(x =>
     `<button class="chip-btn" data-act="aidate" data-v="${esc(keyOf(x))}" aria-pressed="${keyOf(x) === state.aiDate}">${x.generated_utc ? fStamp.format(new Date(x.generated_utc)) : fDay.format(toDate(x.date))}</button>`).join('')}</div>`;
+  if (r.page) return h + aiPage(r) + filterHTML() + `<p class="disclaimer">${'محتوى تعليمي وليس نصيحة استثمارية. الأرقام كلها من بيانات المنصة يملؤها الكود، والنص مكتوب آليًا؛ تحقّق من الأرقام في أقسامها قبل أي قرار.'}</p>`;
   const tone = TONE[rep.tone] || 'neu';
   h += `<article class="ai-report">
     <div class="ai-top"><span class="tone ${tone}">${esc(rep.tone || '')}</span><span>${fDay.format(toDate(r.date))}</span>

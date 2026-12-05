@@ -270,6 +270,15 @@ _EN_WORDS = ("one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twe
 # كلمات الأعداد: مع حرف عطف أو جر وأداة تعريف وعلامة تأنيث أو تثنية. قيد معلن: لا تلتقط كل صيغة (المركّب النادر والعامية)
 NUMBER_WORDS = re.compile(rf"(?<!\w)(?:[وفبل])?(?:ال)?(?:{_AR_WORDS})(?:ة|ان|ين|ون|ا)?(?!\w)|(?<![A-Za-z])(?:{_EN_WORDS})s?(?![A-Za-z])",
                           re.IGNORECASE)
+# ما أخرجه الدليل 2.1 من المنصة: لا يعود عبر نص التقرير (مرآة قائمة GONE في tests/platform_ui.js)
+GONE_TEXT = re.compile(
+    r"Aligned positive|Rented calm|Whip inside positive|Aligned negative|تخميد|تضخيم|مخمَّد|مضخَّم|Gamma موجبة|Gamma سالبة|"
+    r"Call Wall مقاومة|Put Wall دعم|نظام GEX لم يُختبر|مناطق التجمّع|سلّم المراحل|وصف لا ميزة|"
+    r"POC الجلسة السابقة|VAH الجلسة السابقة|VAL الجلسة السابقة|POC الأسبوع السابق|Single prints|"
+    r"أعلى الجلسة السابقة|أدنى الجلسة السابقة|أعلى الأسبوع السابق|أدنى الأسبوع السابق|خريطة المستويات|"
+    r"سجل أداء الانحياز|متوسط Brier|النوافذ المستقلة|التقييم اليومي|جلسة مقيَّمة|لُمست \S+ مرة|"
+    r"الاحتمالات الثلاثة|السيناريوهات A وB وC|ما يقلب الانحياز|الانحياز:|ميل صعودي|ميل هبوطي|"
+    r"لم يُختبر|قيد الاختبار|ليست ميزة مختبرة")
 _HIDDEN_NAMES = re.compile(r"hidden_|nowcast|correlation pack", re.IGNORECASE)
 
 
@@ -400,7 +409,7 @@ def writer_template(judge, table, audit, base, prev=None):
     top = L(drivers[0]["section"]) if drivers else "غير محدد"
     summary = ("الاحتمالات الرسمية لإغلاق الذهب بعد {const.horizon_days} يومًا تقويميًا (حركة أكبر من {const.band_pct}٪): "
                "صعود {baseline.up}٪، عرضي {baseline.flat}٪، هبوط {baseline.down}٪، وهي المعدل التاريخي "
-               f"(n = {{baseline.n}}). أقوى محرك في قراءة نموذج الحكم اليوم: {top}، وقراءته قيد الاختبار في المختبر.")
+               f"(n = {{baseline.n}}). أقوى محرك في ترتيب نموذج الحكم اليوم: {top}. قراءة النموذج لا تدخل هذه الاحتمالات.")
     lines = []
     for d in drivers:
         sec = d["section"]
@@ -485,7 +494,8 @@ def _texts(page):
 
 def gate_final(page, table):
     """البوابة النهائية (القسم 5، المرحلة 4) على النص قبل ملء الرموز: لا رقم ولا كلمة عدد خارج الرموز، وكل رمز يشير
-    إلى معرّف في الجدول العام (فلا يصل رقم من الحزمة المخفية بالبناء)، ولا اسم قسم مخفي، والطول ضمن الحد.
+    إلى معرّف في الجدول العام (فلا يصل رقم من الحزمة المخفية بالبناء)، ولا اسم قسم مخفي، ولا عبارة أخرجها الدليل 2.1،
+    والطول ضمن الحد.
     المصادر (روابط) خارج فحص الأرقام لأنها عناوين URL لا نص."""
     errs, total = [], 0
     for k, t in _texts(page):
@@ -496,6 +506,8 @@ def gate_final(page, table):
             errs.append(f"{k}:number:{hit}")
         if _HIDDEN_NAMES.search(t):
             errs.append(f"{k}:hidden_name")
+        if GONE_TEXT.search(t):
+            errs.append(f"{k}:removed_claim:{GONE_TEXT.search(t).group(0)}")
         for tok in _TOKEN.findall(t):
             ref = tok[5:] if tok.startswith("date:") else tok
             if ref not in table:

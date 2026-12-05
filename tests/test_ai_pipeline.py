@@ -217,6 +217,7 @@ check(any(ap.EARLY_PENDING in t for t in page["drivers"]), "drivers: early estim
 check(any("2026-12-09 14:30" in t and "0.3%" in t and "0.4%" in t for t in page["events"]), "events: time, forecast and previous")
 check(page["sources"][0]["host"] == "www.reuters.com" and "fact" not in page["sources"][0], "sources: host and link, no fact text")
 check(any("أقدم من أفق التوقع" in t for t in page["audit"]), "audit block: stale inputs shown")
+check(not any(ap.GONE_TEXT.search(t) for _, t in ap._texts(page)), "page: no claim removed by runbook 2.1 (e.g. untested tags)")
 
 ext = ap.extend_table(table, audit, base)
 good = {"summary": "صعود {baseline.up}٪ منذ {date:cot_contracts.managed_money.net}", "changed": [], "audit": [], "drivers": [],
@@ -225,7 +226,8 @@ check(ap.gate_final(good, ext) == [], "gate_final: tokens only pass")
 for name, text in {"digit": "صعود 29٪", "date": "منذ 2026-12-04", "indic": "صعود ٢٩٪", "word": "منذ ثلاثة أيام",
                    "word_al": "خلال الأسبوعين والعشرين", "en": "about five percent",
                    "hidden_token": "{hidden_nowcasts.cot_managed_money.est}", "track_token": "{your_track_record.avg_brier}",
-                   "unknown": "{no.such}", "date_no_date": "{date:const.horizon_days}", "hidden_name": "nowcast"}.items():
+                   "unknown": "{no.such}", "date_no_date": "{date:const.horizon_days}", "hidden_name": "nowcast",
+                   "untested_tag": "قراءة قيد الاختبار", "bias": "الانحياز: صعود", "touched": "لُمست {baseline.n} مرة"}.items():
     p2 = dict(good, summary=text)
     check(ap.gate_final(p2, ext), f"gate_final rejects {name}")
 check(ap.gate_final(dict(good, summary="ا" * (ap.MAX_TEXT_CHARS + 1)), ext), "gate_final: length limit")
@@ -293,6 +295,32 @@ for f in ("fetch_gold.py", "run_loop.sh", ".github/workflows/deploy.yml"):
     path = os.path.join(ROOT, f)
     if os.path.exists(path):
         check("ai_pipeline" not in open(path, encoding="utf-8").read(), f"{f}: does not call ai_pipeline before 3.3")
+
+# ---------------------------------------------------------------- ملفات اختبار الواجهة (tests/ai_ui.js)
+# --fixtures DIR: data.json الحالي مع سجل بالصيغة الجديدة من تشغيل وهمي أعلاه. لا يكتب في المستودع.
+if "--fixtures" in sys.argv and not FAILS:
+    out = sys.argv[sys.argv.index("--fixtures") + 1]
+    os.makedirs(out, exist_ok=True)
+    data = json.load(open(os.path.join(ROOT, "data.json"), encoding="utf-8"))
+    rec = {"date": TODAY.isoformat(), "generated_utc": "2026-12-05T14:00:00+00:00", "model": "claude-opus-5-5",
+           "page": {k: v for k, v in p5.items() if k != "_state"}}
+    hostile = copy.deepcopy(rec)
+    hostile["generated_utc"] = "2026-12-05T15:00:00+00:00"
+    hostile["page"]["summary"] = '<img src=x onerror="window.__xss=1">'
+    hostile["page"]["drivers"] = ['<script>window.__xss=1</script>']
+    hostile["page"]["sources"] = [{"date": "2026-12-05", "host": "x", "url": "javascript:window.__xss=1", "grade": 1}]
+    cases = {"new": ([rec], None), "kept": ([rec], {"ok": False, "stage": "gate_final", "utc": "2026-12-06T14:00:00+00:00"}),
+             "hostile": ([hostile], None), "mixed": ((data.get("ai") or {}).get("history", [])[-2:] + [rec], None)}
+    for name, (hist, last_run) in cases.items():
+        d = copy.deepcopy(data)
+        d["ai"] = {"latest": hist[-1], "history": hist}
+        if last_run:
+            d["ai"]["last_run"] = last_run
+        with open(os.path.join(out, f"data_ai_{name}.json"), "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+    with open(os.path.join(out, "page_new.json"), "w", encoding="utf-8") as f:
+        json.dump(rec["page"], f, ensure_ascii=False)
+    print(f"fixtures: {out}")
 
 print(f"\n{len(FAILS)} failed" if FAILS else "\nall passed")
 sys.exit(1 if FAILS else 0)
