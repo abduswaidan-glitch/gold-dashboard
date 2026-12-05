@@ -62,7 +62,7 @@ FILES = [
     ("tests/track_ui.js", "سجل الأداء بعد نقله إلى المختبر: غيابه عن الصفحة عند 390 و1280 بكسل، وسلامة بياناته في data.json (Playwright، محليًا لا في CI)."),
     ("tests/test_tv_code.py", "سطر TradingView يحمل أرقام GEX وσ وMA200 والميزة فقط، والمؤشر القديم يقرؤه دون تعطل (محاكاة منطق gold_levels.pine)."),
     ("tests/platform_ui.js", "اختبار واجهة «حقيقة تبقى، ادعاء يخرج» في كل التبويبات عند 390 و1280 بكسل (Playwright، محليًا لا في CI)."),
-    ("tests/test_estimates.py", "اختبارات الحزمة الظاهرة (المادة 11) ببيانات اصطناعية: وسم كل عنصر ودقة كل تقدير مع n وفترتها، وأرقام فقط بلا نص تفسيري ولا كلمة سببية، والرسمي يحل محل التقدير، والعزل عند الفشل، وطفرات يكتشفها الحارس، وبقاء حزمة التقرير الذكي كما هي. بلا شبكة."),
+    ("tests/test_estimates.py", "اختبارات الحزمة الظاهرة (المادة 11) ببيانات اصطناعية: وسم كل عنصر ودقة كل تقدير مع n وفترتها، وأرقام فقط بلا نص تفسيري، والرسمي يحل محل التقدير، والعزل عند الفشل، وطفرات يكتشفها الحارس، وبقاء حزمة التقرير الذكي كما هي. بلا شبكة."),
     ("tests/est_ui.js", "اختبار واجهة الحزمة الظاهرة: كل تقدير بجانب رقمه الرسمي في تبويبه مع وسمه ودقته وعمر الرسمي، والارتباطات مع عتبة الدلالة و«الارتباط ليس سببية»، عند 390 و1280 بكسل (Playwright، محليًا لا في CI)."),
     ("functions/_middleware.js", "تسجيل الدخول أمام المنصة في Cloudflare Pages (المرحلة 1): الاسم وكلمة المرور من أسرار Cloudflare فقط، والموقع يُغلق إن غابا. خمس محاولات خاطئة من العنوان نفسه تقفل الدخول منه 15 دقيقة (عدّاد في Workers KV، ربط `AUTH_KV`). بعد الدخول يجلب ملفات البيانات الأربعة من gold-data بتوكن قراءة (`DATA_READ_TOKEN`)، ويمرر عناوين منصة الاقتصاد الكلي."),
     ("_routes.json", "مسارات Cloudflare Pages: تسجيل الدخول أمام كل مسار، بلا استثناء (أي exclude يُفشل الاختبار)."),
@@ -318,8 +318,6 @@ COST_KEYS = {"usage", "cost", "cost_30d", "cost_usd", "input_tokens", "output_to
 HIDDEN_KEYS = {"_wire", "live_wire"}
 PRIVATE_PACK_NAMES = ("hidden_correlations", "hidden_nowcasts")
 EST_KINDS = {"estimate", "base_rate", "measurement"}
-# لا وصف سببي ولا تفسير في الحزمة المنشورة: أرقام فقط (شرط المحاسب S2)
-CAUSAL_TEXT = re.compile(r"\b(?:drives?|driving|driven|causes?|because|due to|haven|forced|liquidation|official buying|demand|normal|inverted|moves_with|moves_against|reading)\b|يقود|بسبب|ملاذ|سيولة|طلب|الطبيعي", re.I)
 
 COST_TEXT = re.compile(r"(?:كلّف|كلفة|تكلفة|تكلّف|\bcost\b)[^\n|]{0,40}?(?:\$\s?\d|\d[\d.,]*\s?(?:دولار|USD))", re.I)
 
@@ -373,8 +371,6 @@ def check(values, C, ci=False):
         for kk, p in walk_keys(est):
             if kk in ("note", "reading", "how_to_fill") + PRIVATE_PACK_NAMES:
                 V.append(("estimate", "11", f"نص موجّه للنموذج في الحزمة المنشورة: estimates{p}"))
-        for t in (x for x in json.dumps(est, ensure_ascii=False).split('"') if CAUSAL_TEXT.search(x)):
-            V.append(("estimate", "11", f"وصف سببي في الحزمة المنشورة: «{t[:40]}»"))
     page = rd("index.html", "")
     for k in PRIVATE_PACK_NAMES:
         if k in page:

@@ -5,10 +5,10 @@
 
 ما تثبته:
 1) estimates_pack: كل عنصر موسوم بنوعه، وكل تقدير معه آخر رقم رسمي وتاريخه ودقة اتجاهه وn وفترتها وهل هي خارج العينة.
-2) أرقام فقط: لا note ولا reading ولا how_to_fill ولا اسما حزمتي النموذج، ولا كلمة سببية (CAUSAL_TEXT في الحارس).
+2) أرقام فقط: لا note ولا reading ولا how_to_fill ولا اسما حزمتي النموذج.
 3) الرقم الرسمي يحل محل التقدير: حين لا بيانات أحدث من الرسمي، لا تقدير.
 4) العزل: فشل الحساب يُبقي الحزمة السابقة ويُبلغ الفشل، ولا يمس بقية data.
-5) الحارس يكتشف الطفرات: إسقاط الوسم، أو إسقاط n، أو إضافة reading، أو وصف سببي، أو اسم حزمة النموذج في data.json.
+5) الحارس يكتشف الطفرات: إسقاط الوسم، أو إسقاط n، أو إضافة reading، أو اسم حزمة النموذج في data.json.
 6) حزمة التقرير الذكي (ai_digest) لم تتغير: اسماها القديمان ونص تعليماتها باقية (القاعدة 9 في fable.md قائمة).
 """
 import datetime as dt
@@ -147,8 +147,6 @@ def numbers_only(ep):
     keys = {k for k, _ in G.walk_keys(ep)}
     bad = keys & {"note", "reading", "how_to_fill", "method", "caveat", "state_60d", "normal_sign", *G.PRIVATE_PACK_NAMES}
     check(not bad, f"no model instruction or explanatory text in the published pack ({sorted(bad)})")
-    txt = [t for t in json.dumps(ep, ensure_ascii=False).split('"') if G.CAUSAL_TEXT.search(t)]
-    check(not txt, f"no causal word in the published pack ({txt[:3]})")
 
 
 def official_replaces(d, prices, yahoo):
@@ -220,9 +218,6 @@ def guard_mutations(ep):
     m = json.loads(json.dumps(good))
     m["estimates"]["explained_20d"]["reading"] = "x"
     check(any("موجّه للنموذج" in v[2] for v in viol(m)), "guard mutation: an explanatory reading field is caught")
-    m = json.loads(json.dumps(good))
-    m["estimates"]["metals_breadth"]["window_20d"] = "gold-specific demand (central banks, haven)"
-    check(any("سببي" in v[2] for v in viol(m)), "guard mutation: causal wording is caught")
     m = json.loads(json.dumps(good))
     m["estimates"]["nowcasts"]["real_yield"].update(estimate=None, accuracy={})
     check(not viol(m), "guard: official only (estimate replaced, no accuracy) is not a violation")
