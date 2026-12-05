@@ -58,10 +58,12 @@ FILES = [
     (".github/workflows/update.yml", "التشغيل الحي في GitHub Actions."),
     (".github/workflows/constitution.yml", "فحص الدستور واختبارات سجل الأداء وفشل التقرير على كل PR وكل دفع إلى main."),
     ("tests/test_track.py", "اختبارات انحدار لسجل الأداء: النوافذ المستقلة من السجل كاملًا، ومرآة الأداء بعد 10 توقعات، وBrier مقابل المعدل التاريخي، وثبات قفل التقييم (المادتان 19 و20)."),
-    ("tests/test_report.py", "اختبارات فشل التقرير الذكي: الحالة تبقى في `status.json` حتى ينجح تقرير، وإعادة المحاولة في التحديث التالي بسقف يومي لا يتجاوزه التشغيل اليدوي، وتصنيف نوع الفشل، وحالة HTTP ونوع خطأ الـ API ورمزه حين تُرفض كل الصيغ، وعلم توقف لقطة GEX في data.json والفلتر وحزمة التقرير، وألا يدخل السجلَّ ولا الملفات المنشورة نصٌّ من ردّ النموذج أو الحزم المخفية. بلا شبكة وبلا طلب مدفوع."),
+    ("tests/test_report.py", "اختبارات فشل التقرير الذكي: الحالة تبقى في `status.json` حتى ينجح تقرير، وإعادة المحاولة في التحديث التالي بسقف يومي لا يتجاوزه التشغيل اليدوي، وتصنيف نوع الفشل، وحالة HTTP ونوع خطأ الـ API ورمزه حين تُرفض كل الصيغ، وعلم توقف لقطة GEX في data.json والفلتر وحزمة التقرير، وألا يدخل السجلَّ ولا الملفات المنشورة نصٌّ من ردّ النموذج أو من تعليمات الحزمتين للنموذج. بلا شبكة وبلا طلب مدفوع."),
     ("tests/track_ui.js", "سجل الأداء بعد نقله إلى المختبر: غيابه عن الصفحة عند 390 و1280 بكسل، وسلامة بياناته في data.json (Playwright، محليًا لا في CI)."),
     ("tests/test_tv_code.py", "سطر TradingView يحمل أرقام GEX وσ وMA200 والميزة فقط، والمؤشر القديم يقرؤه دون تعطل (محاكاة منطق gold_levels.pine)."),
     ("tests/platform_ui.js", "اختبار واجهة «حقيقة تبقى، ادعاء يخرج» في كل التبويبات عند 390 و1280 بكسل (Playwright، محليًا لا في CI)."),
+    ("tests/test_estimates.py", "اختبارات الحزمة الظاهرة (المادة 11) ببيانات اصطناعية: وسم كل عنصر ودقة كل تقدير مع n وفترتها، وأرقام فقط بلا نص تفسيري ولا كلمة سببية، والرسمي يحل محل التقدير، والعزل عند الفشل، وطفرات يكتشفها الحارس، وبقاء حزمة التقرير الذكي كما هي. بلا شبكة."),
+    ("tests/est_ui.js", "اختبار واجهة الحزمة الظاهرة: كل تقدير بجانب رقمه الرسمي في تبويبه مع وسمه ودقته وعمر الرسمي، والارتباطات مع عتبة الدلالة و«الارتباط ليس سببية»، عند 390 و1280 بكسل (Playwright، محليًا لا في CI)."),
     ("functions/_middleware.js", "تسجيل الدخول أمام المنصة في Cloudflare Pages (المرحلة 1): الاسم وكلمة المرور من أسرار Cloudflare فقط، والموقع يُغلق إن غابا. خمس محاولات خاطئة من العنوان نفسه تقفل الدخول منه 15 دقيقة (عدّاد في Workers KV، ربط `AUTH_KV`). بعد الدخول يجلب ملفات البيانات الأربعة من gold-data بتوكن قراءة (`DATA_READ_TOKEN`)، ويمرر عناوين منصة الاقتصاد الكلي."),
     ("_routes.json", "مسارات Cloudflare Pages: تسجيل الدخول أمام كل مسار، بلا استثناء (أي exclude يُفشل الاختبار)."),
     ("tests/middleware_test.mjs", "اختبار تسجيل الدخول بلا Cloudflare: الصحيح يمر، وكل خطأ يُرفض بـ 401، وغياب الأسرار يُغلق الموقع، و`_routes.json` بلا استثناء، والبيانات من قائمة بيضاء من أربعة ملفات فقط بلا كشف للتوكن."),
@@ -311,7 +313,14 @@ def tracked():
 
 COST_KEYS = {"usage", "cost", "cost_30d", "cost_usd", "input_tokens", "output_tokens",
              "cache_read_input_tokens", "cache_creation_input_tokens"}
-HIDDEN_KEYS = {"hidden_correlations", "hidden_nowcasts", "_wire", "live_wire"}
+# hidden_correlations وhidden_nowcasts خرجتا من هنا بقرار عبدو (5 ديسمبر 2026، الدليل 2.1 البند 9): الأرقام تُنشر في
+# data.estimates، ويبقى نص تعليمات النموذج (note) واسما الحزمتين خارج الملفات المنشورة
+HIDDEN_KEYS = {"_wire", "live_wire"}
+PRIVATE_PACK_NAMES = ("hidden_correlations", "hidden_nowcasts")
+EST_KINDS = {"estimate", "base_rate", "measurement"}
+# لا وصف سببي ولا تفسير في الحزمة المنشورة: أرقام فقط (شرط المحاسب S2)
+CAUSAL_TEXT = re.compile(r"\b(?:drives?|driving|driven|causes?|because|due to|haven|forced|liquidation|official buying|demand|normal|inverted|moves_with|moves_against|reading)\b|يقود|بسبب|ملاذ|سيولة|طلب|الطبيعي", re.I)
+
 COST_TEXT = re.compile(r"(?:كلّف|كلفة|تكلفة|تكلّف|\bcost\b)[^\n|]{0,40}?(?:\$\s?\d|\d[\d.,]*\s?(?:دولار|USD))", re.I)
 
 
@@ -340,7 +349,7 @@ def check(values, C, ci=False):
                 if k in COST_KEYS and ("cost", p) not in seen:
                     seen.add(("cost", p))
                     V.append(("cost", "26", f"مفتاح كلفة منشور: {f} {p}"))
-                if k in HIDDEN_KEYS and ("hidden", p) not in seen:
+                if (k in HIDDEN_KEYS or k in PRIVATE_PACK_NAMES) and ("hidden", p) not in seen:
                     seen.add(("hidden", p))
                     V.append(("hidden", "26", f"حزمة مخفية منشورة: {f} {p}"))
             low = rd(f, "").lower()
@@ -352,7 +361,24 @@ def check(values, C, ci=False):
             for m in COST_TEXT.finditer(t):
                 if "Managed Money" not in t[max(0, m.start() - 40):m.end() + 40]:
                     V.append(("cost", "26", f"رقم كلفة في نص منشور: {f}: «{m.group(0)[:60]}»"))
+    # المادة 11: كل عنصر في الحزمة الظاهرة موسوم بنوعه، والتقدير معه دقته وn، ولا نص تفسيري ولا تعليمات النموذج
+    est = (rj("data.json", {}) or {}).get("estimates")
+    if est:
+        for k, v in list((est.get("nowcasts") or {}).items()) + [(k, est[k]) for k in ("correlations", "explained_20d", "metals_breadth") if k in est]:
+            if (v or {}).get("kind") not in EST_KINDS:
+                V.append(("estimate", "11", f"عنصر في الحزمة الظاهرة بلا وسم نوعه: {k}"))
+            elif (v["kind"] == "estimate" and (v.get("estimate") or v.get("estimates"))      # بلا تقدير قائم يبقى الرسمي وحده
+                  and not ((v.get("accuracy") or {}).get("n") and (v.get("accuracy") or {}).get("direction_hit_rate") is not None)):
+                V.append(("estimate", "11", f"تقدير منشور بلا دقة مقيسة أو n: {k}"))
+        for kk, p in walk_keys(est):
+            if kk in ("note", "reading", "how_to_fill") + PRIVATE_PACK_NAMES:
+                V.append(("estimate", "11", f"نص موجّه للنموذج في الحزمة المنشورة: estimates{p}"))
+        for t in (x for x in json.dumps(est, ensure_ascii=False).split('"') if CAUSAL_TEXT.search(x)):
+            V.append(("estimate", "11", f"وصف سببي في الحزمة المنشورة: «{t[:40]}»"))
     page = rd("index.html", "")
+    for k in PRIVATE_PACK_NAMES:
+        if k in page:
+            V.append(("hidden", "26", f"الصفحة تشير إلى اسم حزمة النموذج: {k}"))
     for k in HIDDEN_KEYS - {"_wire"}:
         if k in page:
             V.append(("hidden", "26", f"الصفحة تشير إلى حزمة مخفية: {k}"))

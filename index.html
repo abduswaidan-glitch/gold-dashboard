@@ -243,6 +243,15 @@ tr:last-child td{border-bottom:0}
 .brief{border:1px solid var(--rule);border-inline-start:4px solid var(--gold);background:var(--surface);padding:14px 18px;margin:0 0 16px;border-radius:var(--radius);box-shadow:var(--shadow)}
 .brief h3{margin:0 0 6px;font-size:16px}
 .brief p{margin:0 0 6px;max-width:85ch;font-size:14.5px}
+.est .est-row{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;margin:4px 0;font-size:14.5px}
+.est-tag{display:inline-block;padding:1px 8px;border-radius:999px;border:1px solid var(--gold);color:var(--gold);font-size:12.5px;font-weight:600}
+.est .sub{color:var(--muted);font-size:13px}
+.est table{border-collapse:collapse;font-size:14px;margin:4px 0}
+.est th,.est td{padding:4px 10px;text-align:start;border-bottom:1px solid var(--rule)}
+.est td.ns{color:var(--muted)}
+.est-scroll{overflow-x:auto;max-width:100%}
+@media (max-width:480px){.est th,.est td{padding:4px 6px}}
+.est bdi{white-space:nowrap}
 .note-warn{color:var(--sell);font-size:13px}
 
 /* COT gauges */
@@ -876,6 +885,7 @@ R.cb = () => {
   let h = head('البنوك المركزية: الإجمالي العالمي', '',
     ['شهري', cb.as_of ? `${'حتى'} ${fMonth.format(toDate(cb.as_of))}` : '', cb.reporting ? `${cb.reporting} بنكًا مركزيًا أبلغ عن هذا الشهر` : ''], 'imf', fresh(cb.as_of, 80));
   h += about(id, ABOUT.cb());
+  h += estCb();
   if (!s.length) return h + noData();
   h += reportView('cb', `آخر ${WINDOW} شهرًا`, flowModel(s, grossByMonth()), kgCfg({
     monthly:true, buy: 'إجمالي المشتريات', sell: 'إجمالي المبيعات', line: 'الحيازة الإجمالية', deltaLabel: 'الصافي (الدلتا)',
@@ -1149,6 +1159,7 @@ R.signals = () => {
   let h = head('إشارات التطرف في COT', '', cats.length ? ['نطاق 3 سنوات', ...cotChips('cot', cats[0].recs)] : [], 'cot',
     cats.length ? fresh(last(cats[0].recs)[0], 11) : '');
   h += about('signals', ABOUT.signals());
+  h += estCot();
   if (!cats.length) return h + noData();
   if (!cats.find(c => c.id === state.sig)) state.sig = cats[0].id;
   const scored = cats.map(c => {
@@ -1400,7 +1411,7 @@ R.etf = () => {
   if ((DATA.wgc_etf || []).length) opts.push(['WGC', 'عالميًا (WGC)']);
   if (!opts.find(o => o[0] === state.etfFund)) state.etfFund = opts[0][0];
   h += chips('etffund', opts, state.etfFund);
-  if (state.etfFund === 'WGC') return h + sourceWarn('wgc') + wgcView();
+  if (state.etfFund === 'WGC') return h + sourceWarn('wgc') + estWgc() + wgcView();
   const s = state.etfFund === 'ALL' ? tot.series : funds[state.etfFund];
   const title = state.etfFund === 'ALL' ? `${'الإجمالي'} (${tot.use.join(' + ')})` : `${state.etfFund}: ${ETF_INFO[state.etfFund]}`;
   h += reportView('etf-' + state.etfFund, `${title}, ${`آخر ${WINDOW} يوم تداول`}`, flowModel(s), kgCfg({
@@ -1518,39 +1529,100 @@ function dualChart(title, a, b, o){
       <polyline points="${line(pb, YB)}" fill="none" stroke="var(--blue)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
       <div class="ticks spread">${ticks}</div></div>${o.note ? `<p class="explain">${o.note}</p>` : ''}</div>`;
 }
-function corr(xs, ys){
-  const n = xs.length; if (n < 10) return null;
-  const mx = xs.reduce((s, v) => s + v, 0) / n, my = ys.reduce((s, v) => s + v, 0) / n;
-  let sxy = 0, sxx = 0, syy = 0;
-  for (let i = 0; i < n; i++){ const a = xs[i] - mx, b = ys[i] - my; sxy += a * b; sxx += a * a; syy += b * b; }
-  return sxx && syy ? sxy / Math.sqrt(sxx * syy) : null;
-}
-/* correlation of daily changes: gold % change vs the driver's daily change, over the last n shared days */
-function changeCorr(driver, n, pct){
-  const g = (PRICES && PRICES.daily) || [], gm = new Map(g), xs = [], ys = [];
-  const d = driver.filter(r => gm.has(r[0])).slice(-(n + 1));
-  for (let i = 1; i < d.length; i++){
-    const g0 = gm.get(d[i - 1][0]), g1 = gm.get(d[i][0]);
-    xs.push((g1 / g0 - 1) * 100); ys.push(pct ? (d[i][1] / d[i - 1][1] - 1) * 100 : d[i][1] - d[i - 1][1]);
-  }
-  return corr(xs, ys);
-}
-
 /* ---------- macro drivers ---------- */
 ABOUT.macro = () => [
   ['ماذا يعرض؟', 'المحرّكات الكبرى لسعر الذهب: العائد الحقيقي لسندات الخزانة الأمريكية لأجل 10 سنوات (TIPS)، والعائد الاسمي، والتضخم المتوقع (Breakeven)، ومؤشر الدولار DXY، مع مقارنة الذهب بكل منها والارتباط بينهما.'],
   ['المصادر', 'بنك الاحتياطي الفيدرالي في سانت لويس (FRED): DFII10 للعائد الحقيقي، وDGS10 للعائد الاسمي، وT10YIE للتضخم المتوقع. ومؤشر الدولار DXY من Yahoo Finance. البيانات يومية منذ 2018.'],
-  ['كيف تقرؤه؟', 'الذهب لا يدفع عائدًا، فارتفاع العائد الحقيقي يرفع تكلفة الاحتفاظ به ويضغط عليه عادةً، وكذلك ارتفاع الدولار. لذلك الارتباط الطبيعي سالب. الارتباط الموجب يعني أن الذهب «انفصل» عن العوائد، وغالبًا يكون ذلك بفعل مشتريات البنوك المركزية أو الطلب على الملاذ الآمن.'],
-  ['الحدود', 'FRED تنشر قيمة اليوم في صباح اليوم التالي عادةً. الارتباط محسوب على التغيرات اليومية لآخر 60 يوم تداول مشترك، وهو يتغير مع الوقت ولا يصلح وحده للتنبؤ.'],
+  ['كيف تقرؤه؟', 'الأرقام كما هي، مع تاريخ كل منها. جدول الارتباط يعرض معامل تغيرات الذهب اليومية مع كل عامل على 20 و60 و250 جلسة، وما تحت عتبة الدلالة قد يكون صدفة. الارتباط ليس سببية. والعائد الحقيقي يظهر معه تقدير مبكر موسوم «تقدير» مع دقته المقيسة حتى يصدر رقم FRED.'],
+  ['الحدود', 'FRED تنشر قيمة اليوم في صباح اليوم التالي عادةً. الارتباط محسوب على التغيرات اليومية لأيام التداول المشتركة، ويتغير مع الوقت ولا يصلح وحده للتنبؤ. الارتباطات والتقديرات تُحسب كل 3 ساعات تقريبًا.'],
 ];
 const MACRO_P = () => [['1y', 'سنة'], ['3y', '3 سنوات'], ['all', 'منذ 2018']];
-function corrRead(c){
-  if (c == null) return '—';
-  const t = c <= -0.3 ? 'علاقة عكسية واضحة (الطبيعي)'
-    : c >= 0.3 ? 'انفصال: يتحركان معًا'
-    : 'علاقة ضعيفة حاليًا';
-  return `${bd((c > 0 ? '+' : c < 0 ? '−' : '') + nf2.format(Math.abs(c)))} · ${t}`;
+/* ---------- early estimates and correlations: data.estimates (runbook 2.1 item 9, decided 5 Dec 2026) ----------
+   each item carries its kind (estimate / base_rate / measurement); an estimate shows the last official figure, its date
+   and age, then the estimate with its error and its measured direction accuracy with n and window. Numbers only. */
+const EST = () => DATA.estimates || {};
+const EST_TAG = {estimate: 'تقدير', base_rate: 'معدل تاريخي، لا تقدير', measurement: 'قياس'};
+const estTag = k => `<span class="est-tag" data-kind="${esc(k)}">${EST_TAG[k] || esc(k)}</span>`;
+const estDay = d => !d ? '—' : d.length === 7 ? fMonth.format(toDate(d + '-01')) : fDay.format(toDate(d));
+const estAge = d => { if (!d) return '';
+  const t = d.length === 7 ? new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7), 0)) : toDate(d);
+  const n = Math.floor((Date.now() - t) / 864e5);
+  return n >= 0 ? `${'عمره'} ${bd(nf0.format(n))} ${'يومًا'}` : ''; };
+const EST_WIN = w => { const m = /^(\d+)([dwm])$/.exec(w || ''); if (!m) return '';
+  return `${bd(m[1])} ${{d: 'جلسة', w: 'أسبوعًا', m: 'شهرًا'}[m[2]]}`; };
+const estAcc = (a, unit) => !a || a.direction_hit_rate == null ? '' :
+  `<div class="sub est-acc">${'دقة الاتجاه المقيسة'}: ${bd(nf0.format(a.direction_hit_rate * 100) + '%')} ${'من'} ${bd('n=' + a.n)}`
+  + ` (${EST_WIN(a.window)}، ${a.out_of_sample ? 'خارج العينة' : 'داخل العينة'})`
+  + (a.error_1sd != null ? ` · ${'خطأ 1σ'}: ${bd('±' + (Math.abs(a.error_1sd) >= 100 ? nf0 : nf1).format(a.error_1sd))} ${unit}` : '') + '</div>';
+const estOff = (label, v, d) => `<div class="est-row"><span>${label}</span><b>${v}</b><span class="sub">${estDay(d)} · ${estAge(d)}</span></div>`;
+
+function estRealYield(){
+  const e = (EST().nowcasts || {}).real_yield; if (!e) return '';
+  const o = e.official || {}, x = e.estimate, pc = v => v == null ? '—' : bd(nf2.format(v) + '%');
+  return `<div class="brief est" data-est="real_yield"><h3>${'العائد الحقيقي 10 سنوات: آخر رقم رسمي والتقدير المبكر'}</h3>
+    ${estOff('الرسمي (FRED)', pc(o.value), o.as_of)}
+    ${x ? `<div class="est-row">${estTag(e.kind)}<b>${pc(x.value)}</b><span>${bd('±' + nf1.format(x.error_1sd_bp) + ' bp')}</span>
+      <span class="sub">${'حتى'} ${estDay(x.as_of)} (${bd(x.sessions_ahead)} ${'جلسة بعد الرسمي'})</span></div>`
+      : `<div class="est-row sub">${'لا تقدير الآن: الرقم الرسمي هو الأحدث.'}</div>`}
+    ${estAcc(e.accuracy, 'bp')}
+    <p class="sub">${'تقدير تغيّر العائد الحقيقي من العائد الاسمي اللحظي (^TNX). يحل محله رقم FRED حين يصدر.'}</p></div>`;
 }
+function estCot(){
+  const e = (EST().nowcasts || {}).cot_managed_money; if (!e) return '';
+  const o = e.official || {}, x = e.estimate, ct = v => v == null ? '—' : bd(nf0.format(v)) + ' ' + U.ct();
+  return `<div class="brief est" data-est="cot_managed_money"><h3>${'Managed Money: صافي المركز في تقرير COT القادم'}</h3>
+    ${estOff('الرسمي (CFTC، أسبوع ينتهي)', ct(o.value), o.as_of)}
+    ${x ? `<div class="est-row">${estTag(e.kind)}<b>${ct(x.value)}</b><span>${'التغير'}: ${sCT(x.change)} ${bd('±' + nf0.format(x.error_1sd))}</span>
+      <span class="sub">${'أسبوع ينتهي'} ${estDay(x.as_of)} · ${'البيانات حتى'} ${estDay(x.data_through)}${x.covers_full_week ? '' : ` · ${'الأسبوع لم يكتمل'}`}</span></div>`
+      : `<div class="est-row sub">${'لا تقدير الآن.'}</div>`}
+    ${estAcc(e.accuracy, U.ct())}
+    <p class="sub">${'تقدير من تغيّر السعر وOpen Interest اليومي في CME. يحل محله تقرير CFTC حين يصدر.'}</p></div>`;
+}
+function estWgc(){
+  const e = (EST().nowcasts || {}).wgc_global_etf_flows; if (!e) return '';
+  const o = e.official || {}, xs = e.estimates || [], usd = v => bd((v < 0 ? '−$' : '$') + nf1.format(Math.abs(v)) + 'bn');
+  return `<div class="brief est" data-est="wgc_global_etf_flows"><h3>${'تدفقات صناديق الذهب العالمية (WGC): الأشهر التي لم تصدر'}</h3>
+    <div class="est-row"><span>${'آخر شهر صدر'}</span><b>${estDay(o.as_of)}</b><span class="sub">${estAge(o.as_of)}</span></div>
+    ${xs.length ? xs.map(x => `<div class="est-row">${estTag(e.kind)}<span>${estDay(x.month)}</span><b>${usd(x.value)}</b>
+      <span>${bd('±' + nf1.format(x.error_1sd))}</span><span class="sub">${x.month_complete ? 'الشهر مكتمل' : `${'الشهر جارٍ، البيانات حتى'} ${estDay(x.data_through)}`}</span></div>`).join('')
+      : `<div class="est-row sub">${'لا تقدير الآن.'}</div>`}
+    ${estAcc(e.accuracy, '$bn')}
+    <p class="sub">${'تقدير من تدفق GLD وGLDM الأمريكيين في الشهر نفسه. الدقة داخل العينة وعينتها قصيرة. يحل محله تقرير WGC حين يصدر.'}</p></div>`;
+}
+function estCb(){
+  const e = (EST().nowcasts || {}).central_banks; if (!e) return '';
+  const o = e.official || {}, miss = e.months_not_yet_reported || [];
+  return `<div class="brief est" data-est="central_banks"><h3>${'البنوك المركزية: الأشهر التي لم يصدر رقمها'}</h3>
+    <div class="est-row"><span>${'آخر شهر رسمي (IMF)'}</span><b>${estDay(o.as_of)}</b><span class="sub">${estAge(o.as_of)}</span></div>
+    <div class="est-row">${estTag(e.kind)}<span>${'منذ'} ${estDay(e.since)}: ${'أشهر بشراء صافٍ'} ${bd(nf0.format(e.share_of_months_net_buying * 100) + '%')}
+      · ${'المتوسط'} ${bd(nf1.format(e.mean_t_per_month) + ' ±' + nf1.format(e.sd_t))} ${U.t()}/${'شهر'} · ${'آخر 12 شهرًا'} ${bd(nf1.format(e.last_12_months_t))} ${U.t()}</span></div>
+    ${miss.length ? `<p class="sub">${'لم تصدر بعد'}: ${miss.map(estDay).join('، ')}. ${'المعدل التاريخي ليس تقديرًا لهذه الأشهر.'}</p>` : ''}</div>`;
+}
+const EST_DRV = {real_yield: 'العائد الحقيقي', dollar: 'الدولار DXY', nq: 'Nasdaq (NQ)', vix: 'VIX', oil: 'النفط', silver: 'الفضة', platinum: 'البلاتين'};
+function estCorr(){
+  const E = EST(), c = E.correlations; if (!c || !c.drivers) return '';
+  const T = c.thresholds || {}, N = ['r20', 'r60', 'r250'];
+  const cell = (v, k) => v == null ? '<td class="ns">—</td>'
+    : `<td class="${Math.abs(v) >= T[k] ? 'sig' : 'ns'}">${bd((v > 0 ? '+' : v < 0 ? '−' : '') + nf2.format(Math.abs(v)))}${Math.abs(v) >= T[k] ? '' : ' ·'}</td>`;
+  let h = `<div class="brief est" data-est="correlations"><h3>${'ارتباط تغيرات الذهب اليومية بغيره'} ${estTag(c.kind)}</h3>
+    <div class="est-scroll"><table><thead><tr><th>${'الجلسات'}</th>${N.map(k => `<th>${bd(k.slice(1))}</th>`).join('')}<th>${'حتى'}</th></tr></thead><tbody>
+    ${Object.entries(c.drivers).map(([k, v]) => `<tr><td>${EST_DRV[k] || esc(k)}</td>${N.map(n => cell(v[n], n)).join('')}<td class="sub">${v.as_of ? bd(dm(v.as_of)) : '—'}</td></tr>`).join('')}
+    </tbody></table></div>
+    <p class="sub">${'عتبة الدلالة (95%)'}: ${N.map(k => `${bd(k.slice(1))} ${'جلسة'} ${bd('±' + nf2.format(T[k]))}`).join('، ')}. ${'ما تحتها مُعلَّم بنقطة وقد يكون صدفة.'}</p>
+    <p class="sub"><b>${'الارتباط ليس سببية.'}</b> ${'التغيرات اليومية على أيام التداول المشتركة.'}</p></div>`;
+  const x = E.explained_20d;
+  if (x) h += `<div class="brief est" data-est="explained_20d"><h3>${'حركة الذهب في 20 جلسة وما يفسّره العائد الحقيقي والدولار'} ${estTag(x.kind)}</h3>
+    <div class="est-row"><span>${'حركة الذهب'}</span><b>${sPCT(x.gold_actual_pct)}</b><span>${'المفسَّر بالانحدار'}</span><b>${sPCT(x.explained_by_real_yield_and_dollar_pct)}</b>
+      <span>${'غير المفسَّر'}</span><b>${sPCT(x.unexplained_pct)}</b><span>${bd('R² = ' + nf2.format(x.model_r2))}</span></div>
+    <p class="sub">${'الفترة'}: ${bd(esc(x.window))}. ${'انحدار متحرك على'} ${bd(x.regression_sessions)} ${'جلسة، داخل العينة. قياس لا تقدير، ولا يحدد سبب الجزء غير المفسَّر.'}</p></div>`;
+  const mb = E.metals_breadth;
+  if (mb) h += `<div class="brief est" data-est="metals_breadth"><h3>${'الذهب مقابل الفضة والبلاتين (20 جلسة)'} ${estTag(mb.kind)}</h3>
+    <div class="est-row"><span>${'الذهب'}</span><b>${sPCT(mb.gold_20d_pct)}</b><span>${'الفضة والبلاتين'}</span><b>${sPCT(mb.metals_20d_pct)}</b>
+      <span>${'الفرق'}</span><b>${sPCT(mb.gold_minus_metals_20d_pct)}</b><span>${bd('r60 = ' + nf2.format(mb.corr_60d))}</span></div>
+    <p class="sub">${'الأوزان عكس تقلب 60 جلسة'}: ${'الفضة'} ${bd(nf2.format((mb.weights || {}).silver))}، ${'البلاتين'} ${bd(nf2.format((mb.weights || {}).platinum))}. ${'الفترة'}: ${bd(esc(mb.window_20d))}.</p></div>`;
+  return h;
+}
+
 R.macro = () => {
   const m = DATA.macro || {}, r = m.real10 || [];
   let h = head('محرّكات الماكرو: العوائد والدولار',
@@ -1574,13 +1646,10 @@ R.macro = () => {
       <div class="sub">${'أسبوع'}: ${bd(sg(last(m.vix)[1] - m.vix[m.vix.length - 6][1]) + nf2.format(Math.abs(last(m.vix)[1] - m.vix[m.vix.length - 6][1])))} · ${last(m.vix)[1] >= 25 ? 'توتر مرتفع' : last(m.vix)[1] >= 18 ? 'حذر' : 'هدوء'}</div>
       <div class="sub">${fDay.format(toDate(last(m.vix)[0]))}</div></div>` : ''}</div>`;
   h += `<p class="explain">${'الألوان من منظور الذهب: الأخضر يعني تغيرًا داعمًا للذهب (عائد أو دولار أدنى)، والأحمر ضاغطًا عليه.'}</p>`;
+  h += estRealYield();
   h += fedHTML(m.fed);
-  const cr = changeCorr(r, 60, false), cd = dx.length ? changeCorr(dx, 60, true) : null, cn = (m.nq || []).length ? changeCorr(m.nq, 60, true) : null;
-  const nqRead = cn == null ? '—' : `${bd((cn > 0 ? '+' : cn < 0 ? '−' : '') + nf2.format(Math.abs(cn)))} · ${cn >= 0.3 ? 'يتحركان معًا (في أوقات الضغط قد يعني بيعًا للسيولة)'
-    : cn <= -0.3 ? 'الذهب يتحرك عكس الأسهم (سلوك الملاذ الآمن)' : 'علاقة ضعيفة حاليًا'}`;
-  h += `<div class="brief"><h3>${'هل ما زال الذهب يتبع العوائد والدولار؟'}</h3>
-    <p>${'ارتباط التغيرات اليومية خلال آخر 60 يوم تداول'}:</p>
-    <p>${'الذهب والعائد الحقيقي'}: <b>${corrRead(cr)}</b><br>${'الذهب والدولار'}: <b>${corrRead(cd)}</b><br>${'الذهب وNasdaq (NQ)'}: <b>${nqRead}</b></p></div>`;
+  // الارتباطات من data.estimates بعتبة الدلالة، بدل قراءة «الطبيعي/الملاذ» السابقة (الدليل 2.1 البند 9)
+  h += estCorr();
   h += liqHTML();
   const P = state.macroP || '1y', from = P === 'all' ? '0000' : new Date(Date.now() - (P === '1y' ? 365 : 1095) * 864e5).toISOString().slice(0, 10);
   h += chips('macrop', MACRO_P(), P);

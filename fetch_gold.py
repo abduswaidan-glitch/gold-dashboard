@@ -3303,7 +3303,7 @@ def nowcast_real_yield(d):
                         "change_since_official_bp": round((est - ry[last_off]) * 100, 1),
                         "error_1sd_bp": round(sd * 100 * math.sqrt(days), 1) if sd else None},
             "method": "real-yield change estimated from the live 10-year nominal yield (^TNX)",
-            "track_record_250d": {"direction_hit_rate": round(hits / n, 2) if n else None,
+            "track_record_250d": {"direction_hit_rate": round(hits / n, 2) if n else None, "n": n,
                                   "daily_error_1sd_bp": round(sd * 100, 1) if sd else None}}
 
 
@@ -3360,7 +3360,7 @@ def nowcast_cot(d):
                         "p_net_long_reduced": round(p_down, 2) if p_down is not None else None,
                         "covers_full_week": bool(last_px_day >= t1)},
             "method": "Managed Money weekly net change regressed on gold price change and open-interest change (3 years)",
-            "track_record_104w": {"direction_hit_rate": round(hits / n, 2) if n else None,
+            "track_record_104w": {"direction_hit_rate": round(hits / n, 2) if n else None, "n": n,
                                   "error_1sd_contracts": int(round(sd)) if sd else None}}
 
 
@@ -3485,6 +3485,85 @@ def nowcast_pack(d):
                                                          "estimate for the current and next month's CPI and core CPI")}
     return out
 
+
+# ---------------------------------------------------------------- الحزمة الظاهرة (الدليل 2.1 البند 9، قرار عبدو 5 ديسمبر 2026)
+CORR_N = (20, 60, 250)
+
+
+def _sig(n):
+    """عتبة الدلالة التقريبية لمعامل الارتباط (95%): 1.96 ÷ جذر n."""
+    return round(1.96 / math.sqrt(n), 2)
+
+
+def estimates_pack(d):
+    """التقديرات المبكرة والارتباطات للنشر: الأرقام فقط، كل عنصر موسوم بنوعه (estimate أو base_rate أو measurement)،
+    والتقدير مع دقته خارج العيّنة وn وفترتها، وآخر رقم رسمي وتاريخه. لا نص تفسيري ولا تعليمات النموذج (note وreading).
+    التقدير يغطي ما بعد آخر رقم رسمي فقط، فيحل الرسمي محله لحظة صدوره. ai_digest يبقى على حزمته كما هي."""
+    out = {"nowcasts": {}}
+    def safe(fn):
+        try:
+            return fn(d)
+        except Exception as e:
+            log(f"estimates {fn.__name__} FAILED:", repr(e)[:160])
+            return None
+    ry = safe(nowcast_real_yield)
+    if ry:
+        tr, nc = ry.get("track_record_250d") or {}, ry.get("nowcast")
+        out["nowcasts"]["real_yield"] = {
+            "kind": "estimate", "official": ry.get("official"),
+            "estimate": ({k: nc.get(k) for k in ("value", "as_of", "sessions_ahead", "change_since_official_bp", "error_1sd_bp")}
+                         if nc else None),
+            "accuracy": {"direction_hit_rate": tr.get("direction_hit_rate"), "n": tr.get("n"),
+                         "window": "250d", "out_of_sample": True, "error_1sd": tr.get("daily_error_1sd_bp"), "unit": "bp"}}
+    cot = safe(nowcast_cot)
+    if cot:
+        tr, nc = cot.get("track_record_104w") or {}, cot.get("nowcast")
+        out["nowcasts"]["cot_managed_money"] = {
+            "kind": "estimate",
+            "official": {"as_of": cot.get("last_cot_week_ending"), "value": cot.get("managed_money_net_last")},
+            "estimate": ({"as_of": cot.get("next_cot_week_ending"), "value": nc.get("net_estimate"),
+                          "change": nc.get("net_change_contracts"), "error_1sd": nc.get("error_1sd_contracts"),
+                          "p_net_long_reduced": nc.get("p_net_long_reduced"), "covers_full_week": nc.get("covers_full_week"),
+                          "data_through": (cot.get("inputs") or {}).get("price_through")} if nc else None),
+            "accuracy": {"direction_hit_rate": tr.get("direction_hit_rate"), "n": tr.get("n"),
+                         "window": "104w", "out_of_sample": True, "error_1sd": tr.get("error_1sd_contracts"), "unit": "contracts"}}
+    wgc = safe(nowcast_wgc_etf)
+    if wgc:
+        g = (wgc.get("track_record") or {}).get("global") or {}
+        agree = str(g.get("direction_agreement") or "")
+        hits, n = (int(x) for x in agree.split("/")) if "/" in agree else (None, None)
+        out["nowcasts"]["wgc_global_etf_flows"] = {
+            "kind": "estimate", "official": {"as_of": wgc.get("last_wgc_month")},
+            "estimates": [{"month": e.get("month"), "value": e.get("global_flow_usd_bn_estimate"),
+                           "error_1sd": e.get("global_error_1sd_usd_bn"), "p_outflow": e.get("global_p_outflow"),
+                           "month_complete": e.get("month_complete"), "data_through": e.get("us_funds_through")}
+                          for e in wgc.get("estimates") or []],
+            "accuracy": {"direction_hit_rate": round(hits / n, 2) if n else None, "n": n, "window": f"{n}m" if n else None,
+                         "out_of_sample": False, "error_1sd": g.get("error_1sd_usd_bn"), "unit": "usd_bn"}}
+    cb = safe(nowcast_central_banks)
+    if cb:
+        br = cb.get("base_rate") or {}
+        out["nowcasts"]["central_banks"] = {
+            "kind": "base_rate", "official": {"as_of": cb.get("last_official_month")},
+            "months_not_yet_reported": cb.get("months_not_yet_reported"), "since": cb.get("base_rate_since"),
+            **{k: br.get(k) for k in ("share_of_months_net_buying", "mean_t_per_month", "sd_t", "last_12_months_t")}}
+    cp = safe(correlation_pack)
+    if cp and cp.get("drivers"):
+        out["correlations"] = {
+            "kind": "measurement", "thresholds": {f"r{n}": _sig(n) for n in CORR_N},
+            "drivers": {k: {**{f"r{n}": v.get(f"r{n}") for n in CORR_N}, "as_of": v.get("as_of")}
+                        for k, v in (cp.get("drivers") or {}).items()}}
+        fv = cp.get("fair_value_20d")
+        if fv:      # قياس داخل العيّنة لا تقدير، وبلا تسمية «قيمة عادلة» ولا تفسير (شرط المحاسب S1)
+            out["explained_20d"] = {"kind": "measurement", "window": fv.get("window"), "regression_sessions": 120,
+                                    **{k: fv.get(k) for k in ("gold_actual_pct", "explained_by_real_yield_and_dollar_pct",
+                                                              "unexplained_pct", "model_r2")}}
+        mb = cp.get("metals_breadth")
+        if mb:
+            out["metals_breadth"] = {"kind": "measurement",
+                                     **{k: mb.get(k) for k in ("window_20d", "weights", "gold_20d_pct", "metals_20d_pct",
+                                                               "gold_minus_metals_20d_pct", "corr_60d")}}
+    return out if (out["nowcasts"] or out.get("correlations")) else None
 
 def ai_digest(d):
     """ملخص مضغوط لكل أقسام المنصة يُرسل إلى Claude (أرقام فقط، دون بيانات شخصية)."""
@@ -4747,6 +4826,28 @@ def is_due(name, st, prev, now=None):
     return True
 
 
+def update_estimates(data, prev, state, now):
+    """الحزمة الظاهرة (الدليل 2.1 البند 9): كل 3 ساعات، ومعزولة: فشلها يُبقي السابق ولا يمس بقية الأقسام.
+    تُعيد حالة المصدر لـ status.json (فشل أكثر من 24 ساعة مخالفة في المادة 27 مكرر كأي مصدر)."""
+    st = state.setdefault("estimates", {})
+    full = os.environ.get("FULL_REFRESH", "").strip().lower() in ("1", "true", "yes")
+    if full or hours_since(st.get("checked"), dt.datetime.fromisoformat(now)) >= 2.8:
+        st["checked"] = now
+        try:
+            ep = estimates_pack(data)
+            if not ep:
+                raise RuntimeError("no estimate could be computed")
+            data["estimates"] = {"asof": now, **ep}
+            st.update(ok=True, last_ok=now, error=None)
+        except Exception as e:
+            log("estimates FAILED:", repr(e)[:300])
+            st.update(ok=False, error=(str(e) or repr(e))[:300])
+            if "estimates" in prev:
+                data["estimates"] = prev["estimates"]
+    elif "estimates" in prev:
+        data["estimates"] = prev["estimates"]
+    return {**st}
+
 def main():
     prev = load(OUT, {})
     state = load(STATE, {})
@@ -4792,6 +4893,7 @@ def main():
     for k in releases:
         releases[k] = dict(sorted(releases[k].items())[-80:])
     data["releases"] = releases
+    status["sources"]["estimates"] = update_estimates(data, prev, state, now)
     try:
         lvp = (load(PRICES_OUT, {}).get("last") or {}).get("price")
         live = gex_live(data.get("gex"), lvp)
