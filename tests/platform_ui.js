@@ -18,6 +18,11 @@ const GONE = [
   [/تخميد|تضخيم|مخمَّد|مضخَّم|Gamma موجبة|Gamma سالبة/, 'Gamma regime wording'],
   [/Call Wall مقاومة|Put Wall دعم/, 'GEX walls as support/resistance'],
   [/نظام GEX لم يُختبر/, 'untested GEX regime line'],
+  [/مناطق التجمّع/, 'confluence zones'],
+  [/سلّم المراحل|وصف لا ميزة/, 'MA stage ladder'],
+  [/POC الجلسة السابقة|VAH الجلسة السابقة|VAL الجلسة السابقة|POC الأسبوع السابق|Single prints/, 'Volume Profile levels'],
+  [/أعلى الجلسة السابقة|أدنى الجلسة السابقة|أعلى الأسبوع السابق|أدنى الأسبوع السابق/, 'prior highs/lows as levels'],
+  [/خريطة المستويات/, 'level map'],
 ];
 
 (async () => {
@@ -51,6 +56,8 @@ const GONE = [
       // الحقائق تبقى: أرقام GEX
       const g = text.gex || '';
       check(/Call Wall/.test(g) && /Put Wall/.test(g) && /Zero Gamma/.test(g) && /Net GEX/.test(g), `${tag}: GEX numbers kept (Call/Put Wall, Zero Gamma, Net GEX)`);
+      const a = text.ai || '';
+      check(/MA200/.test(a) && /MA50/.test(a) && /σ/.test(a), `${tag}: MA200, MA50 and σ bands kept as numbers`);
       await p.close();
     }
   } finally {

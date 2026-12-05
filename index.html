@@ -1697,27 +1697,10 @@ function calendarHTML(){
     <div class="tablebox"><table class="pos-t"><thead><tr><th>الموعد</th><th>الحدث</th><th class="n">التوقع</th><th class="n">السابق</th><th class="n">الفعلي</th><th>الأثر المعتاد</th></tr></thead><tbody>
     ${evs.map(e => { const t = new Date(e.utc), past = t.getTime() < now;
       return `<tr class="${past ? 'muted' : ''}"><td>${esc(WK.format(t))}</td><td><b>${esc(W[e.weight] || '')}</b> ${bd(esc(e.title))}</td><td class="n">${bd(esc(e.forecast || '—'))}</td><td class="n">${bd(esc(e.previous || '—'))}</td><td class="n">${bd(esc(e.actual || (past ? '…' : '—')))}</td><td><small>${H[e.higher_means] || ''}</small></td></tr>`; }).join('')}</tbody></table></div>
-    <p class="df-line muted">تقرير Claude يقرأ هذه الأحداث ويزنها في الاحتمالات والسيناريوهات، ويربط كل حدث بمنطقة من مناطق التجمّع.</p></section>`;
+    <p class="df-line muted">المصدر ForexFactory؛ «الأثر المعتاد» قاعدة عامة لا توقع.</p></section>`;
 }
 
 /* ---------- statistical direction filter (tested rules only) ---------- */
-/* سلّم المراحل: فوق كم من MA20 وMA50 وMA200 يغلق السعر، والخطوة التالية والتراجع، ومعدلات الذهب التاريخية عند كل مرحلة */
-function stagesHTML(f){
-  const st = f.stages; if (!st || !st.hist) return '';
-  const P = v => bd('$' + nf1.format(v)), nm = {ma20: 'MA20', ma50: 'MA50', ma200: 'MA200'};
-  const pc = v => v == null ? '—' : bd(nf0.format(v) + '%');
-  const sgx = x => x && x.sig != null ? ` <span class="muted">(${bd((x.sig >= 0 ? '+' : '−') + nf1.format(Math.abs(x.sig)) + 'σ')})</span>` : '';
-  const ST = ['تحت الثلاثة', 'فوق واحد منها', 'فوق اثنين منها', 'فوق الثلاثة'];
-  const ab = Object.entries(st.above || {}), on = ab.filter(([, v]) => v).map(([k]) => nm[k]), off = ab.filter(([, v]) => !v).map(([k]) => nm[k]);
-  return `<h3 class="rv-title">${'سلّم المراحل'} <small class="muted">${'MA20 · MA50 · MA200 بسعر GC · وصف لا ميزة'}</small></h3>
-    <p class="df-line"><b>${'الآن'}:</b> ${ST[st.now]}${on.length ? ` (${'فوق'} ${on.join(' و')}` : ' ('}${on.length && off.length ? '، ' : ''}${off.length ? `${'تحت'} ${off.join(' و')}` : ''})
-      ${st.up ? ` · <b>${'الخطوة التالية'}:</b> ${'إغلاق فوق'} ${nm[st.up.id]} ${'عند'} ${P(st.up.v)}${sgx(st.up)}` : ''}
-      ${st.down ? ` · <b>${'التراجع'}:</b> ${'إغلاق دون'} ${nm[st.down.id]} ${'عند'} ${P(st.down.v)}${sgx(st.down)}` : ''}</p>
-    <div class="tablebox"><table class="pos-t"><thead><tr><th>${'المرحلة'}</th><th class="n">${'أعلى بعد 5 جلسات'}</th><th class="n">${'بعد 10 جلسات'}</th><th class="n">${'العدد'}</th></tr></thead><tbody>
-    ${[0, 1, 2, 3].filter(k => st.hist[k]).map(k => `<tr class="${k === st.now ? 'df-cur' : ''}"><td>${ST[k]}${k === st.now ? ` <span class="chip">${'الآن'}</span>` : ''}</td><td class="n">${pc(st.hist[k].up5)}</td><td class="n">${pc(st.hist[k].up10)}</td><td class="n">${bd(nf0.format(st.hist[k].n))}</td></tr>`).join('')}
-    </tbody></table></div>
-    <p class="df-line muted">${'معدلات تاريخية منذ 2008 تُعاد كل يوم: كم مرة كان الذهب أعلى بعد 5 و10 جلسات حين أغلق في كل مرحلة. ليست ميزة مختبرة خارج العينة؛ الميزة الوحيدة المثبتة هي القاعدة أدناه.'}</p>`;
-}
 function filterHTML(){
   const f = DATA.direction_filter;
   if (!f || !f.bands) return '';
@@ -1727,12 +1710,11 @@ function filterHTML(){
   const sigB = f.signal === 'long_edge'
     ? ['pos', `ميزة Long: صعدت الجلسة التالية ${nf0.format(e.up1)}٪ تاريخيًا`]
     : ['neu', 'لا ميزة إحصائية: الجهتان مفتوحتان'];
-  const NM = {close: 'إغلاق آخر جلسة', ma200: 'MA200', ma50: 'MA50',
-    pdh: 'أعلى الجلسة السابقة', pdl: 'أدنى الجلسة السابقة',
-    pwh: 'أعلى الأسبوع السابق', pwl: 'أدنى الأسبوع السابق',
+  const NM = {close: 'إغلاق آخر جلسة', ma200: 'MA200',
     zero_gamma: 'Zero Gamma (من GLD)', call_wall: 'Call Wall (من GLD)', put_wall: 'Put Wall (من GLD)',
-    vp_poc: 'POC الجلسة السابقة', vp_vah: 'VAH الجلسة السابقة', vp_val: 'VAL الجلسة السابقة', wk_poc: 'POC الأسبوع السابق',
-    sp: 'Single prints (الجلسة النهارية)'};
+  };
+  /* الدليل 2.1: VP والقمم والقيعان السابقة وMA50 لم تثبت مستوياتٍ؛ تخرج من الخريطة (MA50 يبقى رقمًا أعلاه) */
+  const OUT = /^(pdh|pdl|pwh|pwl|vp_|wk_poc|sp$|ma50$)/, LVS = (f.levels || []).filter(x => !OUT.test(x.id));
   const cov = {}; f.bands.forEach(b => { cov[`+${b.k}s`] = cov[`-${b.k}s`] = b.cover; });
   const lvName = x => { const id = x.id; if (/^(put|call)_\d$/.test(id)) return `${id.startsWith('put') ? 'Put' : 'Call'} ${bd(nf0.format(x.k))} ${'(من GLD)'}`;
     return NM[id] || `${bd(id.replace('s', 'σ').replace('-', '−'))} <span class="muted">(${'يحوي'} ${bd(nf0.format(cov[id]) + '%')})</span>`; };
@@ -1747,17 +1729,12 @@ function filterHTML(){
     <small>${`للجلسة التالية بعد إغلاق ${fDay.format(toDate(f.asof))} · قواعد مختبرة منذ 2008 · ليس توقعًا`}</small></div>
     <p class="explain">${'اختبرنا 45 عاملًا (الاتجاه، والزخم، وCOT، والعوائد، والدولار، والصناديق، وغيرها) على بيانات الذهب منذ 2008: لا شيء منها يتنبأ باتجاه الجلسة التالية بدقة تُذكر، إلا قاعدة واحدة ثابتة عبر الحقب. أما حجم الحركة فيمكن تقديره جيدًا. لذلك يحدد هذا الفلتر الجهة المفضّلة وحدود الحركة المتوقعة؛ والدخول نفسه من الـ order flow عند أحد المستويات.'}</p>
     <div class="df-badges"><span class="bias ${rg[0]} sm">${rg[1]}</span><span class="bias ${sigB[0]} sm">${sigB[1]}</span></div>
-    <div class="df-kv"><div><small>${'الإغلاق'}</small><b>${P(f.close)}</b></div><div><small>${'تغيّر الجلسة'}</small><b>${bd(`${sPCT(f.day_ret)}${f.z != null ? ` · ${sg(f.z) + nf1.format(Math.abs(f.z))}σ` : ''}`)}</b></div><div><small>${'MA200'}</small><b>${P(f.ma200)}</b></div><div><small>${'Momentum 120 يومًا'}</small><b>${sPCT(f.mom120)}</b></div><div><small>${'تقلّب 20 جلسة'}</small><b>${bd(nf2.format(f.sigma_pct) + '%')}</b></div><div><small>${'حركة يومية عادية (1σ)'}</small><b>${bd('±$' + nf1.format(su))}</b></div></div>
-    ${iv.kind !== 'regime_up_above' && IV ? `<p class="df-line"><b>${'الإبطال'}:</b> ${IV}</p>` : ''}${stagesHTML(f)}
-    ${(f.zones || []).length ? `<h3 class="rv-title">مناطق التجمّع <small class="muted">GC · كل منطقة تجمع مستويات متقاربة؛ ★ = اختارها Claude</small></h3>
-    <div class="tablebox"><table class="pos-t"><thead><tr><th>المنطقة</th><th class="n">النطاق</th><th>المستويات</th><th class="n">الوزن</th></tr></thead><tbody>
-    ${f.zones.map(z => { const fav = (f.focus || []).some(x => x.id === z.id), LV = Object.fromEntries(f.levels.map(x => [x.id, x]));
-      const nm = id => /^[+-]/.test(id) ? bd(id.replace('s', 'σ').replace('-', '−')) : (LV[id] ? lvName(LV[id]) : id);
-      return `<tr class="${fav ? 'df-cur' : ''}"><td><span class="bias sm ${z.role === 'support' ? 'pos' : z.role === 'resistance' ? 'neg' : 'mix'}">${{support: 'دعم', resistance: 'مقاومة', pivot: 'محور'}[z.role]}</span>${fav ? ' ★' : ''}</td><td class="n">${bd('$' + nf1.format(z.lo) + ' – $' + nf1.format(z.hi))}</td><td>${z.members.map(nm).join('، ')}</td><td class="n">${bd(nf1.format(z.score))}</td></tr>`; }).join('')}</tbody></table></div>` : ''}
-    <details class="df-all"><summary>كل المستويات (${bd(nf0.format(f.levels.length - 1))})</summary>
-    <h3 class="rv-title">${'خريطة المستويات'} <small class="muted">GC</small></h3>
+    <div class="df-kv"><div><small>${'الإغلاق'}</small><b>${P(f.close)}</b></div><div><small>${'تغيّر الجلسة'}</small><b>${bd(`${sPCT(f.day_ret)}${f.z != null ? ` · ${sg(f.z) + nf1.format(Math.abs(f.z))}σ` : ''}`)}</b></div><div><small>${'MA200'}</small><b>${P(f.ma200)}</b></div>${f.ma50 != null ? `<div><small>${'MA50'}</small><b>${P(f.ma50)}</b></div>` : ''}<div><small>${'Momentum 120 يومًا'}</small><b>${sPCT(f.mom120)}</b></div><div><small>${'تقلّب 20 جلسة'}</small><b>${bd(nf2.format(f.sigma_pct) + '%')}</b></div><div><small>${'حركة يومية عادية (1σ)'}</small><b>${bd('±$' + nf1.format(su))}</b></div></div>
+    ${iv.kind !== 'regime_up_above' && IV ? `<p class="df-line"><b>${'الإبطال'}:</b> ${IV}</p>` : ''}
+    <details class="df-all"><summary>كل الأرقام (${bd(nf0.format(LVS.length - 1))})</summary>
+    <h3 class="rv-title">${'الأرقام بالنسبة إلى الإغلاق'} <small class="muted">GC · ${'بيانات لا مستويات دعم أو مقاومة'}</small></h3>
     <div class="tablebox"><table class="pos-t"><thead><tr><th>${'المستوى'}</th><th class="n">${'السعر'}</th><th class="n">${'البعد عن الإغلاق'}</th></tr></thead><tbody>
-    ${f.levels.map(x => { const dd = x.v - f.close;
+    ${LVS.map(x => { const dd = x.v - f.close;
       return `<tr class="${x.id === 'close' ? 'df-cur' : ''}"><td>${lvName(x)}</td><td class="n">${P(x.v)}</td><td class="n ${x.id === 'close' ? '' : cls(dd)}">${x.id === 'close' ? '—' : bd(sg(dd) + '$' + nf0.format(Math.abs(dd)) + ' · ' + sg(dd) + nf1.format(Math.abs(dd / su)) + 'σ')}</td></tr>`; }).join('')}</tbody></table></div></details>
     ${(f.swing || []).length ? `<h3 class="rv-title">${'نطاقات السوينغ'}</h3>
     <div class="tablebox"><table class="pos-t"><thead><tr><th>${'الأفق'}</th><th class="n">1σ</th><th class="n">${'النطاق'}</th><th class="n">${'يحوي تاريخيًا'}</th></tr></thead><tbody>
