@@ -58,7 +58,8 @@ Inputs: the platform data table (every number has an id), the code's data audit 
 missing or stale inputs), the economic calendar, the code's historical base rate for the 14-day question, the direction
 filter, and the hidden sections.
 Rules:
-- The owner's standing instructions follow this text and apply in full.
+- The owner's standing instructions follow this text and apply in full to your analysis; where they refer to the
+  report text, apply them to the matching JSON fields (data_audit, drivers).
 - Use web search (up to {max_searches} searches) only for today's gold-relevant events. Record each item with its date,
   source URL, source grade (1 = official or primary source, 2 = major wire or established outlet, 3 = other) and the fact
   in one sentence.
