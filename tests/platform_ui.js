@@ -1,0 +1,62 @@
+// اختبار واجهة «حقيقة تبقى، ادعاء يخرج» (الدليل 2.1) عند 390 و1280 بكسل. يُشغَّل محليًا (Node وPlaywright):
+//   node tests/platform_ui.js [data.json]
+// يخدم المستودع على منفذ محلي، ويفتح كل تبويب، ويثبت: لا أخطاء JS، ولا تمرير أفقي، والأرقام تبقى، والادعاءات غير
+// المختبرة لا تظهر في أي تبويب. لا يكتب في المستودع شيئًا.
+const {chromium} = require('playwright');
+const {spawn} = require('child_process');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const DATA = path.resolve(process.argv[2] || path.join(ROOT, 'data.json'));
+const PORT = 8772;
+const fails = [];
+const check = (ok, msg) => { console.log((ok ? 'PASS ' : 'FAIL ') + msg); if (!ok) fails.push(msg); };
+
+// ما يخرج من المنصة (الدليل 2.1): نص لا يجوز أن يظهر في أي تبويب
+const GONE = [
+  [/Aligned positive|Rented calm|Whip inside positive|Aligned negative/, 'GEX quadrant (Gamma regime)'],
+  [/تخميد|تضخيم|مخمَّد|مضخَّم|Gamma موجبة|Gamma سالبة/, 'Gamma regime wording'],
+  [/Call Wall مقاومة|Put Wall دعم/, 'GEX walls as support/resistance'],
+  [/نظام GEX لم يُختبر/, 'untested GEX regime line'],
+];
+
+(async () => {
+  const srv = spawn('python3', ['-m', 'http.server', String(PORT), '--bind', '127.0.0.1', '--directory', ROOT], {stdio: 'ignore'});
+  await new Promise(r => setTimeout(r, 800));
+  const b = await chromium.launch();
+  try {
+    for (const width of [390, 1280]) {
+      const p = await b.newPage({viewport: {width, height: 900}});
+      const errs = []; p.on('pageerror', e => errs.push(e.message));
+      await p.route('**/data.json*', r => r.fulfill({path: DATA, contentType: 'application/json'}));
+      await p.goto(`http://127.0.0.1:${PORT}/index.html?weekend=0#ai`);
+      await p.waitForSelector('#tabs [data-v]', {timeout: 10000});
+      const tabs = await p.$$eval('#tabs [data-v]', xs => xs.map(x => x.dataset.v));
+      const text = {};
+      for (const t of tabs) {
+        await p.click(`#tabs [data-v="${t}"]`);
+        await p.waitForTimeout(150);
+        // نص التقرير الذي يكتبه النموذج بيانات، وتعالجه المرحلة 3 (إعادة بناء التقرير)؛ هنا يُفحص ما تكتبه الصفحة نفسها
+        text[t] = await p.evaluate(() => { const c = document.body.cloneNode(true);
+          c.querySelectorAll('article.ai-report, details.ai-full, .ai-grid').forEach(x => x.remove()); return c.innerText; });
+        const over = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        check(over <= 0, `@${width} ${t}: no horizontal overflow (${over})`);
+      }
+      const tag = `@${width}`;
+      check(errs.length === 0, `${tag}: no JS errors ${errs.length ? errs[0] : ''}`);
+      for (const [re, what] of GONE) {
+        const hit = Object.entries(text).filter(([, v]) => re.test(v)).map(([k]) => k);
+        check(!hit.length, `${tag}: no ${what}${hit.length ? ' (in ' + hit.join(', ') + ')' : ''}`);
+      }
+      // الحقائق تبقى: أرقام GEX
+      const g = text.gex || '';
+      check(/Call Wall/.test(g) && /Put Wall/.test(g) && /Zero Gamma/.test(g) && /Net GEX/.test(g), `${tag}: GEX numbers kept (Call/Put Wall, Zero Gamma, Net GEX)`);
+      await p.close();
+    }
+  } finally {
+    await b.close();
+    srv.kill();
+  }
+  console.log(`\n${fails.length} failure(s)`);
+  process.exit(fails.length ? 1 : 0);
+})();

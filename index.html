@@ -325,7 +325,6 @@ td .sub{font-size:12px;margin-top:2px}tr.sep th{padding-top:14px}
 details.more{margin:4px 0 14px}details.more>summary{cursor:pointer;color:var(--muted);font-size:14px;padding:6px 0}
 h4.layer{margin:18px 0 8px;font-size:15.5px}h4.layer small{font-weight:400;font-size:12.5px;margin-inline-start:6px}
 .bias.sm{font-size:12.5px;padding:2px 10px;border-width:1px}
-.gex-quad h3{margin-bottom:10px}
 .dir{font-size:12.5px;font-weight:700;padding:1px 8px;border-radius:99px;margin-inline-end:4px;white-space:nowrap}
 .dir.up{background:color-mix(in srgb,var(--buy) 16%,transparent)} .dir.down{background:color-mix(in srgb,var(--sell) 16%,transparent)}
 .dir.flat{background:color-mix(in srgb,var(--blue) 16%,transparent);color:var(--blue)}
@@ -1624,23 +1623,10 @@ function fedHTML(f){
 }
 
 /* ---------- GEX on GLD ---------- */
-const QUAD = () => ({
-  ap: ['Aligned positive', 'pos', 'فوق مستويي Zero Gamma: تخميد. حركة طحن وعودة إلى المتوسط، وتلاشي الأطراف ناجح غالبًا.'],
-  rc: ['Rented calm', 'mix', 'فوق Zero Gamma الكلي وتحت مستوى أقرب استحقاق: الهيكل مضخِّم والتدفق القريب مخمِّد. ارتدادات صاعدة داخل هيكل هش، فلا تحمل Long لفترة طويلة.'],
-  wp: ['Whip inside positive', 'mix', 'تحت Zero Gamma الكلي وفوق مستوى أقرب استحقاق: الهيكل مخمِّد والتدفق القريب مضخِّم. تجاوزات حادة وفشل عمليات التلاشي، ثم ارتداد متأخر.'],
-  an: ['Aligned negative', 'neg', 'تحت مستويي Zero Gamma: تضخيم × تضخيم. أيام اتجاه، وانهيارات متتالية، وتوسّع في التقلب، ومستويات عنيفة.'],
-});
-function gexQuad(g){
-  /* GEX evaluated at the live GC price when available (gex.live); the GLD snapshot price lags outside US hours */
-  const lv = g.live || {}, S = lv.s_gld || g.spot, T = lv.total_m != null ? lv.total_m : g.total_m;
-  const above = (z, tot) => z != null ? S >= z : tot >= 0;
-  const a = above(g.zero_all, T), n = above(g.zero_near, g.near_total_m);
-  return a && n ? 'ap' : a ? 'rc' : n ? 'wp' : 'an';
-}
 ABOUT.gex = () => [
   ['ماذا يعرض؟', 'خريطة Gamma لخيارات صندوق GLD، أكبر صندوق ذهب في العالم: Net GEX، وCall Wall وPut Wall، ومستوى Zero Gamma (الـ HVL) لكل الاستحقاقات ولأقرب استحقاق. ويظهر كل مستوى أيضًا بما يعادله على عقد الذهب GC.'],
   ['المصدر وطريقة الحساب', 'سلسلة خيارات GLD من Cboe مجانًا بتأخير 15 دقيقة. GEX لكل عقد = Gamma × Open Interest × 100 × السعر² × 1٪، والـ Calls موجبة والـ Puts سالبة (العرف المعتاد: المتعاملون Long Calls وShort Puts). Zero Gamma هو السعر الذي ينقلب عنده المجموع من سالب إلى موجب، بإعادة حساب Gamma بنموذج Black-Scholes. ما يعادل GC = مستوى GLD × (سعر GC ÷ سعر GLD).'],
-  ['كيف تقرؤه؟', 'Positive GEX: المتعاملون يبيعون الصعود ويشترون الهبوط، فتُكبح الحركة. Negative GEX: يطاردون الحركة فتتضخم. وموقع السعر من مستويي Zero Gamma يحدد أحد الأرباع الأربعة في الأعلى. Call Wall مقاومة، وPut Wall دعم، ما لم يُكسرا بتدفق قوي.'],
+  ['كيف تقرؤه؟', 'أرقام محسوبة تُعرض كبيانات: Net GEX بإشارته وحجمه، والسعر الذي ينقلب عنده مجموع Gamma (Zero Gamma)، وسعرا التنفيذ بأكبر Gamma للـ Calls وللـ Puts (Call Wall وPut Wall). لا تُعرض هنا مستويات دعم أو مقاومة ولا تفسير لسلوك السعر عندها: اختبار هذه المستويات تاريخيًا لم يثبت ذلك.'],
   ['الحدود', 'Open Interest يتحدث مرة يوميًا، فلا يرى هذا القسم تدفقات الحجم خلال الجلسة ولا 0DTE لحظيًا كما في الاشتراكات المدفوعة. افتراض مراكز المتعاملين قد يكون خاطئًا. GLD يتبع الذهب الفوري، والمعادل على GC تقريبي. نعرض المستويات المحسوبة فقط لا بيانات Cboe الخام. التحديث كل 3 ساعات تقريبًا في أيام العمل.'],
 ];
 /* GLD market time of the snapshot's inputs (gex.market), not the fetch time: in session its time, otherwise the session close */
@@ -1652,24 +1638,23 @@ const gexStale = g => (g || {}).stale ? `<span class="fresh stale">${'GEX متو
 R.gex = () => {
   const g = DATA.gex;
   let h = head('GEX على GLD: مستويات Gamma',
-    'أين يكبح المتعاملون حركة الذهب وأين يضخّمونها.',
+    'Net GEX وZero Gamma والـ Walls محسوبة من سلسلة خيارات GLD.',
     ['Cboe، مؤجل 15 دقيقة', g && g.asof ? `${'بيانات السوق'}: ${gexMk(g)}` : ''], 'gex', g && g.asof ? fresh((g.market || {}).session || g.asof.slice(0, 10), 4) : '');
   h += about('gex', ABOUT.gex());
   if (!g || !g.spot) return h + noData();
   const r = g.gc_ratio, lvl = v => v == null ? '—' : `${r ? USD(v * r) : USD(v)}`, gld = v => v == null ? '' : `GLD ${bd(nf2.format(v))}`;
-  const q = QUAD()[gexQuad(g)], mUSD = v => bd(sg(v) + '$' + nf0.format(Math.abs(v)) + 'M');
+  const mUSD = v => bd(sg(v) + '$' + nf0.format(Math.abs(v)) + 'M');
   const lv = g.live || {}, liveT = lv.total_m != null ? lv.total_m : null, tm = s => s ? fStamp.format(new Date(s)) : '';
   if (g.stale) h += `<p class="warn">${gexStale(g)} ${'مصدر Cboe يفشل منذ تلك الجلسة. كل الأرقام هنا، ومنها Net GEX «الحي»، محسوبة من تلك اللقطة القديمة، لا من مراكز اليوم.'}</p>`;
-  h += `<div class="brief gex-quad"><h3><span class="bias ${q[1]}">${q[0]}</span></h3><p>${q[2]}</p></div>`;
   const fig = (label, v, sub, c = '') => `<div class="fig"><h3>${label}</h3><div class="v ${c}">${v}</div><div class="sub">${sub}</div></div>`;
   h += `<div class="figs">
-    ${liveT != null ? fig('Net GEX عند سعر GC الحي', mUSD(liveT), `${liveT >= 0 ? 'موجب: تخميد' : 'سالب: تضخيم'} · GC ${bd(nf1.format(lv.price_gc))} · ${tm(lv.utc)}${g.stale ? ` · ${'من لقطة'} ${fDay.format(toDate(g.stale.session))}` : ''}`, cls(liveT)) : ''}
+    ${liveT != null ? fig('Net GEX عند سعر GC الحي', mUSD(liveT), `GC ${bd(nf1.format(lv.price_gc))} · ${tm(lv.utc)}${g.stale ? ` · ${'من لقطة'} ${fDay.format(toDate(g.stale.session))}` : ''}`, cls(liveT)) : ''}
     ${fig('Net GEX (لقطة GLD)', mUSD(g.total_m), `${'عند سعر GLD'} ${bd(nf2.format(g.spot))} · ${gexMk(g)}`, cls(g.total_m))}
     ${fig('السعر الحالي ≈ GC', lv.price_gc ? USD(lv.price_gc) : lvl(g.spot), lv.s_gld ? `GLD ≈ ${bd(nf2.format(lv.s_gld))}` : gld(g.spot))}
     ${fig('Zero Gamma (كل الاستحقاقات)', lvl(g.zero_all), g.zero_all == null ? 'لا يوجد انقلاب قريب' : gld(g.zero_all))}
     ${fig(`${'Zero Gamma (أقرب استحقاق)'}`, lvl(g.zero_near), `${g.zero_near == null ? 'لا يوجد انقلاب قريب' : gld(g.zero_near)} · ${fDay.format(toDate(g.near_exp))}`)}
-    ${fig('Call Wall', lvl(g.call_wall), `${gld(g.call_wall)} · ${'مقاومة'}`, 'up')}
-    ${fig('Put Wall', lvl(g.put_wall), `${gld(g.put_wall)} · ${'دعم'}`, 'down')}</div>`;
+    ${fig('Call Wall', lvl(g.call_wall), gld(g.call_wall))}
+    ${fig('Put Wall', lvl(g.put_wall), gld(g.put_wall))}</div>`;
   const st = g.strikes || [];
   if (st.length > 2){
     const W = 640, H = 240, T = 10, B = 10, n = st.length, cw = W / n;
@@ -1694,9 +1679,9 @@ R.gex = () => {
   }
   const hist = (g.history || []).slice().reverse();
   if (hist.length) h += `<h3 class="rv-title">${'سجل المستويات اليومي'}</h3>
-    <div class="tablebox"><table data-hm="3,7"><thead><tr><th>${'التاريخ'}</th><th class="n">${'السعر ≈ GC'}</th><th class="n">Zero Gamma</th><th class="n">${'Zero Gamma قريب'}</th><th class="n">Put Wall</th><th class="n">Call Wall</th><th class="n">Net GEX</th><th>${'الربع'}</th></tr></thead><tbody>
-    ${hist.map(x => { const rr = x.gc_ratio || r, f = v => v == null ? '—' : bd(nf0.format(v * (rr || 1))), qq = QUAD()[gexQuad({...x, near_total_m: x.total_m})];
-      return `<tr><td>${fDay.format(toDate(x.d))}</td><td class="n">${f(x.spot)}</td><td class="n">${f(x.zero_all)}</td><td class="n">${f(x.zero_near)}</td><td class="n">${f(x.put_wall)}</td><td class="n">${f(x.call_wall)}</td><td class="n ${cls(x.total_m)}">${mUSD(x.total_m)}</td><td><span class="badge" style="background:color-mix(in srgb,var(--muted) 18%,transparent)">${qq[0]}</span></td></tr>`; }).join('')}</tbody></table></div>`;
+    <div class="tablebox"><table data-hm="3,7"><thead><tr><th>${'التاريخ'}</th><th class="n">${'السعر ≈ GC'}</th><th class="n">Zero Gamma</th><th class="n">${'Zero Gamma قريب'}</th><th class="n">Put Wall</th><th class="n">Call Wall</th><th class="n">Net GEX</th></tr></thead><tbody>
+    ${hist.map(x => { const rr = x.gc_ratio || r, f = v => v == null ? '—' : bd(nf0.format(v * (rr || 1)));
+      return `<tr><td>${fDay.format(toDate(x.d))}</td><td class="n">${f(x.spot)}</td><td class="n">${f(x.zero_all)}</td><td class="n">${f(x.zero_near)}</td><td class="n">${f(x.put_wall)}</td><td class="n">${f(x.call_wall)}</td><td class="n ${cls(x.total_m)}">${mUSD(x.total_m)}</td></tr>`; }).join('')}</tbody></table></div>`;
   return h;
 };
 
@@ -1742,10 +1727,6 @@ function filterHTML(){
   const sigB = f.signal === 'long_edge'
     ? ['pos', `ميزة Long: صعدت الجلسة التالية ${nf0.format(e.up1)}٪ تاريخيًا`]
     : ['neu', 'لا ميزة إحصائية: الجهتان مفتوحتان'];
-  const gx = f.gex, gxB = gx && (gx.regime === 'positive'
-    ? ['neu', 'Gamma موجبة: حركة مخمَّدة، الحواف للارتداد']
-    : ['mix', 'Gamma سالبة: حركة مضخَّمة، الكسر قد يمتد']);
-  if (gxB && gx.stale) gxB[1] += ` · ${'متوقفة منذ'} ${fDay.format(toDate(gx.stale.session))}`;
   const NM = {close: 'إغلاق آخر جلسة', ma200: 'MA200', ma50: 'MA50',
     pdh: 'أعلى الجلسة السابقة', pdl: 'أدنى الجلسة السابقة',
     pwh: 'أعلى الأسبوع السابق', pwl: 'أدنى الأسبوع السابق',
@@ -1765,7 +1746,7 @@ function filterHTML(){
   let h = `<section class="ai-card dfilter">${f.tv_code ? '<button type="button" class="df-copy" data-tv-copy>انسخ المستويات</button>' : ''}<div class="ol-head"><h3>${'فلتر الاتجاه الإحصائي'}</h3>
     <small>${`للجلسة التالية بعد إغلاق ${fDay.format(toDate(f.asof))} · قواعد مختبرة منذ 2008 · ليس توقعًا`}</small></div>
     <p class="explain">${'اختبرنا 45 عاملًا (الاتجاه، والزخم، وCOT، والعوائد، والدولار، والصناديق، وغيرها) على بيانات الذهب منذ 2008: لا شيء منها يتنبأ باتجاه الجلسة التالية بدقة تُذكر، إلا قاعدة واحدة ثابتة عبر الحقب. أما حجم الحركة فيمكن تقديره جيدًا. لذلك يحدد هذا الفلتر الجهة المفضّلة وحدود الحركة المتوقعة؛ والدخول نفسه من الـ order flow عند أحد المستويات.'}</p>
-    <div class="df-badges"><span class="bias ${rg[0]} sm">${rg[1]}</span><span class="bias ${sigB[0]} sm">${sigB[1]}</span>${gxB ? `<span class="bias ${gxB[0]} sm">${gxB[1]}</span>` : ''}</div>
+    <div class="df-badges"><span class="bias ${rg[0]} sm">${rg[1]}</span><span class="bias ${sigB[0]} sm">${sigB[1]}</span></div>
     <div class="df-kv"><div><small>${'الإغلاق'}</small><b>${P(f.close)}</b></div><div><small>${'تغيّر الجلسة'}</small><b>${bd(`${sPCT(f.day_ret)}${f.z != null ? ` · ${sg(f.z) + nf1.format(Math.abs(f.z))}σ` : ''}`)}</b></div><div><small>${'MA200'}</small><b>${P(f.ma200)}</b></div><div><small>${'Momentum 120 يومًا'}</small><b>${sPCT(f.mom120)}</b></div><div><small>${'تقلّب 20 جلسة'}</small><b>${bd(nf2.format(f.sigma_pct) + '%')}</b></div><div><small>${'حركة يومية عادية (1σ)'}</small><b>${bd('±$' + nf1.format(su))}</b></div></div>
     ${iv.kind !== 'regime_up_above' && IV ? `<p class="df-line"><b>${'الإبطال'}:</b> ${IV}</p>` : ''}${stagesHTML(f)}
     ${(f.zones || []).length ? `<h3 class="rv-title">مناطق التجمّع <small class="muted">GC · كل منطقة تجمع مستويات متقاربة؛ ★ = اختارها Claude</small></h3>
@@ -1787,7 +1768,6 @@ function filterHTML(){
     ${BK.filter(([k]) => bk[k]).map(([k, n]) => `<tr class="${k === f.bucket ? 'df-cur' : ''}"><td>${n}${k === f.bucket ? ` <span class="chip">${'الآن'}</span>` : ''}</td><td class="n">${pc(bk[k].up1)}</td><td class="n">${pc(bk[k].up5)}</td><td class="n">${bd(nf0.format(bk[k].n))}</td></tr>`).join('')}
     <tr><td class="muted">${'كل الجلسات'}</td><td class="n muted">${pc(st.base_up1)}</td><td></td><td></td></tr></tbody></table></div>
     ${er.length > 1 ? `<p class="df-line">${'ثبات القاعدة الوحيدة (جلسة هابطة فوق MA200)'}: ${er.map((x, i) => `${bd(x.from + (i === er.length - 1 ? '+' : '–' + (+er[i + 1].from - 1)))} → ${pc(x.up1)} ${'في الجلسة التالية'}${CM}${pc(x.up10)} ${'بعد 10 جلسات'} (${bd(nf0.format(x.n))})`).join(' · ')}</p>` : ''}
-    <p class="df-line muted">${'نظام GEX لم يُختبر تاريخيًا بعد (السجل قصير)؛ يُسجَّل يوميًا ويُختبر حين يكفي.'}</p>
     <h3 class="rv-title">${'التقييم اليومي'}</h3>`;
   const c = tr.cover || {};
   h += tr.scored ? `<p class="df-line">${`منذ ${fDay.format(toDate(tr.since))}: ${nf0.format(tr.scored)} جلسة مقيَّمة`} ·
@@ -2050,7 +2030,7 @@ function digestText(){
   const gq = DATA.gex;
   if (gq && gq.spot){ const f = x => x == null ? '-' : `GLD ${nf2.format(x)}${gq.gc_ratio ? ` (≈GC ${nf0.format(x * gq.gc_ratio)})` : ''}`;
     const lq = gq.live || {};
-    out.push('', `## GEX GLD (${gexMk(gq)})`, `${lq.total_m != null ? `Net GEX live (GC ${nf1.format(lq.price_gc)}, ${fStamp.format(new Date(lq.utc))}) ${sg(lq.total_m)}$${nf0.format(Math.abs(lq.total_m))}M / 1% | ` : ''}Net GEX snapshot ${sg(gq.total_m)}$${nf0.format(Math.abs(gq.total_m))}M / 1% | ${QUAD()[gexQuad(gq)][0]}`,
+    out.push('', `## GEX GLD (${gexMk(gq)})`, `${lq.total_m != null ? `Net GEX live (GC ${nf1.format(lq.price_gc)}, ${fStamp.format(new Date(lq.utc))}) ${sg(lq.total_m)}$${nf0.format(Math.abs(lq.total_m))}M / 1% | ` : ''}Net GEX snapshot ${sg(gq.total_m)}$${nf0.format(Math.abs(gq.total_m))}M / 1%`,
       `Zero Gamma ${f(gq.zero_all)} | ${'أقرب استحقاق'} ${f(gq.zero_near)} | Put Wall ${f(gq.put_wall)} | Call Wall ${f(gq.call_wall)}`); }
   const ai = DATA.ai && DATA.ai.latest, rep = ai && aiRep(ai);
   if (rep){ out.push('', `## ${'تقرير الذكاء الاصطناعي'} (${fDay.format(toDate(ai.date))})`, rep.headline || '', ...(rep.summary || []).map(s => `- ${s}`));
@@ -2165,9 +2145,9 @@ function renderMast(){
   if (rl.length > 5){ const a = last(rl), d = a[1] - rl[rl.length - 6][1];
     k.push(['العائد الحقيقي 10 سنوات', bd(nf2.format(a[1]) + '%'), `<span class="${cls(-d)}">${bd(sg(d) + nf0.format(Math.abs(d * 100)) + ' bp')}</span> ${'أسبوع'}`]); }
   const gx = DATA.gex;
-  if (gx && gx.spot){ const qq = QUAD()[gexQuad(gx)];
+  if (gx && gx.spot){
     const gt = gx.live && gx.live.total_m != null ? gx.live.total_m : gx.total_m;
-    k.push(['GEX على GLD', `<em class="${cls(gt)}">${bd(sg(gt) + '$' + nf0.format(Math.abs(gt)) + 'M')}</em>`, gx.stale ? `<span class="fresh stale">${'متوقف منذ'} ${fDay.format(toDate(gx.stale.session))}</span>` : qq[0]]); }
+    k.push(['GEX على GLD', `<em class="${cls(gt)}">${bd(sg(gt) + '$' + nf0.format(Math.abs(gt)) + 'M')}</em>`, gx.stale ? `<span class="fresh stale">${'متوقف منذ'} ${fDay.format(toDate(gx.stale.session))}</span>` : gexMk(gx)]); }
   const cbs = (DATA.central_banks || {}).series || [];
   if (cbs.length > 1){ const a = cbs[cbs.length - 1], b = cbs[cbs.length - 2];
     k.push(['البنوك المركزية المُبلِّغة', TN0(a[1]), `<span class="${cls(a[1] - b[1])}">${sTN(a[1] - b[1])}</span> ${'آخر شهر'}`]); }
