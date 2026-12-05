@@ -282,9 +282,18 @@ def computed():
         out[f"cover_{fmt_g(b['k'])}"] = ("data", pct(b.get("cover")))
     for s in df.get("swing") or []:
         out[f"swing_cover_{s['days']}"] = ("data", pct(s.get("cover")))
-    for j, e in enumerate((df.get("stats") or {}).get("edge_eras") or []):
+    st = df.get("stats") or {}
+    cnt = lambda v: "—" if v is None else f"{v:,}"
+    for j, e in enumerate(st.get("edge_eras") or []):
         out[f"edge{j}_up1"] = ("data", pct(e.get("up1")))
         out[f"edge{j}_up10"] = ("data", pct(e.get("up10")))
+        # الدليل 2.1 (المادة 12): القاعدة مقابل نسبة الصعود في كل جلسات الحقبة نفسها، ومع n
+        out[f"edge{j}_n"] = ("data", cnt(e.get("n")))
+        out[f"base{j}_up1"] = ("data", pct(e.get("base_up1")))
+        out[f"base{j}_n"] = ("data", cnt(e.get("base_n")))
+        out[f"base{j}_up10"] = ("data", pct(e.get("base_up10")))
+    out["base_up1"] = ("data", pct(st.get("base_up1")))
+    out["base_n"] = ("data", cnt(st.get("base_n")))
     out["bias_record"] = ("data", bias_record())
     out["ladder"] = ("data", ladder())
     out["faults"] = ("data", faults()[0])
