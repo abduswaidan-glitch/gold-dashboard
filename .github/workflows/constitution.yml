@@ -42,3 +42,4 @@ jobs:
           python tests/test_report.py
           node tests/middleware_test.mjs      # تسجيل الدخول (Node المثبت في ubuntu-latest)
           bash tests/test_data_sync.sh         # البيانات في gold-data: سحب ودفع وتشغيلان متداخلان، بمستودعات محلية
+          python tests/test_tv_code.py         # سطر TradingView بعد الدليل 2.1، ومحاكاة قراءة المؤشر القديم له

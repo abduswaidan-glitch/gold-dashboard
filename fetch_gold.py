@@ -1849,28 +1849,27 @@ def _utc_stamp(iso):
         return "na"
 
 
+# الدليل 2.1: السطر يحمل الحقائق والمثبت فقط: أرقام GEX كبيانات، ونطاقات σ، وMA200 (النظام)، والميزة.
+# لا مناطق ولا نظام Gamma، ولا VP ولا القمم/القيعان ولا MA50 كمستويات.
+TV_LINE_IDS = ("zero_gamma", "call_wall", "put_wall", "put_2", "put_3", "call_2", "call_3",
+               "+1s", "-1s", "+1.5s", "-1.5s", "+2s", "-2s", "ma200")
+
+
 def tv_code(df, ai, now=None):
     """سطر واحد يُلصق في مؤشر TradingView:
-    GFL2|التاريخ|النظام|الميزة|Gamma|KEY=price;…|lo-hi:الوزن:الدور:Fable:Zn+الأعضاء,…|وقت السطر|وقت سوق GEX|أساس GEX
+    GFL2|التاريخ|النظام|الميزة|na|KEY=price;…|none|وقت السطر|وقت سوق GEX|أساس GEX
+    الصيغة GFL2 نفسها والحقول في أماكنها، فالمؤشر القديم (tradingview/gold_levels.pine) يقرؤه دون تعديل:
+    حقل Gamma «na» فيعرض «—»، وحقل المناطق «none» بلا «:» فلا تُرسم منطقة، وحقل المستويات أرقام TV_LINE_IDS وحدها.
     وقت سوق GEX = وقت مدخلات اللقطة في GLD لا وقت الجلب: YYYY-MM-DDTHH:MMZ داخل الجلسة، وYYYY-MM-DDclose خارجها.
-    الحقول الثلاثة الأخيرة (من 6 نوفمبر) بعد المناطق، فالمؤشر القديم يقرأ السطر كما كان ويتجاهلها.
-    مناطق Fable تُعلَّم فقط إن بُنيت على مستويات الجلسة نفسها، وبمعرّف ما زال موجودًا."""
+    يعيد (السطر، []): لا مناطق مختارة بعد خروج المناطق من المنصة."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    lv = ";".join(f"{TV_KEYS[x['id']]}={x['v']:.1f}" for x in df.get("levels") or [] if x.get("id") in TV_KEYS)
-    gx = {"positive": "pos", "negative": "neg"}.get((df.get("gex") or {}).get("regime"), "na")
-    focus = ((ai or {}).get("latest") or {}).get("focus") or {}
-    fz = {z["zone"]: z["why"] for z in focus.get("zones") or [] if "zone" in z} if focus.get("asof") == df.get("asof") else {}
-    # معرّف المنطقة (Z1…) كما في التقرير هو أول اسم في قائمة أعضائها. خمسة حقول كما كانت: المؤشر القديم يعرض «Z4 · …»
-    # كما هو، والجديد يقرأ المعرّف ويكتبه بجانب كل مستوى من أعضائها
-    zs = ",".join(f"{z['lo']:.1f}-{z['hi']:.1f}:{z['score']:g}:{z['role'][0].upper()}:{int(z['id'] in fz)}:"
-                  + "+".join([z["id"]] + [TV_KEYS.get(m, m) for m in z["members"]]) for z in df.get("zones") or [])
+    lv = ";".join(f"{TV_KEYS[x['id']]}={x['v']:.1f}" for x in df.get("levels") or [] if x.get("id") in TV_LINE_IDS)
     edge = "long" if df.get("signal") == "long_edge" else "none"
-    picked = [{**z, "why": fz[z["id"]]} for z in df.get("zones") or [] if z["id"] in fz]
     gq = df.get("gex") or {}
     mk = gq.get("market") or {}       # وقت السوق لمدخلات اللقطة: داخل الجلسة وقتها UTC، وخارجها «YYYY-MM-DDclose»
     gt = (_utc_stamp(mk["utc"]) if mk.get("phase") == "rth" else f"{mk['session']}close") if mk.get("session") else "na"
     stamp = f"{_utc_stamp(now.isoformat())}|{gt}|{'live' if gq.get('basis') == 'live' else 'snap' if gq else 'na'}"
-    return f"GFL2|{df.get('asof')}|{df.get('regime')}|{edge}|{gx}|{lv}|{zs}|{stamp}", picked
+    return f"GFL2|{df.get('asof')}|{df.get('regime')}|{edge}|na|{lv}|none|{stamp}", []
 
 
 def score_filter(cur, days, px, bars=None):
