@@ -3523,7 +3523,7 @@ def estimates_pack(d):
         try:
             return fn(d)
         except Exception as e:
-            log(f"estimates {fn.__name__} FAILED:", e)
+            log(f"estimates {fn.__name__} FAILED:", _err(e))
             return None
     ry = safe(nowcast_real_yield)
     if ry:
@@ -4843,7 +4843,7 @@ def update_estimates(data, prev, state, now):
             data["estimates"] = {"asof": now, **ep}
             st.update(ok=True, last_ok=now, error=None)
         except Exception as e:
-            log("estimates FAILED:", e)
+            log("estimates FAILED:", _err(e))
             st.update(ok=False, error=(str(e) or repr(e))[:300])
             if "estimates" in prev:
                 data["estimates"] = prev["estimates"]
