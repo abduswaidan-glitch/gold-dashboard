@@ -41,4 +41,5 @@ jobs:
           python tests/test_track.py
           python tests/test_report.py
           node tests/middleware_test.mjs      # تسجيل الدخول (Node المثبت في ubuntu-latest)
+          python tests/test_logs.py            # سجل Actions العام بلا أرقام بيانات ولا كلفة (F27)
           bash tests/test_data_sync.sh         # البيانات في gold-data: سحب ودفع وتشغيلان متداخلان، بمستودعات محلية
