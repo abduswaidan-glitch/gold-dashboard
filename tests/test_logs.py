@@ -88,6 +88,7 @@ def main():
         "EXPERIMENT claude-opus-5-5 effort=high: 3 calls, est. $0.412": "0.412",
         "zones: Z1 4100-4150, Z2 4210-4230": "4100",
         "Cboe HTTP 403 at 14:30:05": None,
+        "edge hit 68% (n 57), cover 93 %": "68%",
     }
     for text, secret in samples.items():
         q = fg._quiet(text)
