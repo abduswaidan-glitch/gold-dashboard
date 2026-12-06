@@ -36,6 +36,7 @@ jobs:
         run: python constitution_guard.py --ci
 
       - name: اختبارات سجل الأداء وفشل التقرير
+        if: always()                    # تعمل ولو فشل فحص الدستور: مخالفة بيانات لا تُخفي نتيجة الاختبارات (F31)
         run: |
           pip install requests          # fetch_gold.py يستوردها في أعلاه؛ الاختبار نفسه لا يتصل بالشبكة
           python tests/test_track.py
