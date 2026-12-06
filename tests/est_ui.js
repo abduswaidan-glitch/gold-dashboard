@@ -59,8 +59,14 @@ async function open(b, file, width, tab){
               && (src.accuracy.out_of_sample ? /خارج العينة/ : /داخل العينة/).test(c.acc),
               `${tag}: ${c.k} shows its measured accuracy with n=${src.accuracy.n} and sample type`);
             check(/عمره/.test(c.text), `${tag}: ${c.k} shows the age of the last official figure`);
+            check(!/(^|[^\d])([3-9]|10) يومًا/.test(c.text), `${tag}: ${c.k} counts days in correct Arabic (3-10 أيام)`);
             check(/يحل محله/.test(c.text), `${tag}: ${c.k} says the official figure replaces it`);
           }
+        }
+        if (tab === 'macro' && width === 390) {
+          const got = await p.evaluate(() => [0, 1, 2, 3, 10, 11, 99, 100, 102, 103, 110, 111, 200].map(n => daysAr(n)).concat([1, 2].map(n => daysAr(n, true))));
+          const want = ['أقل من يوم', 'يوم واحد', 'يومان', '3 أيام', '10 أيام', '11 يومًا', '99 يومًا', '100 يوم', '102 يوم', '103 أيام', '110 أيام', '111 يومًا', '200 يوم', 'يوم', 'يومين'];
+          check(JSON.stringify(got) === JSON.stringify(want), `daysAr counts days in correct Arabic (${got.join('، ')})`);
         }
         if (tab === 'macro') {
           check(/الارتباط ليس سببية/.test(r.text) && /عتبة الدلالة/.test(r.text), `${tag}: correlations with threshold and «correlation is not causation»`);
