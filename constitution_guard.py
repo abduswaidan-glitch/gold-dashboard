@@ -73,6 +73,7 @@ FILES = [
     ("ai_pipeline.py", "مسار التقرير الذكي الجديد (الدليل 3.1): الكود ← الحكم (JSON فقط) ← بوابة الكود ← الكاتب (قالب الآن) ← بوابة نهائية تنشر أو تُبقي آخر تقرير سليم. وحدة مستقلة غير موصولة بالإنتاج: لا يستدعيها `fetch_gold.py` ولا `run_loop.sh` ولا النشر، حتى تفعيل 3.3 بموافقة صاحب المنصة."),
     ("tests/test_ai_pipeline.py", "اختبارات `ai_pipeline.py` بنموذج مُحاكى: المعدل الأساسي لسؤال 14 يومًا، وجدول الأرقام وتدقيق البيانات، ورفض بوابة الحكم والبوابة النهائية لكل رقم غير مرمّز أو حزمة مخفية أو احتمالات الحكم في الصفحة، وإعادة المحاولة بسقفها، والبصمة، وعزل الوحدة عن الإنتاج. بلا شبكة وبلا طلب مدفوع."),
     ("tests/ai_ui.js", "واجهة التقرير الذكي بالصيغة الجديدة (الدليل 3.2) عند 390 و1280 بكسل ببيانات وهمية من `tests/test_ai_pipeline.py --fixtures`: الكتل الثمانية بترتيبها ونصها كما ملأه الكود، ولا عبارة أخرجها الدليل 2.1، وإشارة إبقاء آخر تقرير سليم، وهروب النص والروابط، وبقاء التقارير القديمة بعرضها (Playwright، محليًا لا في CI)."),
+    ("tests/test_logs.py", "اختبار سجل Actions العام (الدليل 1.4، F27): لا سعر ولا GEX ولا منطقة ولا أطنان ولا كلفة ولا نص استثناء في سطور `fetch_gold.py` والحارس و`fj_listen.py`، بفحص ثابت وفحص تشغيل وطفرة تعيد سطر السعر القديم. بلا شبكة."),
     ("prompts/fable.md", "تعليمات صاحب المنصة للنموذج. يُعدَّل من GitHub مباشرة."),
     ("tradingview/gold_levels.pine", "مؤشر TradingView (المادة 23)."),
     ("data/ai_history.json", "تقارير النموذج المحفوظة."),
@@ -387,12 +388,12 @@ def check(values, C, ci=False):
     ai = ((rj("data.json", {}) or {}).get("ai") or {}).get("latest") or {}
     for z in (ai.get("focus") or {}).get("zones") or []:
         if not re.fullmatch(r"Z\d+", str(z.get("zone", ""))):
-            V.append(("price", "16", f"منطقة تركيز ليست معرّفًا: {z.get('zone')!r}"))
+            V.append(("price", "16", f"منطقة تركيز ليست معرّفًا: «{z.get('zone')!r}»"))
     for e in (ai.get("ar") or {}).get("events") or []:
         if not e.get("date"):
-            V.append(("date", "17 مكرر", f"خبر بلا تاريخ: {str(e.get('title'))[:50]}"))
+            V.append(("date", "17 مكرر", f"خبر بلا تاريخ: «{str(e.get('title'))[:50]}»"))
         if not e.get("tier"):
-            V.append(("tier", "17 مكرر", f"خبر بلا درجة مصدر: {str(e.get('title'))[:50]}"))
+            V.append(("tier", "17 مكرر", f"خبر بلا درجة مصدر: «{str(e.get('title'))[:50]}»"))
     # المادة 6 و26: التشغيل اليدوي لا يوقف الآلي
     loop = rd("run_loop.sh", "")
     for need, msg in (("manual_waiting", "تسليم الدور للتشغيل اليدوي"), ("gh workflow run update.yml", "تسلسل التشغيلات")):
@@ -465,6 +466,12 @@ def ci_checks():
 
 
 # ---------------------------------------------------------------- الكتابة
+def public(m):
+    """نص الرسالة لسجل Actions العام (F27): ما بين «» قيمة أو نص من ملف بيانات، فيُستبدل بـ «…».
+    الرسالة كاملة تبقى في status.json (gold-data)."""
+    return re.sub(r"«[^»]*»", "«…»", m)
+
+
 def fix(values, kinds):
     changed = []
     for doc in DOCS:
@@ -532,9 +539,9 @@ def main(argv):
     for c in changed:
         print("[guard] updated", c)
     for _, _, m in W:
-        print("[guard] warning:", m)
+        print("[guard] warning:", public(m))
     for i, a, m in V:
-        print(f"[guard] VIOLATION ({i}, المادة {a}): {m}")
+        print(f"[guard] VIOLATION ({i}, المادة {a}): {public(m)}")
     print(f"[guard] {'ok' if not V else str(len(V)) + ' violation(s)'}; {len(W)} warning(s)")
     return 1 if V else 0
 

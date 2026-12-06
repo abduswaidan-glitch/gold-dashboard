@@ -87,8 +87,34 @@ TIMEOUT = 90
 
 
 # ---------------------------------------------------------------- helpers
+# سجل Actions عام (الدليل 1.4، F27): السطر يحمل الحالة والعدد والتاريخ فقط، لا سعرًا ولا GEX ولا منطقة ولا أطنانًا ولا كلفة.
+# _quiet شبكة أمان: يستبدل # بكل رقم عشري أو بعلامة $ أو بفواصل آلاف أو بوحدة (M/B/K/t/oz/%/bp) وكل عدد من 3 خانات فأكثر،
+# ويُبقي التواريخ والأوقات و«HTTP ###». فالعدّ حتى 99 يظهر، وما فوقه يظهر #.
+_LOG_KEEP = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
+                       r"|\b\d{4}-\d{2}\b|\b\d{2}:\d{2}(?::\d{2})?\b|\bHTTP \d{3}\b")
+_LOG_NUM = re.compile(r"\$\s*[-+]?\d[\d,]*(?:\.\d+)?|[-+]?\d[\d,]*\.\d+|\d{1,3}(?:,\d{3})+"
+                      r"|(?<![\w.])[-+]?\d+(?=\s*(?:M|B|K|t|oz|%|bp)(?!\w))|(?<![\w.])[-+]?\d{3,}(?!\w)")
+
+
+def _quiet(text):
+    out, i = [], 0
+    for m in _LOG_KEEP.finditer(text):
+        out += [_LOG_NUM.sub("#", text[i:m.start()]), m.group(0)]
+        i = m.end()
+    return "".join(out + [_LOG_NUM.sub("#", text[i:])])
+
+
+def _err(e):
+    """نوع الاستثناء ورمز HTTP فقط: نصه قد يحمل أرقام بيانات أو نصًا من المصدر. التفصيل الكامل يبقى في status.json (gold-data)."""
+    tag = getattr(e, "tag", None)
+    if callable(tag):
+        return f"{type(e).__name__} HTTP {tag()}"
+    code = getattr(getattr(e, "response", None), "status_code", None)
+    return type(e).__name__ + (f" HTTP {code}" if code else "")
+
+
 def log(*a):
-    print("[gold]", *a, flush=True)
+    print("[gold]", _quiet(" ".join(_err(x) if isinstance(x, BaseException) else str(x) for x in a)), flush=True)
 
 
 def load(path, default):
@@ -302,7 +328,7 @@ def fetch_imf():
     if not countries:
         raise RuntimeError("IMF: parsed 0 countries")
     if rejected:
-        log(f"IMF rejected {len(rejected)} implausible values:", ", ".join(rejected[:20]))
+        log(f"IMF rejected {len(rejected)} implausible values")
 
     # الإجمالي العالمي: نستعمل الدول المتوفرة منذ بداية النافذة لتجنّب قفزات مصطنعة
     months = sorted({d for s in countries.values() for d, _ in s})
@@ -430,13 +456,13 @@ def fetch_cot_legacy():
     try:
         out["cot_extra"] = legacy_extra(rows)
     except Exception as e:
-        log("COT concentration/traders FAILED:", str(e)[:200])
+        log("COT concentration/traders FAILED:", _err(e))
     try:
         fo = socrata_gold(LEGACY_URLS[1:], limit=160)
         ko = find_key(fo[0], ("open_interest",))
         out["oi_fo"] = [[r[0], r[1]] for r in cot_records(fo, [ko])] if ko else []
     except Exception as e:
-        log("COT futures+options OI FAILED:", str(e)[:200])
+        log("COT futures+options OI FAILED:", _err(e))
     return out
 
 
@@ -562,7 +588,7 @@ def fetch_comex():
         series[:] = [x for x in series if x[0] != report_date] + [[report_date, round(reg * OZ_KG), round(eli * OZ_KG)]]
         series.sort()
     save(COMEX_HIST, hist)
-    log(f"COMEX ok: {report_date}, total {vals['total']:,.0f} oz, {len(deps)} depositories")
+    log(f"COMEX ok: {report_date}, {len(deps)} depositories")
 
 
 # ---------------------------------------------------------------- CME Issues & Stops (per bank)
@@ -739,7 +765,7 @@ def parse_gld_rows(rows, save_ozps=True):
         save(GLD_OZPS, ozps)
     if save_ozps:
         log(f"GLD-derived London price: {len(lbma)} days; gold-per-share col={gi}, NAV col={ni}, LBMA col={li}"
-            + (f", latest {max(lbma)} = ${lbma[max(lbma)]:,.2f}" if lbma else ""))
+            + (f", latest {max(lbma)}" if lbma else ""))
         if lbma:
             save(GLD_LBMA, lbma)
         if closes:
@@ -832,7 +858,7 @@ def fetch_etfs():
         series = hist.setdefault("IAU", [])
         upsert(series, day, round(kg))
         out["IAU"] = series
-        log(f"IAU ok: {day}, {kg / 1000:,.2f} t ({len(series)} days in history)")
+        log(f"IAU ok: {day} ({len(series)} days in history)")
     except Exception as e:
         errors.append(f"IAU: {e}")
         log("IAU FAILED:", e)
@@ -892,7 +918,7 @@ def sge_series():
                     hist.setdefault(d, {})["pm" if key == "wp" else "am"] = float(v)
         log(f"SGE API ok: {len(hist)} days")
     except Exception as e:
-        log("SGE API failed, trying homepage:", str(e)[:120])
+        log("SGE API failed, trying homepage:", _err(e))
         html = browser_get(SGE_HOME, allow_html=True).content.decode("utf-8", "replace")
         text = re.sub(r"<[^>]+>", " ", html)
         text = re.sub(r"\s+", " ", text)
@@ -919,7 +945,7 @@ def fx_usdcny():
         j = get(FX_URL.format(start)).json()
         return {d: v["CNY"] for d, v in j.get("rates", {}).items() if v.get("CNY")}
     except Exception as e:
-        log("FX frankfurter failed, trying Yahoo:", str(e)[:100])
+        log("FX frankfurter failed, trying Yahoo:", _err(e))
         return yahoo_series("CNY=X")
 
 
@@ -940,7 +966,7 @@ def fetch_physical():
     except Exception as e:
         # LBMA تحجب خوادم GitHub (Cloudflare). البديل: سعر LBMA PM المستخرج من أرشيف GLD الرسمي،
         # لأن الصندوق يُقيَّم يوميًا بهذا السعر بالضبط: السعر = NAV للسهم ÷ الذهب في السهم.
-        log("LBMA blocked, using LBMA PM derived from the GLD archive:", str(e)[:90])
+        log("LBMA blocked, using LBMA PM derived from the GLD archive:", _err(e))
         pm = load(GLD_LBMA, {})
         am = pm
         out["london_src"] = "GLD"
@@ -1154,8 +1180,7 @@ def fetch_vp(now=None):
     wk_end = last if last.weekday() >= 4 else last - dt.timedelta(days=last.weekday() + 3)
     wk = [b for s in done if wk_end - dt.timedelta(days=6) <= dt.date.fromisoformat(s) <= wk_end for b in by_sess[s]]
     week = volume_profile(wk) if wk else None
-    log(f"VP ok: {len(stored)} bars stored ({len(new)} fetched), last session {done[-1]} POC {sessions[-1]['poc']} "
-        f"VA {sessions[-1]['val']}-{sessions[-1]['vah']}, singles {sessions[-1]['singles']}")
+    log(f"VP ok: {len(stored)} bars stored ({len(new)} fetched), last session {done[-1]}")
     return {"vp": {"asof": now.replace(microsecond=0).isoformat(), "sessions": sessions,
                    "week": {"end": wk_end.isoformat(), **week} if week else None,
                    "bars_stored": len(stored), "first_bar": min(stored), "method": "approx-5m"}}
@@ -1197,7 +1222,7 @@ def fetch_prices():
         try:
             full = {k: round(v, 2) for k, v in yahoo_daily("GC=F", dt.date(2008, 1, 1)).items()}
         except Exception as e:
-            log("daily price backfill failed:", str(e)[:200])
+            log("daily price backfill failed:", _err(e))
         if len(full) >= 3000:
             d = full
             log(f"daily price history rebuilt: {len(full)} closes")
@@ -1228,7 +1253,7 @@ def fetch_prices():
     if problems:
         raise RuntimeError("data check: " + "; ".join(problems))
     save(PRICES_OUT, out)
-    log(f"price ok: ${last['price']} at {last['time']} ({len(d)} daily closes, {len(h)} hourly)")
+    log(f"price ok: at {last['time']} ({len(d)} daily closes, {len(h)} hourly)")
     return {}
 
 
@@ -1275,7 +1300,7 @@ def fetch_macro():
     try:
         out["fed"] = fed_inflation(full)
     except Exception as e:
-        log("fed/CPI block FAILED:", repr(e)[:200])
+        log("fed/CPI block FAILED:", _err(e))
     if errors:
         log("macro partial:", " | ".join(errors))
         prev = load(OUT, {}).get("macro") or {}
@@ -1284,7 +1309,7 @@ def fetch_macro():
     try:
         res["liquidation"] = liquidation_monitor(full)
     except Exception as e:
-        log("liquidation monitor FAILED:", repr(e)[:200])
+        log("liquidation monitor FAILED:", _err(e))
     return res
 
 
@@ -1675,8 +1700,7 @@ def stable_zone_ids(df, state):
             continue
         got[i] = old[j]["id"]
         taken.add(j)
-        log(f"zone ids: {got[i]} kept by its GEX anchor ({'+'.join(sorted(anc(zones[i]) & set(old[j]['anchors'])))}): "
-            f"{old[j]['lo']}-{old[j]['hi']} -> {zones[i]['lo']}-{zones[i]['hi']}")
+        log(f"zone ids: {got[i]} kept by its GEX anchor ({'+'.join(sorted(anc(zones[i]) & set(old[j]['anchors'])))})")
     used = set(mem.get("used") or []) | {o["id"] for o in old}
     n = max([int(x[1:]) for x in used if x[1:].isdigit()] + [0])
     for i, z in enumerate(zones):
@@ -2103,7 +2127,7 @@ def fetch_calendar():
     if not events:
         raise RuntimeError("calendar: " + (" | ".join(errors) or "no USD events"))
     if errors:
-        log("calendar partial:", " | ".join(errors))
+        log(f"calendar partial: {len(errors)} source(s) failed")
     prev = (load(OUT, {}).get("calendar") or {}).get("events") or []
     for e in prev:                                   # نحتفظ بالأحداث الماضية (14 يومًا) ونُكمل الفعلي إن ظهر لاحقًا
         k = (e["utc"], e["title"])
@@ -2242,9 +2266,7 @@ def _translate(todo, key):
         for k, v in got.items():
             if k in part and isinstance(v, str) and v.strip():
                 out[k] = v.strip()[:300]
-        u = resp.get("usage") or {}
-        log(f"news translation: {len(part)} sent, {sum(k in out for k in part)} back; "
-            f"{u.get('input_tokens')} in / {u.get('output_tokens')} out tokens, est. ${_cost(WGC_MODEL, u):.4f}")
+        log(f"news translation: {len(part)} sent, {sum(k in out for k in part)} back")
     return out
 
 
@@ -2300,7 +2322,7 @@ def publish_news(fj=None):
                 if r["id"] in got:
                     r["ar"] = got[r["id"]]
         except Exception as e:
-            log("news translation FAILED (English shown, retried next round):", repr(e)[:200])
+            log("news translation FAILED (English shown, retried next round):", _err(e))
     out = {"source": "FinancialJuice", "delay_min": 10, "items": rows}
     if json.dumps(out, sort_keys=True, ensure_ascii=False) == json.dumps({k: prev.get(k) for k in out}, sort_keys=True, ensure_ascii=False):
         return False
@@ -2340,7 +2362,7 @@ def fj_calendar_apply(data, fj):
         e["actual"], e["actual_src"] = str(r["actual"]).strip(), "wire"
         if r.get("revision") not in (None, ""):
             e["revised_previous"] = str(r["revision"]).strip()
-        log(f"wire actual: {e['title']} = {e['actual']} (forecast {e.get('forecast')}, previous {e.get('previous')})")
+        log("wire actual filled for one calendar event")
     unmatched = [r for j, r in enumerate(rel) if j not in used_j]
     return len(used_i), unmatched
 
@@ -2576,12 +2598,12 @@ def fetch_gex():
     live = round(gc / S, 4) if gc else None
     g["gc_ratio"] = gc_gld_ratio() or live                          # مستوى GLD × النسبة ≈ مستوى عقد الذهب GC
     g["gc_ratio_src"] = "closes" if g["gc_ratio"] != live else "live"
-    log(f"GEX ratio GC/GLD: {g['gc_ratio']} ({g['gc_ratio_src']}; live would be {live})")
+    log(f"GEX ratio GC/GLD from {g['gc_ratio_src']}")
     hist = [h for h in load(GEX_HIST, []) if h.get("d") != now.date().isoformat()]
     hist.append({"d": now.date().isoformat(), **{k: g[k] for k in ("spot", "total_m", "zero_all", "zero_near", "call_wall", "put_wall", "gc_ratio")}})
     save(GEX_HIST, hist[-120:])
     g["history"] = hist[-30:]
-    log(f"GEX ok: GLD {S}, net {g['total_m']}M per 1%, zero {g['zero_all']} / near {g['zero_near']}, walls {g['put_wall']}-{g['call_wall']}")
+    log(f"GEX ok: market time {g['market']}")
     return {"gex": g}
 
 
@@ -2634,7 +2656,7 @@ def fetch_wgc():
         j["seen_utc"] = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
         hist = [h for h in hist if h.get("data_month") != j["data_month"]] + [j]
         added += 1
-        log(f"WGC ok: data month {j['data_month']}, global holdings {j.get('global_holdings_t')} t")
+        log(f"WGC ok: data month {j['data_month']}")
     hist.sort(key=lambda h: h.get("data_month", ""))
     save(WGC_HIST, hist)
     if not hist:
@@ -2969,14 +2991,13 @@ def fetch_f13():
     if not out:
         raise RuntimeError("13F: no data — " + " | ".join(errors)[:220])
     last = out["periods"][-1]
-    log(f"13F ok: {len(out['periods'])} quarters, latest {last['p']} ({last['holders']} institutions, "
-        f"{last['total'] / 1000:,.1f} t), {len(out['managers'])} managers kept")
+    log(f"13F ok: {len(out['periods'])} quarters, latest {last['p']}, {len(out['managers'])} managers kept")
     if errors:
         log("13F partial errors:", " | ".join(errors)[:300])
     try:
         out["types"] = classify_f13(out)
     except Exception as e:
-        log("13F institution types FAILED:", str(e)[:200])
+        log("13F institution types FAILED:", _err(e))
         out["types"] = load(F13_TYPES, {})
     return {"f13": out}
 
@@ -3091,8 +3112,6 @@ def _ai_fail_status(fail, last_ok):
             **({"last_ok": last_ok} if last_ok else {})}
 AI_URL = "https://api.anthropic.com/v1/messages"
 AI_LANGS = ("ar",)                      # المنصة بالعربية فقط
-PRICES_PER_MTOK = (("claude-fable", 10, 50), ("claude-mythos", 10, 50), ("claude-opus-5-5", 4, 20), ("claude-opus", 5, 25),
-                   ("claude-sonnet", 2, 10), ("claude-haiku-5-5", 0.1, 0.5), ("claude-haiku", 1, 5))
 
 
 def _t(kg):
@@ -3162,7 +3181,7 @@ def correlation_pack(d):
         try:
             fac[key] = (yahoo_daily(sym, start), "pct")
         except Exception as e:
-            log(f"correlation: {sym} failed: {str(e)[:80]}")
+            log(f"correlation: {sym} failed: {_err(e)}")
     if len(gold) < 300:
         return None
     out = {"note": ("PRIVATE context for your reasoning only. Do not name these measures, the metals index or the model, "
@@ -3479,7 +3498,7 @@ def nowcast_pack(d):
             if r:
                 out[key] = r
         except Exception as e:
-            log(f"nowcast {key} FAILED:", repr(e)[:160])
+            log(f"nowcast {key} FAILED:", _err(e))
     cpi = ((d.get("macro") or {}).get("fed") or {}).get("cpi")
     out["cpi"] = {"last_official": cpi, "how_to_fill": ("search the Federal Reserve Bank of Cleveland 'Inflation Nowcasting' "
                                                          "estimate for the current and next month's CPI and core CPI")}
@@ -3504,7 +3523,7 @@ def estimates_pack(d):
         try:
             return fn(d)
         except Exception as e:
-            log(f"estimates {fn.__name__} FAILED:", repr(e)[:160])
+            log(f"estimates {fn.__name__} FAILED:", e)
             return None
     ry = safe(nowcast_real_yield)
     if ry:
@@ -3662,17 +3681,17 @@ def ai_digest(d):
         if cp:
             g["hidden_correlations"] = cp
     except Exception as e:
-        log("correlation pack FAILED:", repr(e)[:200])
+        log("correlation pack FAILED:", _err(e))
     try:
         mirror = performance_mirror()
         if mirror:
             g["your_track_record"] = mirror
     except Exception as e:
-        log("performance mirror FAILED:", repr(e)[:200])
+        log("performance mirror FAILED:", _err(e))
     try:
         g["hidden_nowcasts"] = nowcast_pack(d)
     except Exception as e:
-        log("nowcast pack FAILED:", repr(e)[:200])
+        log("nowcast pack FAILED:", _err(e))
     cal = d.get("calendar") or {}
     if cal.get("events"):
         now_u = dt.datetime.now(dt.timezone.utc)
@@ -3988,15 +4007,6 @@ def _no_cost(ai):
     ai["history"] = [{k: v for k, v in h.items() if k != "usage"} for h in ai.get("history") or []]
     return ai
 
-def _cost(model, u):
-    pin, pout = next(((i, o) for pre, i, o in PRICES_PER_MTOK if str(model).startswith(pre)), (10, 50))
-    searches = u.get("web_search_requests", (u.get("server_tool_use") or {}).get("web_search_requests", 0)) or 0
-    m = str(model)
-    read = 0.025 if m.startswith(("claude-fable-5-1", "claude-mythos-5-1")) else 0.05 if m.startswith("claude-opus-5-5") else 0.1
-    return (u.get("input_tokens", 0) * pin + (u.get("cache_creation_input_tokens") or 0) * pin * 1.25
-            + (u.get("cache_read_input_tokens") or 0) * pin * read + u.get("output_tokens", 0) * pout) / 1e6 + searches * 0.01
-
-
 def _outlook(rep):
     """الانحياز والاحتمالات الثلاثة: نتحقق من شكلها، ونسقطها بدل إسقاط التقرير كله إن جاءت ناقصة."""
     o = rep.get("outlook") or {}
@@ -4101,7 +4111,7 @@ def ai_report(data, prev, new_major, releases):
         if mem:
             digest_obj["research_memory"] = mem
     except Exception as e:
-        log("research memory FAILED:", repr(e)[:160])
+        log("research memory FAILED:", _err(e))
     digest = json.dumps(digest_obj, ensure_ascii=False, separators=(",", ":"))
     user = (f"Date (UTC): {today}.\nPlatform data (JSON; t = tonnes, contracts = COMEX GC 100-oz contracts):\n{digest}\n\n"
             "Search for today's key gold-related events, then return the JSON report.")
@@ -4210,7 +4220,6 @@ def ai_report(data, prev, new_major, releases):
         its = (t.get("usage") or {}).get("iterations") or []
         if its:
             log("AI served-by:", ", ".join(f"{i.get('type')}:{i.get('model', '?')}" for i in its))
-    cost = _cost(model, u)
     langs = {k: rep[k] for k in AI_LANGS if isinstance(rep.get(k), dict)}  # it/es اختياريتان: الواجهة تعرض الإنجليزية إن غابتا
     latest = {"date": today, "generated_utc": now.replace(microsecond=0).isoformat(), "model": model,
               **langs, "outlook": outlook, "sources": sources[:10]}
@@ -4241,9 +4250,7 @@ def ai_report(data, prev, new_major, releases):
     rlog.append({"generated_utc": latest["generated_utc"], "model": model, "trigger": list((new_major or {}).keys()) or ["manual"],
                  "queries": queries, "results": sources[:40], "research_map": rep.get("research_map") or []})
     save(AI_RESEARCH_LOG, rlog[-30:])
-    log(f"AI report ok: {today}, model {latest['model']}, {u['calls']} calls, {u['input_tokens']} in / {u['output_tokens']} out tokens, "
-        f"cache {u['cache_creation_input_tokens']} written / {u['cache_read_input_tokens']} read{'' if use_cache else ' (caching off)'}, "
-        f"{u['web_search_requests']} searches, est. ${cost:.3f}")
+    log(f"AI report ok: {today}, model {latest['model']}, {u['calls']} calls{'' if use_cache else ' (caching off)'}")
     latest["trigger"] = list((new_major or {}).keys()) or ["manual"]
     hist[-1]["trigger"] = latest["trigger"]
     save(AI_HIST, hist)
@@ -4309,11 +4316,8 @@ def haiku_experiment(data, model, effort="xhigh"):
         spent.append(resp.get("usage") or {})
         turns.append(resp)
     u = _usage_sum(spent)
-    cost = _cost(model, u)
     blocks = [b.get("type") for t in turns for b in t.get("content", [])]
-    log(f"EXPERIMENT {model} effort={effort}: stop={resp.get('stop_reason')} blocks={blocks}; {u['calls']} calls, "
-        f"{u['input_tokens']} in / {u['output_tokens']} out tokens, cache {u['cache_creation_input_tokens']} written / "
-        f"{u['cache_read_input_tokens']} read, {u['web_search_requests']} searches, est. ${cost:.3f}")
+    log(f"EXPERIMENT {model} effort={effort}: stop={resp.get('stop_reason')} blocks={blocks}; {u['calls']} calls")
     if resp.get("stop_reason") == "refusal":
         raise RuntimeError("experiment: request declined")
     queries, sources, text = [], [], ""
@@ -4488,8 +4492,7 @@ def positioning_note(pos, prev_note):
     got = json.loads(txt[txt.find("{"):txt.rfind("}") + 1])
     if not all(isinstance(got.get(k), str) and got[k].strip() for k in AI_LANGS):
         raise RuntimeError("positioning note: missing languages")
-    u = resp.get("usage") or {}
-    log(f"positioning note ok ({stamp}): {u.get('input_tokens')} in / {u.get('output_tokens')} out tokens, est. ${_cost(WGC_MODEL, u):.4f}")
+    log(f"positioning note ok ({stamp})")
     return {"stamp": stamp, "v": POS_NOTE_V, "generated_utc": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
             "model": resp.get("model", WGC_MODEL), **{k: got[k].strip() for k in AI_LANGS}}
 
@@ -4840,7 +4843,7 @@ def update_estimates(data, prev, state, now):
             data["estimates"] = {"asof": now, **ep}
             st.update(ok=True, last_ok=now, error=None)
         except Exception as e:
-            log("estimates FAILED:", repr(e)[:300])
+            log("estimates FAILED:", e)
             st.update(ok=False, error=(str(e) or repr(e))[:300])
             if "estimates" in prev:
                 data["estimates"] = prev["estimates"]
@@ -4884,7 +4887,7 @@ def main():
                     if name in MAJOR:
                         new_major[name] = after
         except Exception as e:
-            log(name, "FAILED:", repr(e)[:300])
+            log(name, "FAILED:", _err(e))
             st.update(ok=False, error=(str(e) or repr(e))[:300])
             for key in keys + CHECK_KEYS.get(name, ()):
                 if key in prev:
@@ -4900,10 +4903,9 @@ def main():
         if live:
             # نسخة جديدة: data نسخة سطحية من prev. وقت السوق يُعاد من حقول Cboe المحفوظة كل تحديث (اللقطات القديمة أيضًا)
             data["gex"] = {**data["gex"], "live": live, "market": gex_market(data["gex"])}
-            log(f"GEX live: GC {live['price_gc']} -> GLD {live['s_gld']}, net {live['total_m']}M ({live['regime']}, "
-                f"{live['basis']}); snapshot {data['gex'].get('total_m')}M, market {data['gex'].get('market')}")
+            log(f"GEX live ok; snapshot market {data['gex'].get('market')}")
     except Exception as e:
-        log("GEX live FAILED:", repr(e)[:200])
+        log("GEX live FAILED:", _err(e))
     if data.get("gex"):
         stale = gex_stale(data["gex"])
         data["gex"] = {k: v for k, v in data["gex"].items() if k != "stale"}
@@ -4918,7 +4920,7 @@ def main():
                 data["_wire"] = fj_pack(mw, [], via_macro=True)  # للتقرير فقط؛ يُحذف قبل الحفظ
                 log(f"wire: no listener here; {len(mw['news'])} headlines from the macro platform (updated {mw['last_recv']})")
             except Exception as e:
-                log("wire: no listener here, and the macro platform feed failed:", repr(e)[:160])
+                log("wire: no listener here, and the macro platform feed failed:", _err(e))
         else:
             filled, unmatched = fj_calendar_apply(data, fj)
             data["_wire"] = fj_pack(fj, unmatched)              # للتقرير فقط؛ يُحذف قبل الحفظ
@@ -4926,7 +4928,7 @@ def main():
             log(f"wire: {fj['lines']} messages, {len(fj['news'])} headlines, {len(fj['cal'])} calendar items, "
                 f"{filled} actual(s) filled, {len(unmatched)} US release(s) not in the calendar; last {fj['last_recv']}")
     except Exception as e:
-        log("wire FAILED:", repr(e)[:200])
+        log("wire FAILED:", _err(e))
     try:
         pos = positioning(data)
         if pos:
@@ -4934,19 +4936,19 @@ def main():
             try:
                 note = positioning_note(pos, prev_note)
             except Exception as e:
-                log("positioning note FAILED:", repr(e)[:200])
+                log("positioning note FAILED:", _err(e))
                 note = prev_note
             if note:
                 pos["ai_note"] = note
             data["positioning"] = pos
     except Exception as e:
-        log("positioning FAILED:", repr(e)[:200])
+        log("positioning FAILED:", _err(e))
     try:
         data["direction_filter"] = direction_filter(data)
         stable_zone_ids(data["direction_filter"], state)
-        log("zones:", ", ".join(f"{z['id']} {z['lo']}-{z['hi']}" for z in data["direction_filter"].get("zones") or []))
+        log(f"zones: {len(data['direction_filter'].get('zones') or [])}")
     except Exception as e:
-        log("direction filter FAILED:", repr(e)[:200])
+        log("direction filter FAILED:", _err(e))
     pending = state.get("ai_pending") or {}
     new_major = {**pending, **new_major}
     disc = state.setdefault("ai_discovery", {})
@@ -5031,28 +5033,28 @@ def main():
     try:
         backfill_event_dates(data.get("ai"), dt.datetime.now(VIENNA).date().isoformat())
     except Exception as e:
-        log("event dates FAILED:", repr(e)[:200])
+        log("event dates FAILED:", _err(e))
     if data.get("direction_filter"):
         try:
             data["direction_filter"]["tv_code"], data["direction_filter"]["focus"] = tv_code(data["direction_filter"], data.get("ai"))
         except Exception as e:
-            log("tv code FAILED:", repr(e)[:200])
+            log("tv code FAILED:", _err(e))
     try:
         track = score_outlooks()
         if track:
             data["outlook_track"] = track
     except Exception as e:
-        log("outlook scoring FAILED:", repr(e)[:200])
+        log("outlook scoring FAILED:", _err(e))
     try:
         save(SCORECARD, scorecard(data))
     except Exception as e:
-        log("scorecard FAILED:", repr(e)[:200])
+        log("scorecard FAILED:", _err(e))
     exp_model = os.environ.get("EXPERIMENT_MODEL", "").strip()
     if exp_model:
         try:
             haiku_experiment(data, exp_model)
         except Exception as e:
-            log("experiment FAILED:", repr(e)[:200])
+            log("experiment FAILED:", _err(e))
     data.pop("_wire", None)                     # نص العناوين لا يُرفع إلى المستودع العام
     # data.json لا يُكتب إلا إذا تغيّرت البيانات فعلًا، كي لا يتضخم سجل المستودع
     core = lambda x: json.dumps({k: v for k, v in x.items() if k not in ("generated_utc", "sources", "data_utc")},
