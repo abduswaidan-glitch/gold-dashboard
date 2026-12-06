@@ -1542,7 +1542,7 @@ def direction_filter(d, now=None):
                "basis": "live" if lv.get("regime") else "snapshot", "live_utc": lv.get("utc"), "price_gc": lv.get("price_gc"),
                "asof": g.get("asof"), "market": g.get("market") or gex_market(g), "snapshot_total_m": g.get("total_m"),
                "zero": round(g["zero_all"] * r, 1), "call_wall": round((g.get("call_wall") or 0) * r, 1) or None,
-               "put_wall": round((g.get("put_wall") or 0) * r, 1) or None}
+               "put_wall": round((g.get("put_wall") or 0) * r, 1) or None, **({"stale": g["stale"]} if g.get("stale") else {})}
         levels += [{"id": "zero_gamma", "v": gex["zero"]}]
         levels += [{"id": k, "v": gex[k], "k": g.get(k)} for k in ("call_wall", "put_wall") if gex[k]]
         # ثاني وثالث أكبر تركّز للـ Puts وللـ Calls (الجدار وحده يُخفي Strikes قريبة منه في الحجم)
@@ -1572,12 +1572,15 @@ def direction_filter(d, now=None):
                        for k, v in sorted(stage_h.items())}}
     swing = [{"days": h, "usd": round(su * math.sqrt(h), 1), "lo": round(c - su * math.sqrt(h), 1),
               "hi": round(c + su * math.sqrt(h), 1), "cover": _pct(swing_cov[h])} for h in FILTER_SWING]
+    # لقطة GEX متوقفة (gex.stale، من 4 ديسمبر): مستوياتها تخرج من القائمة المعروضة والمناطق وسطر TradingView حتى تتجدد.
+    # مدخل التقييم (cur.levels) لا يتغير: إخراجها من التقييم قرار لصاحب المنصة
+    shown = [x for x in levels if not (g.get("stale") and x["id"] in LV_GROUPS["gex"])]
     return {"asof": days[i], "close": round(c, 2), "day_ret": round(lr[i] * 100, 2), "z": cur["z"],
             "ma200": round(m200, 1), "ma50": round(m50, 1), "mom120": round(mom120, 1), "above200": above,
             "regime": regime, "signal": signal, "bucket": ("down" if dn else "up") + "_" + ("above" if above else "below"),
             "sigma_pct": round(sig * 100, 2), "sigma_usd": round(su, 1), "bands": bands,
-            "levels": sorted(levels, key=lambda x: -x["v"]), "gex": gex, "invalidation": inval, "stages": stages,
-            "zones": level_zones(levels, c, su),
+            "levels": sorted(shown, key=lambda x: -x["v"]), "gex": gex, "invalidation": inval, "stages": stages,
+            "zones": level_zones(shown, c, su),
             "swing": swing, "regime_up10": {k: {"n": len(v), "up10": _pct(v)} for k, v in reg10.items()},
             "stats": {"buckets": stats, "base_up1": _pct(base), "edge_eras": eras, "since": days[250]},
             "track": score_filter(cur, days, px, bars)}
@@ -2488,6 +2491,25 @@ def gex_live(g, gc_price, now=None):
 
 
 CBOE_DELAY = dt.timedelta(minutes=15)
+GEX_STALE_WEEKDAYS = 2                   # لقطة GEX فاتتها جلستا عمل أو أكثر: متوقفة، وتُعلَّم في كل مكان تُعرض فيه
+
+
+def gex_stale(g, now=None):
+    """هل لقطة GEX متوقفة؟ عدد أيام العمل (الاثنين إلى الجمعة) بين جلسة اللقطة واليوم في نيويورك، دون احتسابهما.
+    في التشغيل العادي اللقطة من جلسة اليوم أو الأمس (0). العطل الأمريكية تُحسب أيام عمل: عطلة وحدها تعطي 1، وعطلة مع جلسة
+    فائتة واحدة تعطي 2 فتُعلَّم (لقطة الأربعاء قبل Thanksgiving مقروءة يوم الاثنين). من GEX_STALE_WEEKDAYS: متوقفة.
+    يعيد {"session", "weekdays"} أو None. وقت السوق من gex_market، وإلا تاريخ الجلب."""
+    g = g or {}
+    session = (g.get("market") or gex_market(g) or {}).get("session") or str(g.get("asof") or "")[:10]
+    if not session:
+        return None
+    try:
+        d = dt.date.fromisoformat(session)
+    except ValueError:
+        return None
+    today = (now or dt.datetime.now(dt.timezone.utc)).astimezone(NEW_YORK).date()
+    n = sum(1 for k in range(1, (today - d).days) if (d + dt.timedelta(days=k)).weekday() < 5)
+    return {"session": session, "weekdays": n} if n >= GEX_STALE_WEEKDAYS else None
 
 
 def gex_market(g):
@@ -3047,7 +3069,7 @@ def _ai_failure(e):
     if isinstance(e, AIReportError):
         return e.kind, str(e)
     if isinstance(e, ClaudeHTTPError):
-        return "http", f"http: {e.status}" + (f" {e.etype}" if e.etype else "")
+        return "http", f"http: {e.tag()}"
     if isinstance(e, requests.RequestException):
         return "network", f"network: {type(e).__name__}"
     tb = traceback.extract_tb(e.__traceback__)
@@ -3631,6 +3653,10 @@ def ai_digest(d):
                                                          "call_wall", "put_wall", "gc_ratio")}
         g["gld_options_gamma"]["live"] = gx.get("live")
         g["gld_options_gamma"]["market"] = gx.get("market")
+        if gx.get("stale"):
+            g["gld_options_gamma"]["stale"] = {**gx["stale"], "note": "STOPPED: the GEX source has failed since this session; "
+                                               "every GEX number here, live included, comes from that old snapshot. Do not "
+                                               "treat it as today's positioning, and say so if you mention it."}
         g["gld_options_gamma"]["note"] = ("GLD levels; multiply by gc_ratio for COMEX gold (GC) equivalents. live = Net GEX "
                                           "(USD millions per 1% move) and the gamma regime at the LIVE GC price, read from "
                                           "this snapshot's profile; use live for the current regime. total_m is the GLD "
@@ -3773,10 +3799,30 @@ AI_REPORT_SCHEMA = _obj({
 
 class ClaudeHTTPError(RuntimeError):
     def __init__(self, status, text):
-        super().__init__(f"Claude API HTTP {status}: {text[:200]}")
         self.status = status
-        m = re.search(r'"type"\s*:\s*"([a-z_]{1,40}_error)"', str(text))     # نوع الخطأ من الـ API (قيمة ثابتة)، لا رسالته
-        self.etype = m.group(1) if m else ""
+        self.body = str(text)            # الجسم الخام للفحص داخل الكود فقط (مثل رفض التخزين المؤقت)؛ لا يُطبع ولا يُنشر
+        # نوع الخطأ (error.type) ورمزه (error.details.error_code) من الـ API: قيمتان ثابتتان من قائمة معروفة، لا الرسالة.
+        # يُقبل فقط ما كان حروفًا صغيرة وشرطة سفلية، فلا يمر منه حرف من نص حرّ إلى الملفات العامة.
+        err = {}
+        try:
+            body = json.loads(text)
+            err = body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), dict) else {}
+        except (ValueError, TypeError):
+            pass
+        et = str(err.get("type") or "")
+        if not re.fullmatch(r"[a-z_]{1,40}", et):
+            m = re.search(r'"type"\s*:\s*"([a-z_]{1,40}_error)"', str(text))
+            et = m.group(1) if m else ""
+        self.etype = et
+        code = str((err.get("details") or {}).get("error_code") or "") if isinstance(err.get("details"), dict) else ""
+        self.code = code if re.fullmatch(r"[a-z_]{1,60}", code) else ""
+        # نص الاستثناء = الحالة والنوع والرمز فقط (من 4 ديسمبر): str(e) وrepr(e) يصلان إلى سجل Actions العام وإلى status.json
+        # من مسارات لا تمر بـ _ai_failure (جلب WGC و13F والترجمة وملاحظة التموضع)، فلا يحملان شيئًا من جسم الخطأ
+        super().__init__(f"Claude API HTTP {self.tag()}")
+
+    def tag(self):
+        """«400 invalid_request_error» أو «429 rate_limit_error/enforced_spend_limit_reached»: آمن للنشر."""
+        return f"{self.status}" + (f" {self.etype}" if self.etype else "") + (f"/{self.code}" if self.code else "")
 
 
 def _claude(payload, key, beta=None, timeout=300):
@@ -3988,6 +4034,7 @@ def ai_report(data, prev, new_major, releases):
                    "the JSON shape above; if they ever conflict, the rules above win:\n" + owner)
     # fallbacks "default": إن رفض النموذج الطلب يُعاد تشغيله على نموذج بديل من Anthropic تلقائيًا (ويُعرض اسمه الحقيقي)
     use_cache = use_schema = True
+    rejected = {}                                    # «الحالة النوع/الرمز» لكل رفض ← عدده: يبقى في رسالة الفشل لتشخيص السبب
     attempts = [(ws_new, True), (ws_old, True), (ws_new, False), (None, False)]
     while attempts:
         tools, fallback = attempts[0]
@@ -4023,7 +4070,8 @@ def ai_report(data, prev, new_major, releases):
             if not 400 <= e.status < 500 or e.status == 429:
                 raise                                # خطأ خادم أو ضغط: نعيد المحاولة في التشغيل التالي بدل تكرار طلب مكلف
             resp = None
-            if use_cache and "cach" in str(e).lower():
+            rejected[e.tag()] = rejected.get(e.tag(), 0) + 1
+            if use_cache and "cach" in e.body.lower():
                 use_cache = False                    # التخزين المؤقت مرفوض: نعيد نفس المحاولة بدونه
                 log("AI request: caching rejected, retrying without it:", _ai_failure(e)[1])
                 continue
@@ -4035,7 +4083,8 @@ def ai_report(data, prev, new_major, releases):
             attempts.pop(0)
             use_schema = True                        # الصيغة التالية تُجرَّب بالمخطط أولًا: الرفض قد يكون من الصيغة لا منه
     if not resp:
-        raise AIReportError("http", "http: every request variant was rejected (4xx)")
+        seen = ", ".join(f"{t} x{n}" for t, n in list(rejected.items())[:3])
+        raise AIReportError("http", "http: every request variant was rejected" + (f": {seen}" if seen else " (4xx)"))
     log("AI report: structured output", "on" if use_schema else "off (free text)")
     if resp.get("stop_reason") == "refusal":
         cat = re.sub(r"[^a-z_]", "", str((resp.get("stop_details") or {}).get("category")))[:40]
@@ -4748,6 +4797,12 @@ def main():
                 f"{live['basis']}); snapshot {data['gex'].get('total_m')}M, market {data['gex'].get('market')}")
     except Exception as e:
         log("GEX live FAILED:", repr(e)[:200])
+    if data.get("gex"):
+        stale = gex_stale(data["gex"])
+        data["gex"] = {k: v for k, v in data["gex"].items() if k != "stale"}
+        if stale:
+            data["gex"]["stale"] = stale
+            log(f"GEX STALE: last snapshot from session {stale['session']} ({stale['weekdays']} weekdays missed); shown as stopped")
     try:
         fj = fj_read()
         if fj is None:

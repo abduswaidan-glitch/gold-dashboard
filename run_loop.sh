@@ -4,7 +4,18 @@
 # متوقف من السبت 06:00 حتى الإثنين 00:00 بتوقيت فيينا (بعد التقاط إغلاق الجمعة وحيازات صناديقها).
 # التشغيل اليدوي (Run workflow) لا يوقف الآلي: التشغيل الحي يلاحظه خلال دقيقة ويسلّمه الدور بعد آخر تحديث مكتمل،
 # فيحدّث اليدوي فورًا ثم يستمر هو آليًا. AI_FORCE وFULL_REFRESH للتحديث الأول فقط.
+# وضع البيانات الخاصة (الدليل 1.4): إن ضُبط DATA_REPO تُقرأ البيانات وتُحفظ في gold-data عبر data_sync.sh، ولا يُدفع شيء
+# إلى هذا المستودع العام. بلا DATA_REPO يبقى السلوك القديم كما هو (الدفع إلى هذا المستودع).
 set -u
+SYNC="${SYNC:-$(dirname "$0")/data_sync.sh}"
+[ -f "$SYNC" ] || SYNC="$PWD/data_sync.sh"
+if [ -n "${DATA_REPO:-}${DATA_REMOTE:-}" ]; then
+  # shellcheck source=data_sync.sh
+  . "$SYNC"
+  DATA_MODE=1
+else
+  DATA_MODE=0
+fi
 git config user.name "gold-data-bot"
 git config user.email "gold-data-bot@users.noreply.github.com"
 BRANCH="${GITHUB_REF_NAME:-main}"
@@ -29,12 +40,23 @@ weekend() {
 }
 
 iteration() {
-  git pull -q --rebase origin "$BRANCH" || git rebase --abort 2>/dev/null
+  if [ "$DATA_MODE" = 1 ]; then
+    # شجرة العمل للكود فقط: تُعاد إلى حالة المستودع، ثم يُسحب الكود، ثم تُوضع فوقه بيانات gold-data
+    git checkout -q -- . 2>/dev/null; git clean -fdq -e __pycache__
+    git pull -q --rebase origin "$BRANCH" || git rebase --abort 2>/dev/null
+    data_pull || { echo "[loop] gold-data unavailable: update skipped"; return; }
+  else
+    git pull -q --rebase origin "$BRANCH" || git rebase --abort 2>/dev/null
+  fi
   python fetch_gold.py || echo "fetch_gold.py exited with an error"
   # حارس الدستور: يحدّث أرقام البيانات في الدستور، ويكتب أي مخالفة في status.json فتظهر في الصفحة
   python constitution_guard.py --fix-data --status || echo "[loop] constitution guard: violations (see status.json)"
   if [ "${DRY_RUN:-false}" = "true" ]; then
     git checkout -q -- . && git clean -fdq -e __pycache__
+    return
+  fi
+  if [ "$DATA_MODE" = 1 ]; then
+    data_push "تحديث بيانات الذهب $(date -u +%F)"
     return
   fi
   git add -A
@@ -57,6 +79,13 @@ fi
 
 # الأخبار وحدها كل 10 دقائق بين التحديثات الكاملة (الدقائق 17 و27 و47 و57): news.json فقط
 news_tick() {
+  if [ "$DATA_MODE" = 1 ]; then
+    data_pull || return
+    python fetch_gold.py --news || return
+    [ "${DRY_RUN:-false}" = "true" ] && return
+    data_push "أخبار لحظية $(date -u +%H:%M) UTC"
+    return
+  fi
   python fetch_gold.py --news || return
   [ "${DRY_RUN:-false}" = "true" ] && { git checkout -q -- . ; git clean -fdq -e __pycache__; return; }
   git add news.json 2>/dev/null

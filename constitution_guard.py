@@ -58,8 +58,14 @@ FILES = [
     (".github/workflows/update.yml", "التشغيل الحي في GitHub Actions."),
     (".github/workflows/constitution.yml", "فحص الدستور واختبارات سجل الأداء وفشل التقرير على كل PR وكل دفع إلى main."),
     ("tests/test_track.py", "اختبارات انحدار لسجل الأداء: النوافذ المستقلة من السجل كاملًا، ومرآة الأداء بعد 10 توقعات، وBrier مقابل المعدل التاريخي، وثبات قفل التقييم (المادتان 19 و20)."),
-    ("tests/test_report.py", "اختبارات فشل التقرير الذكي: الحالة تبقى في `status.json` حتى ينجح تقرير، وإعادة المحاولة في التحديث التالي بسقف يومي لا يتجاوزه التشغيل اليدوي، وتصنيف نوع الفشل، وألا يدخل السجلَّ ولا الملفات المنشورة نصٌّ من ردّ النموذج أو الحزم المخفية. بلا شبكة وبلا طلب مدفوع."),
+    ("tests/test_report.py", "اختبارات فشل التقرير الذكي: الحالة تبقى في `status.json` حتى ينجح تقرير، وإعادة المحاولة في التحديث التالي بسقف يومي لا يتجاوزه التشغيل اليدوي، وتصنيف نوع الفشل، وحالة HTTP ونوع خطأ الـ API ورمزه حين تُرفض كل الصيغ، وعلم توقف لقطة GEX في data.json والفلتر وحزمة التقرير، وألا يدخل السجلَّ ولا الملفات المنشورة نصٌّ من ردّ النموذج أو الحزم المخفية. بلا شبكة وبلا طلب مدفوع."),
     ("tests/track_ui.js", "اختبار واجهة سجل الأداء عند 390 و1280 بكسل (Playwright، يُشغَّل محليًا لا في CI)."),
+    ("functions/_middleware.js", "تسجيل الدخول أمام المنصة في Cloudflare Pages (المرحلة 1): الاسم وكلمة المرور من أسرار Cloudflare فقط، والموقع يُغلق إن غابا. خمس محاولات خاطئة من العنوان نفسه تقفل الدخول منه 15 دقيقة (عدّاد في Workers KV، ربط `AUTH_KV`). بعد الدخول يجلب ملفات البيانات الأربعة من gold-data بتوكن قراءة (`DATA_READ_TOKEN`)، ويمرر عناوين منصة الاقتصاد الكلي."),
+    ("_routes.json", "مسارات Cloudflare Pages: تسجيل الدخول أمام كل مسار، بلا استثناء (أي exclude يُفشل الاختبار)."),
+    ("tests/middleware_test.mjs", "اختبار تسجيل الدخول بلا Cloudflare: الصحيح يمر، وكل خطأ يُرفض بـ 401، وغياب الأسرار يُغلق الموقع، و`_routes.json` بلا استثناء، والبيانات من قائمة بيضاء من أربعة ملفات فقط بلا كشف للتوكن."),
+    ("data_sync.sh", "البيانات في المستودع الخاص gold-data (الدليل 1.4): سحبها إلى شجرة العمل ودفعها بعد التحديث، بمنطق إعادة المحاولة نفسه في `run_loop.sh`."),
+    (".github/workflows/deploy.yml", "نشر الصفحة وتسجيل الدخول إلى Cloudflare Pages: عند تغيّر الكود، ومرة يوميًا، ويدويًا. البيانات لا تُنشر ملفاتٍ."),
+    ("tests/test_data_sync.sh", "اختبار `data_sync.sh` ووضع gold-data في `run_loop.sh` بمستودعات git محلية: سحب ودفع، وتشغيلان متداخلان، وتعارض لا يكتب فوق الأحدث، وبقاء السلوك القديم بلا `DATA_REPO`."),
     ("prompts/fable.md", "تعليمات صاحب المنصة للنموذج. يُعدَّل من GitHub مباشرة."),
     ("tradingview/gold_levels.pine", "مؤشر TradingView (المادة 23)."),
     ("data/ai_history.json", "تقارير النموذج المحفوظة."),
@@ -200,7 +206,7 @@ def faults():
     now = dt.datetime.now(dt.timezone.utc)
     rows, hard = [], []
     for name, v in sorted((S.get("sources") or {}).items()):
-        if v.get("ok", True) or v.get("skipped"):
+        if v.get("ok", True):            # من 4 ديسمبر: المصدر الفاشل يُحسب ولو تخطاه التشغيل (skipped = غير مستحق، يحمل آخر حالة)
             continue
         last = v.get("last_ok")
         # التقرير اليومي يحمل failed_since: مدة فشله تُقاس من أول فشل، لأن آخر نجاح له عمره يوم كامل بطبيعته
@@ -252,6 +258,7 @@ def computed():
         "zone_width": ("code", f"{fmt_g(C.get('ZONE_WIDTH_SIGMA', 0))}σ"),
         "w_gex": ("code", fmt_g((C.get("LV_WEIGHT") or {}).get("zero_gamma", 0))),
         "w_prior": ("code", fmt_g((C.get("LV_WEIGHT") or {}).get("pdh", 0))),
+        "gex_stale_weekdays": ("code", str(C.get("GEX_STALE_WEEKDAYS"))),
         "outlook_days": ("code", str(C.get("OUTLOOK_DAYS"))),
         "outlook_band": ("code", f"{fmt_g((C.get('OUTLOOK_BAND') or 0) * 100)}%"),
         "sc_bands_n": ("code", str(SC.get("bands", {}).get("min_n"))),

@@ -102,6 +102,9 @@ def setup():
     return tmp, F, G
 
 
+SCENARIO_DAY0 = "2026-11-16"
+
+
 def fresh(tmp, state_ai_fail=None):
     """يعيد ملفات البيانات إلى نسخة المستودع، كي يبدأ كل سيناريو من الحالة نفسها."""
     for name in ("data.json", "prices.json", "status.json"):
@@ -109,11 +112,22 @@ def fresh(tmp, state_ai_fail=None):
     for d in ("data", "prompts"):
         shutil.rmtree(os.path.join(tmp, d), ignore_errors=True)
         shutil.copytree(os.path.join(ROOT, d), os.path.join(tmp, d))
+    # الحالة الحية في المستودع قد تحمل فشلًا حقيقيًا جاريًا (كفشل 18 نوفمبر)؛ كل سيناريو يبدأ بلا فشل سابق إلا ما يضعه بنفسه،
+    # وإلا صارت نتيجة الاختبار تابعة ليوم تشغيله لا للكود
+    # والسيناريوهات تجري في 16 و17 نوفمبر: آخر تقرير ناجح في النسخة يجب أن يسبقهما، وإلا لم يُستحق تقرير «اليوم التالي»
+    d = json.load(open("data.json", encoding="utf-8"))
+    ai = d.get("ai") or {}
+    if (ai.get("latest") or {}).get("date", "") >= SCENARIO_DAY0:
+        hist = [r for r in ai.get("history") or [] if r.get("date", "") < SCENARIO_DAY0]
+        ai["history"], ai["latest"] = hist, hist[-1]
+        json.dump(d, open("data.json", "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))   # صيغة المنصة نفسها
+    p = os.path.join(tmp, "data", "state.json")
+    st = json.load(open(p, encoding="utf-8"))
+    for k in ("ai_fail", "ai_tries"):
+        st.pop(k, None)
     if state_ai_fail is not None:
-        p = os.path.join(tmp, "data", "state.json")
-        st = json.load(open(p, encoding="utf-8"))
         st["ai_fail"] = state_ai_fail
-        json.dump(st, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+    json.dump(st, open(p, "w", encoding="utf-8"), ensure_ascii=False)
 
 
 def msg(text, stop="end_turn"):
@@ -292,6 +306,93 @@ def test_kinds_and_leaks(tmp, F):
     check("max_tokens" in str(ai.get("error")), f"detail: a cut-off reply is told apart by its stop reason: {ai.get('error')!r}")
 
 
+def test_http_detail(tmp, F):
+    """حين تُرفض كل صيغ الطلب يبقى في الحالة المنشورة سبب الرفض: الحالة ونوع الخطأ ورمزه من الـ API، لا رسالته (من 4 ديسمبر)."""
+    def body(etype, code=None, message=SECRET_API):
+        err = {"type": etype, "message": message}
+        if code:
+            err["details"] = {"error_code": code}
+        return json.dumps({"type": "error", "error": err})
+    cases = [
+        (400, body("invalid_request_error"), "400 invalid_request_error x8"),
+        (401, body("authentication_error"), "401 authentication_error x8"),
+        (402, body("billing_error"), "402 billing_error x8"),
+        (403, body("permission_error", "some_code"), "403 permission_error/some_code x8"),
+        (404, "<html>" + SECRET_API + "</html>", "404 x8"),
+        (400, body("Bad Type " + SECRET_API, "Not A Code " + SECRET_API), "400 x8"),
+    ]
+    for status, raw, want in cases:
+        fresh(tmp)
+        ai, st, n = run(F, at(16, 14, 7), F.ClaudeHTTPError(status, raw))
+        err = str(ai.get("error") or "")
+        check(ai.get("kind") == "http" and n == 8, f"http detail: {status}: every variant is tried and the failure is http (requests {n}, kind {ai.get('kind')})")
+        check(want in err, f"http detail: {status}: the published error keeps status, type and code ({want!r} in {err!r})")
+        check(len(err) <= 140, f"http detail: {status}: the error fits the page's 140-character line ({len(err)})")
+        check(not leaked(published(), raw), f"http detail: {status}: no server message in the log, status.json, state.json or data.json")
+    for status, raw, want in cases:
+        e = F.ClaudeHTTPError(status, raw)
+        check(SECRET_API not in str(e) + repr(e) and "message" not in str(e),
+              f"http detail: {status}: str(e) and repr(e) carry no text from the error body ({str(e)!r})")
+    fresh(tmp)
+    ai, st, n = run(F, at(16, 14, 7), F.ClaudeHTTPError(400, body("invalid_request_error", message="prompt caching is not supported " + SECRET_API)))
+    check(any("caching rejected" in x for x in LOGS) and n == 9,
+          f"http detail: a caching rejection is still read from the body and retried without caching (requests {n})")
+    check(not leaked(published(), SECRET_API), "http detail: the caching rejection leaves no body text in the log or published files")
+    e = F.ClaudeHTTPError(429, body("rate_limit_error", "enforced_spend_limit_reached"))
+    check(F._ai_failure(e) == ("http", "http: 429 rate_limit_error/enforced_spend_limit_reached"),
+          f"http detail: a 429 that is raised at once carries its type and code ({F._ai_failure(e)})")
+
+
+def test_gex_stale(tmp, F):
+    """لقطة GEX فاتتها جلستا عمل أو أكثر تُعلَّم متوقفة في data.json وفي الفلتر وفي حزمة التقرير، ويُزال العلم حين تتجدد (من 4 ديسمبر)."""
+    g = {"market": {"session": "2026-11-19"}}                                  # الخميس
+    for now, want in ((real_dt.datetime(2026, 11, 20, 20, 0, tzinfo=UTC), None),             # الجمعة: لم تفت جلسة
+                      (real_dt.datetime(2026, 11, 23, 20, 0, tzinfo=UTC), None),             # الاثنين: فاتت جلسة واحدة (عطلة محتملة)
+                      (real_dt.datetime(2026, 11, 24, 20, 0, tzinfo=UTC), 2),                # الثلاثاء: فاتت جلستان
+                      (real_dt.datetime(2026, 12, 4, 15, 0, tzinfo=UTC), 10)):
+        got = F.gex_stale(g, now)
+        check((got or {}).get("weekdays") == want and (got is None or got["session"] == "2026-11-19"),
+              f"gex stale: snapshot of 2026-11-19 seen at {now:%Y-%m-%d} gives {want} missed weekdays ({got})")
+    check(F.gex_stale({}) is None and F.gex_stale({"market": {"session": "bad"}}) is None, "gex stale: no or unreadable session is not marked")
+    fresh(tmp)
+    d = json.load(open("data.json", encoding="utf-8"))
+    gx = d.get("gex") or {}
+    ses = (gx.get("market") or F.gex_market(gx) or {}).get("session")
+    if not ses:
+        check(False, "gex stale: the repository copy of data.json has a GEX snapshot with a session")
+        return
+    day = real_dt.date.fromisoformat(ses)
+    fl = os.path.join("data", "filter_log.json")                   # سجلات ما بعد اللقطة تُحذف: سجل اليوم يُكتب من هذا التشغيل
+    json.dump([e for e in json.load(open(fl, encoding="utf-8")) if e["date"] <= ses], open(fl, "w", encoding="utf-8"), ensure_ascii=False)
+    late = real_dt.datetime.combine(day + real_dt.timedelta(days=14), real_dt.time(22, 7, 1), UTC)
+    run(F, FakeDT(late.year, late.month, late.day, 22, 7, 1, tzinfo=UTC), F.ClaudeHTTPError(400, '{"error":{"type":"invalid_request_error"}}'))
+    d = json.load(open("data.json", encoding="utf-8"))
+    st = (d.get("gex") or {}).get("stale") or {}
+    check(st.get("session") == ses and st.get("weekdays", 0) >= 9, f"gex stale: two weeks later data.json marks the snapshot stopped ({st})")
+    check(((d.get("direction_filter") or {}).get("gex") or {}).get("stale") == st, "gex stale: the direction filter carries the same mark")
+    GX = set(F.LV_GROUPS["gex"])
+    df = d.get("direction_filter") or {}
+    ids = {x["id"] for x in df.get("levels") or []} | {m for z in df.get("zones") or [] for m in z.get("members") or []}
+    check(not ids & GX, f"gex stale: no GEX level in the shown levels or zones ({sorted(ids & GX)})")
+    check("ZG=" not in str(df.get("tv_code")) and "CW=" not in str(df.get("tv_code")), "gex stale: the TradingView line carries no GEX level")
+    rec = {e["date"]: e for e in json.load(open(os.path.join("data", "filter_log.json"), encoding="utf-8"))}.get(df.get("asof")) or {}
+    check(any(lid == "zero_gamma" for lid, _ in rec.get("levels") or []),
+          "gex stale: the scoring record keeps its levels unchanged (excluding them from scoring is the owner's decision)")
+    dg = (F.ai_digest(d).get("gld_options_gamma") or {}).get("stale") or {}
+    check(dg.get("session") == ses and "STOPPED" in dg.get("note", ""), "gex stale: the report digest tells the model the GEX is from an old session")
+    # لقطة حديثة: العلم القديم يُزال
+    fresh(tmp)
+    d = json.load(open("data.json", encoding="utf-8"))
+    d["gex"]["stale"] = {"session": "2000-01-03", "weekdays": 99}
+    json.dump(d, open("data.json", "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
+    nxt = day + real_dt.timedelta(days=1)
+    run(F, FakeDT(nxt.year, nxt.month, nxt.day, 22, 7, 1, tzinfo=UTC), F.ClaudeHTTPError(400, '{"error":{"type":"invalid_request_error"}}'))
+    d = json.load(open("data.json", encoding="utf-8"))
+    check("stale" not in (d.get("gex") or {}), "gex stale: a snapshot from the previous session is not marked, and an old mark is removed")
+    ids = {x["id"] for x in (d.get("direction_filter") or {}).get("levels") or []}
+    check("zero_gamma" in ids, f"gex stale: a fresh snapshot still gives Zero Gamma and the walls ({sorted(ids & set(F.LV_GROUPS['gex']))})")
+
+
 def test_guard(tmp, F, G):
     """الحارس يعرف أن التقرير فشل وينتظر إعادة المحاولة، بلا ادعاء أنه لم ينجح قط؛ والمخالفة بعد 24 ساعة من بدء الفشل."""
     fresh(tmp)
@@ -299,7 +400,9 @@ def test_guard(tmp, F, G):
     rows, hard = G.faults()
     check("`ai`" in rows, "guard: the failed report is listed in the running faults")
     check("لم ينجح قط" not in rows, "guard: no false claim that the report never succeeded")
-    check("13 نوفمبر" in rows, f"guard: the fault names the last successful report (13 نوفمبر): {rows[:160]!r}")
+    ok_d = real_dt.date.fromisoformat(json.load(open("data.json", encoding="utf-8"))["ai"]["latest"]["generated_utc"][:10])
+    ok_ar = f"{ok_d.day} {G.MONTHS[ok_d.month - 1]}"
+    check(ok_ar in rows, f"guard: the fault names the last successful report ({ok_ar}): {rows[:160]!r}")
     check(hard == [], f"guard: a report waiting for its retry is not a 24-hour violation (hard: {hard})")
     check(not leaked(rows, BROKEN), "guard: the fault line carries no raw reply")
     run(F, at(16, 14, 37), msg(BROKEN))
@@ -310,6 +413,11 @@ def test_guard(tmp, F, G):
     CLOCK[0] = at(17, 14, 30)
     rows, hard = G.faults()
     check(hard == ["ai"], f"guard: failing for more than 24 hours since the first failure is a violation (hard: {hard})")
+    S = json.load(open("status.json", encoding="utf-8"))
+    S["sources"]["gex"] = {"ok": False, "skipped": True, "last_ok": "2026-11-14T21:07:01+00:00", "error": "HTTP 403"}
+    json.dump(S, open("status.json", "w", encoding="utf-8"), ensure_ascii=False)
+    rows, hard = G.faults()
+    check("gex" in hard, f"guard: a source failing for days counts even when this run skipped it (hard: {hard})")
     C = G.code_consts()
     lock = G.LOCK.search(G.rd(G.CONST, ""))
     check(bool(lock) and lock.group(1) == G.scoring_fingerprint(C), "guard: the scoring lock is untouched")
@@ -377,6 +485,8 @@ def main():
         test_force(tmp, F)
         test_legacy_state(tmp, F)
         test_kinds_and_leaks(tmp, F)
+        test_http_detail(tmp, F)
+        test_gex_stale(tmp, F)
         test_guard(tmp, F, G)
         test_schema(tmp, F)
         check(NET == [], f"network: no HTTP request left the test ({len(NET)} attempted: {NET[:3]})")
