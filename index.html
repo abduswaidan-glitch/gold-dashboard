@@ -592,14 +592,23 @@ function sourceWarn(src){
   return `<p class="warn">${'تعذّر جلب هذا المصدر في آخر تشغيل'}: <bdi dir="ltr">${esc((s.error || '').slice(0, 140))}</bdi>. ${'المعروض هو آخر بيانات ناجحة'}${when}.</p>`;
 }
 
+/* عدد الأيام بالعربية، والحكم لآخر رقمين: 0 أقل من يوم، 1 يوم واحد (يوم بعد حرف جر)، 2 يومان (يومين)،
+   3-10 أيام، 11-99 يومًا، ومن 100: 100 و101 و102 يوم، و103-110 أيام، و111-199 يومًا */
+function daysAr(n, gen){
+  if (n <= 0) return 'أقل من يوم';
+  if (n === 1) return gen ? 'يوم' : 'يوم واحد';
+  if (n === 2) return gen ? 'يومين' : 'يومان';
+  const r = n % 100;
+  return `${n} ${n >= 100 && r <= 2 ? 'يوم' : r >= 3 && r <= 10 ? 'أيام' : 'يومًا'}`;
+}
 /* freshness: how old is the latest data point vs. what the source normally allows */
 function fresh(lastDate, maxDays){
   if (!lastDate) return '';
   const age = Math.floor((Date.now() - toDate(lastDate).getTime()) / 864e5);
   const ok = age <= maxDays;
-  return `<span class="fresh ${ok ? 'ok' : 'stale'}" title="${'عمر آخر قراءة'}: ${age} ${'يومًا'}">${ok
+  return `<span class="fresh ${ok ? 'ok' : 'stale'}" title="${'عمر آخر قراءة'}: ${daysAr(age)}">${ok
     ? 'محدَّث تلقائيًا ✓'
-    : `أقدم من المتوقع (${age} يومًا)`}</span>`;
+    : `أقدم من المتوقع (${daysAr(age)})`}</span>`;
 }
 
 function head(title, desc, chips, src, freshTag){
@@ -1061,7 +1070,7 @@ function posHTML(){
       : `ويخالفه COT حتى ${fDay.format(toDate(v.cot_to))} (${R[v.cot_read][1]}). الأحدث أرجح لما يجري الآن.`;
     h += `<div class="pos-verdict"><div class="pv-head"><span class="bias ${r[0]}">${r[1]}</span><div><b>${'الحكم الآن'}</b> · ${'حتى'} ${fDay.format(toDate(v.to))} · ${src}<div class="sub">${r[2]} ${agree}</div></div></div>
       ${n && n[state.lang] ? `<p class="pv-ai"><span class="ai-model">${'رأي Claude'}</span> ${esc(n[state.lang])}</p>` : ''}</div>`; }
-  if (q.roll && q.roll.warn) h += `<p class="warn">${`تنبيه: أول يوم إشعار لعقد ${q.roll.contract} في ${fDay.format(toDate(q.roll.fnd))} (بعد ${q.roll.days} يومًا). المتداولون يدوّرون مراكزهم الآن، فتغيّرات Open Interest أقل دلالة من المعتاد.`}</p>`;
+  if (q.roll && q.roll.warn) h += `<p class="warn">${`تنبيه: أول يوم إشعار لعقد ${q.roll.contract} في ${fDay.format(toDate(q.roll.fnd))} (بعد ${daysAr(q.roll.days, true)}). المتداولون يدوّرون مراكزهم الآن، فتغيّرات Open Interest أقل دلالة من المعتاد.`}</p>`;
   // الطبقة ١: الآن
   const dr = q.oi_daily_reads || [];
   h += `<h4 class="layer">${'١. الآن: ماذا يحدث؟'} <small class="muted">${'CME يومي، متأخر يومًا'}${q.oi_daily_last ? ` · ${ct(q.oi_daily_last.oi)} ${'عقدًا مفتوحًا في'} ${fDay.format(toDate(q.oi_daily_last.date))}` : ''}</small></h4>`;
@@ -1364,7 +1373,7 @@ ABOUT.comex = () => [
 R.comex = () => {
   const id = 'comex', p = state.period[id], c = DATA.comex || {};
   const reg = c.registered || [], eli = c.eligible || [], tot = c.total || [];
-  let h = head('مخزون بورصة COMEX', '', ['يومي', tot.length ? `${tot.length} يومًا في السجل` : '', dailyNext(), tot.length ? seenChip('comex', last(tot)[0]) : ''], 'comex', tot.length ? fresh(last(tot)[0], 6) : '');
+  let h = head('مخزون بورصة COMEX', '', ['يومي', tot.length ? `${daysAr(tot.length)} ${'في السجل'}` : '', dailyNext(), tot.length ? seenChip('comex', last(tot)[0]) : ''], 'comex', tot.length ? fresh(last(tot)[0], 6) : '');
   h += about(id, ABOUT.comex());
   if (!tot.length) return h + noData();
   const byR = Object.fromEntries(reg), byE = Object.fromEntries(eli);
@@ -1547,7 +1556,7 @@ const estDay = d => !d ? '—' : d.length === 7 ? fMonth.format(toDate(d + '-01'
 const estAge = d => { if (!d) return '';
   const t = d.length === 7 ? new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7), 0)) : toDate(d);
   const n = Math.floor((Date.now() - t) / 864e5);
-  return n >= 0 ? `${'عمره'} ${bd(nf0.format(n))} ${'يومًا'}` : ''; };
+  return n >= 0 ? `${'عمره'} ${daysAr(n)}` : ''; };
 const EST_WIN = w => { const m = /^(\d+)([dwm])$/.exec(w || ''); if (!m) return '';
   return `${bd(m[1])} ${{d: 'جلسة', w: 'أسبوعًا', m: 'شهرًا'}[m[2]]}`; };
 const estAcc = (a, unit) => !a || a.direction_hit_rate == null ? '' :
@@ -1935,7 +1944,7 @@ R.ai = () => {
   h += filterHTML();
   h += `<div class="ai-grid">
     <div class="ai-card"><h3>الأحداث المؤثرة</h3>${(rep.events || []).map(e => { const d = evDate(e), age = d ? Math.round((toDate(r.date) - toDate(d)) / 864e5) : null;
-      const chip = d ? `<span class="ev-date${age > 2 ? ' old' : ''}" title="${e.date_from === 'page' ? 'تاريخ نشر الصفحة كما تعلنه هي' : e.date_from === 'url' ? 'التاريخ المكتوب في رابط المصدر' : 'تاريخ الخبر'}">${e.date_from ? 'نُشر ' : ''}${fDay.format(toDate(d))}${age === 0 ? ' · اليوم' : age === 1 ? ' · أمس' : age === 2 ? ' · قبل يومين' : age > 2 && age <= 10 ? ` · قبل ${bd(nf0.format(age))} أيام` : age > 10 ? ` · قبل ${bd(nf0.format(age))} يومًا` : ''}</span>` : '<span class="ev-date old">التاريخ غير معروف</span>';
+      const chip = d ? `<span class="ev-date${age > 2 ? ' old' : ''}" title="${e.date_from === 'page' ? 'تاريخ نشر الصفحة كما تعلنه هي' : e.date_from === 'url' ? 'التاريخ المكتوب في رابط المصدر' : 'تاريخ الخبر'}">${e.date_from ? 'نُشر ' : ''}${fDay.format(toDate(d))}${age === 0 ? ' · اليوم' : age === 1 ? ' · أمس' : age === 2 ? ' · قبل يومين' : age > 2 ? ` · قبل ${daysAr(age, true)}` : ''}</span>` : '<span class="ev-date old">التاريخ غير معروف</span>';
       const tr = {1: ['t1', 'مصدر رسمي'], 2: ['t2', 'وكالة أو صحيفة كبرى'], 3: ['t3', 'مصدر ثانوي']}[e.tier];
       return `<div class="ai-ev">${chip}${tr ? ` <span class="ev-tier ${tr[0]}">${tr[1]}</span>` : ''}<b>${esc(e.title)}</b><span>${esc(e.impact)}</span> ${extLink(e.source)}</div>`; }).join('') || `<p class="empty">${'لا أحداث مسجّلة.'}</p>`}</div>
     <div class="ai-card"><h3>${'ما يستحق المتابعة'}</h3><ul>${(rep.watch || []).map(w => `<li>${esc(w)}</li>`).join('')}</ul>
