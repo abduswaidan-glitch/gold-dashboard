@@ -675,7 +675,7 @@ function f13Next(p){
   return `${'الربع القادم'} (${fDay.format(q)}): ${'تنشره SEC نحو'} ${fDay.format(pub)}`;
 }
 
-const noData = () => `<p class="empty">${'لا توجد بيانات بعد. شغّل سير العمل من تبويب Actions في GitHub ثم أعد تحميل الصفحة.'}</p>`;
+const noData = () => `<p class="empty">${'لا توجد بيانات لهذا القسم بعد. تظهر بعد أول تحديث يجلبها.'}</p>`;
 const chips = (act, items, cur) => `<div class="chips">${items.map(([v, l]) =>
   `<button class="chip-btn" data-act="${act}" data-v="${esc(v)}" aria-pressed="${v === cur}">${l}</button>`).join('')}</div>`;
 const chgSub = (v, fmt) => `<span class="${cls(v)}">${fmt(v)}</span> ${'عن التقرير السابق'}`;
@@ -2387,7 +2387,7 @@ window.addEventListener('hashchange', () => {
     render();
   } catch (err){
     document.getElementById('assay').textContent = 'لم يُعثر على البيانات';
-    document.getElementById('view').innerHTML = `<p class="warn">${'تعذّر قراءة الملف data.json'} (${esc(err.message)}). ${'إذا كان هذا أول تشغيل، افتح تبويب Actions في GitHub، شغّل «تحديث بيانات الذهب»، وانتظر حتى ينتهي ثم أعد تحميل الصفحة.'}</p>`;
+    document.getElementById('view').innerHTML = `<p class="warn">${'تعذّر قراءة الملف data.json'} (${esc(err.message)}). ${'البيانات تُقرأ من المستودع الخاص gold-data عبر تسجيل الدخول. إن استمرت الرسالة بعد إعادة التحميل: تأكّد أن gold-data فيه الملف، وأن مفتاح القراءة DATA_READ_TOKEN في إعدادات Cloudflare Pages صالح.'}</p>`;
   }
 })();
 

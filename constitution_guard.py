@@ -70,6 +70,7 @@ FILES = [
     ("data_sync.sh", "البيانات في المستودع الخاص gold-data (الدليل 1.4): سحبها إلى شجرة العمل ودفعها بعد التحديث، بمنطق إعادة المحاولة نفسه في `run_loop.sh`."),
     (".github/workflows/deploy.yml", "نشر الصفحة وتسجيل الدخول إلى Cloudflare Pages: عند تغيّر الكود، ومرة يوميًا، ويدويًا. البيانات لا تُنشر ملفاتٍ."),
     ("tests/test_data_sync.sh", "اختبار `data_sync.sh` ووضع gold-data في `run_loop.sh` بمستودعات git محلية: سحب ودفع، وتشغيلان متداخلان، وتعارض لا يكتب فوق الأحدث، وبقاء السلوك القديم بلا `DATA_REPO`."),
+    ("tests/test_logs.py", "اختبار سجل Actions العام (الدليل 1.4، F27): لا سعر ولا GEX ولا منطقة ولا أطنان ولا كلفة ولا نص استثناء في سطور `fetch_gold.py` والحارس و`fj_listen.py`، بفحص ثابت وفحص تشغيل وطفرة تعيد سطر السعر القديم. بلا شبكة."),
     ("prompts/fable.md", "تعليمات صاحب المنصة للنموذج. يُعدَّل من GitHub مباشرة."),
     ("tradingview/gold_levels.pine", "مؤشر TradingView (المادة 23)."),
     ("data/ai_history.json", "تقارير النموذج المحفوظة."),
@@ -384,12 +385,12 @@ def check(values, C, ci=False):
     ai = ((rj("data.json", {}) or {}).get("ai") or {}).get("latest") or {}
     for z in (ai.get("focus") or {}).get("zones") or []:
         if not re.fullmatch(r"Z\d+", str(z.get("zone", ""))):
-            V.append(("price", "16", f"منطقة تركيز ليست معرّفًا: {z.get('zone')!r}"))
+            V.append(("price", "16", f"منطقة تركيز ليست معرّفًا: «{z.get('zone')!r}»"))
     for e in (ai.get("ar") or {}).get("events") or []:
         if not e.get("date"):
-            V.append(("date", "17 مكرر", f"خبر بلا تاريخ: {str(e.get('title'))[:50]}"))
+            V.append(("date", "17 مكرر", f"خبر بلا تاريخ: «{str(e.get('title'))[:50]}»"))
         if not e.get("tier"):
-            V.append(("tier", "17 مكرر", f"خبر بلا درجة مصدر: {str(e.get('title'))[:50]}"))
+            V.append(("tier", "17 مكرر", f"خبر بلا درجة مصدر: «{str(e.get('title'))[:50]}»"))
     # المادة 6 و26: التشغيل اليدوي لا يوقف الآلي
     loop = rd("run_loop.sh", "")
     for need, msg in (("manual_waiting", "تسليم الدور للتشغيل اليدوي"), ("gh workflow run update.yml", "تسلسل التشغيلات")):
@@ -462,6 +463,12 @@ def ci_checks():
 
 
 # ---------------------------------------------------------------- الكتابة
+def public(m):
+    """نص الرسالة لسجل Actions العام (F27): ما بين «» قيمة أو نص من ملف بيانات، فيُستبدل بـ «…».
+    الرسالة كاملة تبقى في status.json (gold-data)."""
+    return re.sub(r"«[^»]*»", "«…»", m)
+
+
 def fix(values, kinds):
     changed = []
     for doc in DOCS:
@@ -529,9 +536,9 @@ def main(argv):
     for c in changed:
         print("[guard] updated", c)
     for _, _, m in W:
-        print("[guard] warning:", m)
+        print("[guard] warning:", public(m))
     for i, a, m in V:
-        print(f"[guard] VIOLATION ({i}, المادة {a}): {m}")
+        print(f"[guard] VIOLATION ({i}, المادة {a}): {public(m)}")
     print(f"[guard] {'ok' if not V else str(len(V)) + ' violation(s)'}; {len(W)} warning(s)")
     return 1 if V else 0
 
