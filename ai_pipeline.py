@@ -1,0 +1,598 @@
+#!/usr/bin/env python3
+"""التقرير الذكي بعد إعادة البناء (الدليل، المرحلة 3.1): الكود ← نموذج الحكم ← بوابة بالكود ← الكاتب ← بوابة نهائية.
+
+- الكود يحسب كل الأرقام: جدول أرقام عامة بمعرّفات، وتدقيق التواريخ والتعارض، وخط الأساس التاريخي لسؤال 14 يومًا.
+- نموذج الحكم يعيد JSON فقط بمعرّفات لا بأرقام. احتمالاته تذهب إلى سجل المختبر، ولا تظهر في الصفحة (الدليل 3.2).
+- الاحتمالات الرسمية في الصفحة هي خط الأساس الذي يحسبه الكود (القسم 13، القرار 1). وزن الحكم والكاتب فيها صفر.
+- الكاتب لا يكتب رقمًا: يضع رموزًا مثل {cot_contracts.managed_money.net} يملؤها الكود. الافتراضي AI_WRITER="template"،
+  أي قالب ثابت بالكود بلا طلب مدفوع، وضع انتقالي حتى يقرر عبدو (الدليل 3.3).
+- الحزمة المخفية لا تدخل جدول الأرقام، فلا رمز يشير إليها، ولا يصل أي رقم منها إلى النص المنشور.
+
+هذه الوحدة لا تتصل بالشبكة ولا تُستدعى من fetch_gold.py في هذا الفرع: كل طلب نموذج يُمرَّر إليها دالةً من المستدعي،
+والاختبارات تمرّر ردودًا وهمية. التفعيل في الإنتاج خطوة 3.3، مدفوعة وتحتاج موافقة عبدو.
+"""
+import bisect
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+from urllib.parse import urlparse
+
+HORIZON_DAYS, BAND = 14, 0.02          # تعريف سؤال التوقع نفسه (OUTLOOK_DAYS وOUTLOOK_BAND في fetch_gold.py)، لا يُغيَّر هنا
+HIDDEN = ("hidden_correlations", "hidden_nowcasts")
+JUDGE_ONLY = ("your_track_record",)    # يراه الحكم، ولا يدخل جدول الصفحة
+NOWCAST_SECTIONS = {"cot_contracts": "cot_managed_money", "central_banks": "central_banks",
+                    "global_gold_etfs_wgc_latest_month": "wgc_global_etf_flows", "fed_and_inflation": "cpi"}
+EARLY_PENDING = "بانتظار قرار إظهار الحزمة"   # البند 9 مؤجل بقرار عبدو: لا رقم من الحزمة قبل موافقته
+AI_WRITER = os.environ.get("AI_WRITER", "template")
+WRITER_MODEL = "claude-sonnet-5-5"
+MAX_TEXT_CHARS = 8000
+DATE_KEYS = ("date", "as_of", "asof", "close_date", "data_month", "quarter_end", "to", "last_time_utc")
+TEXT_LEAVES = ("title", "vienna")              # نصوص من البيانات تُعرض عبر رموز (عناوين الأحداث قد تحوي أرقامًا)
+
+# أسماء الأقسام في الصفحة: نص بالكود، بلا أرقام ولا كلمات أعداد، لأن البوابة النهائية تفحص النص كله
+LABELS = {
+    "central_banks": "مشتريات البنوك المركزية", "country_moves_latest_month": "تغيّر احتياطيات الدول",
+    "cot_contracts": "مراكز COT", "comex_vaults": "مخزون COMEX", "comex_deliveries_last_day": "تسليمات COMEX",
+    "gold_etfs": "صناديق ETF الأمريكية", "comex_minus_london_usd_oz": "فرق COMEX ولندن",
+    "shanghai_premium_usd_oz": "علاوة شنغهاي", "gold_price_usd_oz": "سعر الذهب",
+    "global_gold_etfs_wgc_latest_month": "صناديق ETF العالمية (WGC)", "us_10y_real_yield_tips_pct": "العائد الحقيقي (TIPS)",
+    "us_10y_nominal_yield_pct": "العائد الاسمي الأمريكي", "us_10y_breakeven_inflation_pct": "تضخم التعادل",
+    "dollar_index_dxy": "مؤشر الدولار DXY", "vix": "مؤشر VIX", "nasdaq100_futures_nq": "عقود ناسداك",
+    "fed_and_inflation": "الفيدرالي والتضخم", "futures_positioning": "مراكز العقود الآجلة (OI)",
+    "gold_trend_and_base_rates": "اتجاه الذهب", "economic_calendar": "التقويم الاقتصادي",
+    "statistical_direction_filter": "الفلتر الإحصائي", "volume_profile": "ملف الحجم",
+    "forced_selling_monitor": "مراقب البيع القسري", "gld_options_gamma": "GEX (خيارات GLD)",
+    "institutions_13f_latest_quarter": "إفصاحات المؤسسات الفصلية",
+}
+# الأقسام التي يُدقَّق عمرها، وغيابها يُذكر صراحة (القاعدة 14 في fable.md، منقولة إلى الكود)
+AUDIT_SECTIONS = ("gold_price_usd_oz", "cot_contracts", "futures_positioning", "gold_etfs", "global_gold_etfs_wgc_latest_month",
+                  "central_banks", "us_10y_real_yield_tips_pct", "us_10y_nominal_yield_pct", "dollar_index_dxy",
+                  "fed_and_inflation", "comex_vaults", "gld_options_gamma", "institutions_13f_latest_quarter",
+                  "statistical_direction_filter")
+
+JUDGE_SYSTEM = """You are the judging stage of the daily gold report on the "Gold Flows" dashboard. Return JSON only, matching the
+given schema. Write no narrative: a separate stage writes the page text.
+Inputs: the platform data table (every number has an id), the code's data audit (age of each input, source conflicts,
+missing or stale inputs), the economic calendar, the code's historical base rate for the 14-day question, the direction
+filter, and the hidden sections.
+Rules:
+- The owner's standing instructions follow this text and apply in full to your analysis; where they refer to the
+  report text, apply them to the matching JSON fields (data_audit, drivers).
+- Use web search (up to {max_searches} searches) only for today's gold-relevant events. Record each item with its date,
+  source URL, source grade (1 = official or primary source, 2 = major wire or established outlet, 3 = other) and the fact
+  in one sentence.
+- Refer to platform numbers only by their id from the data table. Write free-text fields in Arabic (Modern Standard).
+  Free-text fields other than news facts contain no digits and no number words.
+- data_audit: add what you find beyond the code's audit (an input you doubt, and why), each tied to an id.
+- drivers: rank the drivers by the weight you give them for the next 14 calendar days. Name each by its section key from
+  the data table, tie it to the ids of its evidence (a table id, or news[i] for your i-th news item), and mark whether it
+  rests on an official number or an early estimate. A grade-3 news item may not be the top driver's only evidence.
+- probabilities: your reading of up / flat / down for the close 14 calendar days after today's close (flat = within
+  ±2%). Integers that sum to exactly 100. In one sentence, say why they differ from the base rate, or that they equal it.
+- flip: in words, the condition that would change your reading.
+- No technical chart patterns.
+- Hidden sections: you may use them to inform your reading. Never put any number from them in any field, and never
+  name them."""
+
+# تعليمات الكاتب إن قرر عبدو كاتبًا من نموذج (AI_WRITER="model"). لا تُستعمل في هذا الفرع، وتُعرض حرفيًا على المحاسب قبل 3.3.
+WRITER_SYSTEM = """You write the Arabic (Modern Standard) text of the daily gold report on the "Gold Flows" dashboard.
+You receive the checked output of the judging stage and the table of public platform numbers with their ids.
+Rules:
+- Write no digit and no number word. Where a number belongs, write its token exactly as given: {id} for a value,
+  {date:id} for the date of a value. The code fills every token.
+- Do not change, add or reorder any driver, probability, source or audit note. Space follows the judge's ranking:
+  the top driver gets the most words; a driver ranked low gets one line.
+- Every lagging input is shown with its last official value, its date and its age, as tokens.
+- The official probabilities are the code's base rate. Do not present the judge's reading as the forecast.
+- No technical chart patterns, no price levels or zones, no advice to buy or sell.
+Return JSON only, matching the given schema."""
+
+JUDGE_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["data_audit", "news", "drivers", "probabilities", "prob_reason", "flip"],
+    "properties": {
+        "data_audit": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["id", "note"],
+            "properties": {"id": {"type": "string"}, "note": {"type": "string"}}}},
+        "news": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["date", "url", "grade", "fact"],
+            "properties": {"date": {"type": "string", "format": "date"}, "url": {"type": "string", "format": "uri"},
+                           "grade": {"type": "integer", "enum": [1, 2, 3]}, "fact": {"type": "string"}}}},
+        "drivers": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["section", "evidence_ids", "basis", "direction", "why"],
+            "properties": {"section": {"type": "string"}, "evidence_ids": {"type": "array", "items": {"type": "string"}},
+                           "basis": {"type": "string", "enum": ["official", "estimate"]},
+                           "direction": {"type": "string", "enum": ["up", "down", "unclear"]}, "why": {"type": "string"}}}},
+        # المخطط لا يدعم minimum/maximum: المجموع والنطاق تفحصهما gate_judge
+        "probabilities": {"type": "object", "additionalProperties": False, "required": ["up", "flat", "down"],
+                          "properties": {"up": {"type": "integer"}, "flat": {"type": "integer"}, "down": {"type": "integer"}}},
+        "prob_reason": {"type": "string"},
+        "flip": {"type": "string"},
+    },
+}
+
+WRITER_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["summary", "drivers"],
+    "properties": {"summary": {"type": "string"}, "drivers": {"type": "array", "items": {"type": "string"}}},
+}
+
+
+def pipeline_fingerprint(model, owner_prompt="", writer=AI_WRITER):
+    """بصمة الإعداد كله (القسم 7: أي تعديل بعد التفعيل يعيد العدّاد): تعليمات الحكم ومخططه، ونموذج الحكم، ووضع الكاتب
+    وتعليماته ونموذجه، ونص fable.md كما يُرسل. تُكتب في سجل المختبر مع كل تقرير، فيُتحقق من التجميد."""
+    parts = [JUDGE_SYSTEM, json.dumps(JUDGE_SCHEMA, sort_keys=True), model, writer,
+             WRITER_SYSTEM if writer == "model" else "", WRITER_MODEL if writer == "model" else "", owner_prompt]
+    return hashlib.sha256("\n--\n".join(parts).encode("utf-8")).hexdigest()[:10]
+
+
+# ---------------------------------------------------------------- الكود: جدول الأرقام، وتدقيق البيانات، وخط الأساس
+
+_ISO = re.compile(r"^\d{4}-\d{2}(-\d{2})?")
+_NUMSTR = re.compile(r"^[-+]?\d[\d,]*(\.\d+)?[%KMBkmb]?$")
+
+
+def _leaves(o, path, date):
+    if isinstance(o, dict):
+        date = next((str(o[k]) for k in DATE_KEYS if isinstance(o.get(k), str) and o.get(k)), date)
+        for k, v in o.items():
+            yield from _leaves(v, f"{path}.{k}", date)
+    elif isinstance(o, list):
+        if len(o) == 2 and isinstance(o[0], str) and _ISO.match(o[0]):
+            date = o[0]                                   # سلسلة [تاريخ، قيمة] كما في fed_and_inflation
+        for i, v in enumerate(o):
+            yield from _leaves(v, f"{path}[{i}]", date)
+    else:
+        yield path, o, date
+
+
+def number_table(digest):
+    """كل رقم عام في الملخص بمعرّف هو مساره (مثل cot_contracts.managed_money.net) وتاريخه الأقرب.
+    الحزمة المخفية وسجل أداء النموذج خارج الجدول."""
+    table = {}
+    for sec, body in (digest or {}).items():
+        if sec in HIDDEN or sec in JUDGE_ONLY:
+            continue
+        for path, v, date in _leaves(body, sec, None):
+            leaf = re.split(r"[.\[]", path)[-1]
+            if isinstance(v, bool) or v is None:
+                continue
+            if isinstance(v, (int, float)):
+                table[path] = {"v": v, "date": date, "kind": "num"}
+            elif isinstance(v, str) and _NUMSTR.match(v.strip()):
+                table[path] = {"v": v.strip(), "date": date, "kind": "num"}
+            elif isinstance(v, str) and leaf in TEXT_LEAVES:
+                table[path] = {"v": v, "date": date, "kind": "text"}
+    return table
+
+
+def hidden_values(digest):
+    """قيم الحزمة المخفية (للاختبار وللفحص): لا تظهر في أي نص منشور."""
+    out = set()
+    for sec in HIDDEN:
+        for _, v, _ in _leaves((digest or {}).get(sec) or {}, sec, None):
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                out.add(v)
+    return out
+
+
+def _as_date(s):
+    """تاريخ من صيغ الملخص: يوم، أو وقت ISO، أو شهر (آخر يوم فيه، لأن البيان الشهري يصف الشهر كله)."""
+    if not s:
+        return None
+    s = str(s)
+    try:
+        if re.match(r"^\d{4}-\d{2}$", s):
+            y, m = map(int, s.split("-"))
+            return dt.date(y + (m == 12), m % 12 + 1, 1) - dt.timedelta(days=1)
+        return dt.date.fromisoformat(s[:10])
+    except ValueError:
+        return None
+
+
+def _section_date(body, today):
+    """تاريخ القسم: مفتاح التاريخ في أعلاه، وإلا أحدث تاريخ في داخله لا يتجاوز اليوم (تواريخ المستقبل مواعيد لا بيانات)."""
+    if not isinstance(body, dict):
+        return None
+    for k in DATE_KEYS:
+        if body.get(k):
+            return _as_date(body[k])
+    dates = [_as_date(d) for _, _, d in _leaves(body, "", None) if d]
+    dates += [_as_date(v) for _, v, _ in _leaves(body, "", None) if isinstance(v, str) and _ISO.match(v)]
+    dates = [d for d in dates if d and d <= today]
+    return max(dates) if dates else None
+
+
+def _sign(x):
+    return 0 if not x else (1 if x > 0 else -1)
+
+
+def data_audit(digest, today):
+    """عمر كل مدخل رئيسي مقارنة بأفق 14 يومًا، والغائب، والتعارض بين المصادر (القواعد 1 و2 و14 في fable.md، بالكود).
+    القاعدة معلنة ثابتة: «ضمن الأفق» إن كان العمر 14 يومًا أو أقل، وإلا «أقدم من الأفق» (سياق لا محرّك قصير الأجل)."""
+    rows, missing, conflicts = [], [], []
+    for sec in AUDIT_SECTIONS:
+        body = (digest or {}).get(sec)
+        if not body:
+            missing.append(sec)
+            continue
+        d = _section_date(body, today)
+        age = (today - d).days if d else None
+        rows.append({"section": sec, "date": d.isoformat() if d else None, "age_days": age,
+                     "status": "undated" if age is None else "within_horizon" if age <= HORIZON_DAYS else "older_than_horizon"})
+    g = digest or {}
+    gld = ((g.get("gold_etfs") or {}).get("GLD") or {})
+    wgc = (g.get("global_gold_etfs_wgc_latest_month") or {})
+    na = ((wgc.get("regions") or {}).get("north_america") or {}).get("flow_usd_bn")
+    if gld.get("flow_20d_t") is not None and na is not None and _sign(gld["flow_20d_t"]) * _sign(na) < 0:
+        conflicts.append({"kind": "gld_vs_wgc", "a": "gold_etfs.GLD.flow_20d_t",
+                          "b": "global_gold_etfs_wgc_latest_month.regions.north_america.flow_usd_bn"})
+    fp = g.get("futures_positioning") or {}
+    w, reads = fp.get("oi_1w") or {}, fp.get("oi_daily_reads") or []
+    daily = next((r for r in reads if r.get("sessions") == 5), None)
+    if w.get("read") and daily and daily.get("read") and w["read"] != daily["read"]:
+        i = reads.index(daily)
+        conflicts.append({"kind": "cot_vs_daily_oi", "a": "futures_positioning.oi_1w.oi_change",
+                          "b": f"futures_positioning.oi_daily_reads[{i}].oi_change"})
+    return {"rows": rows, "missing": missing, "conflicts": conflicts}
+
+
+def baseline_rate(daily, days=HORIZON_DAYS, band=BAND, warmup=200, since="2008-01-01"):
+    """المعدل التاريخي غير المشروط لسؤال التوقع نفسه: إغلاق آخر جلسة في تاريخ الاستحقاق أو قبله (بعد 14 يومًا
+    تقويميًا) مقارنة بإغلاق اليوم، ±2٪، منطق outlook_score نفسه. تُترك أول 200 جلسة كما في بقية الاختبارات.
+    قياس 5 ديسمبر على prices.json: 29.1 / 50.4 / 20.5 (n=4,552)، والقسم 13 كتب 29.2 / 50.3 / 20.5 (4,553)."""
+    rows = [r for r in (daily or []) if r[0] >= since]
+    ds = [dt.date.fromisoformat(r[0]) for r in rows]
+    c = {"up": 0, "flat": 0, "down": 0}
+    for j in range(warmup, len(rows)):
+        due = ds[j] + dt.timedelta(days=days)
+        if due >= ds[-1]:
+            break                                         # لم تُغلق جلسة بعد تاريخ الاستحقاق
+        k = bisect.bisect_right(ds, due) - 1
+        r = rows[k][1] / rows[j][1] - 1
+        c["up" if r > band else "down" if r < -band else "flat"] += 1
+    n = sum(c.values())
+    if not n:
+        return None
+    return {**{k: round(v / n * 100, 1) for k, v in c.items()}, "n": n, "from": rows[warmup][0], "to": rows[-1][0]}
+
+
+# ---------------------------------------------------------------- بوابة الحكم
+
+_DIGITS = re.compile(r"[0-9٠-٩۰-۹]")
+_AR_WORDS = ("واحد|واحدة|اثنان|اثنين|اثنتان|اثنتين|ثلاث|ثلاثة|أربع|أربعة|اربع|اربعة|خمس|خمسة|ست|ستة|سبع|سبعة|ثمان|"
+             "ثماني|ثمانية|تسع|تسعة|عشر|عشرة|عشرون|عشرين|ثلاثون|ثلاثين|أربعون|أربعين|خمسون|خمسين|ستون|ستين|سبعون|"
+             "سبعين|ثمانون|ثمانين|تسعون|تسعين|مئة|مائة|مئتان|مئتين|مئات|ألف|الف|آلاف|ألفان|مليون|ملايين|مليار|"
+             "مليارات|نصف|ربع|ثلث|بالمئة|بالمائة")
+_EN_WORDS = ("one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|hundred|"
+             "thousand|million|billion|percent|half|quarter|dozen")
+# كلمات الأعداد: مع حرف عطف أو جر وأداة تعريف وعلامة تأنيث أو تثنية. قيد معلن: لا تلتقط كل صيغة (المركّب النادر والعامية)
+NUMBER_WORDS = re.compile(rf"(?<!\w)(?:[وفبل])?(?:ال)?(?:{_AR_WORDS})(?:ة|ان|ين|ون|ا)?(?!\w)|(?<![A-Za-z])(?:{_EN_WORDS})s?(?![A-Za-z])",
+                          re.IGNORECASE)
+# ما أخرجه الدليل 2.1 من المنصة: لا يعود عبر نص التقرير (مرآة قائمة GONE في tests/platform_ui.js)
+GONE_TEXT = re.compile(
+    r"Aligned positive|Rented calm|Whip inside positive|Aligned negative|تخميد|تضخيم|مخمَّد|مضخَّم|Gamma موجبة|Gamma سالبة|"
+    r"Call Wall مقاومة|Put Wall دعم|نظام GEX لم يُختبر|مناطق التجمّع|سلّم المراحل|وصف لا ميزة|"
+    r"POC الجلسة السابقة|VAH الجلسة السابقة|VAL الجلسة السابقة|POC الأسبوع السابق|Single prints|"
+    r"أعلى الجلسة السابقة|أدنى الجلسة السابقة|أعلى الأسبوع السابق|أدنى الأسبوع السابق|خريطة المستويات|"
+    r"سجل أداء الانحياز|متوسط Brier|النوافذ المستقلة|التقييم اليومي|جلسة مقيَّمة|لُمست \S+ مرة|"
+    r"الاحتمالات الثلاثة|السيناريوهات A وB وC|ما يقلب الانحياز|الانحياز:|ميل صعودي|ميل هبوطي|"
+    r"لم يُختبر|قيد الاختبار|ليست ميزة مختبرة")
+_HIDDEN_NAMES = re.compile(r"hidden_|nowcast|correlation pack", re.IGNORECASE)
+
+
+def numberish(text):
+    """أول رقم أو كلمة عدد في النص، أو None."""
+    m = _DIGITS.search(text or "") or NUMBER_WORDS.search(text or "")
+    return m.group(0) if m else None
+
+
+def judge_text(resp):
+    """نص ردّ الحكم بعد فحص stop_reason: الـ JSON لا يُوثق به إن رُفض الطلب أو قُطع عند max_tokens."""
+    stop = (resp or {}).get("stop_reason")
+    if stop != "end_turn":
+        return None, f"stop_reason={stop}"
+    text = "".join(b.get("text", "") for b in resp.get("content") or [] if b.get("type") == "text")
+    return text, None
+
+
+def gate_judge(resp, table, sections):
+    """فحص مخرج الحكم بالكود (القسم 5، المرحلة 2). يعيد (الكائن، قائمة الأخطاء). لا تعديل صامت: أي خطأ يرفض المخرج."""
+    text, err = judge_text(resp)
+    if err:
+        return None, [err]
+    try:
+        out = json.loads(text)
+    except ValueError:
+        return None, ["json"]
+    errs = []
+    p = out.get("probabilities") or {}
+    vals = [p.get(k) for k in ("up", "flat", "down")]
+    if not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 100 for v in vals):
+        errs.append("probabilities:range")
+    elif sum(vals) != 100:
+        errs.append(f"probabilities:sum={sum(vals)}")
+    news = out.get("news") or []
+    ok_ids = set(table) | {f"news[{i}]" for i in range(len(news))}
+    for i, n in enumerate(news):
+        if n.get("grade") not in (1, 2, 3):
+            errs.append(f"news[{i}]:grade")
+        if urlparse(n.get("url") or "").scheme not in ("http", "https"):
+            errs.append(f"news[{i}]:url")
+    for i, a in enumerate(out.get("data_audit") or []):
+        if a.get("id") not in table:
+            errs.append(f"data_audit[{i}]:id")
+    drivers = out.get("drivers") or []
+    if not drivers:
+        errs.append("drivers:empty")
+    for i, d in enumerate(drivers):
+        if d.get("section") not in sections:
+            errs.append(f"drivers[{i}]:section")
+        bad = [e for e in d.get("evidence_ids") or [] if e not in ok_ids]
+        if bad or not d.get("evidence_ids"):
+            errs.append(f"drivers[{i}]:evidence")
+    if drivers:
+        ev = drivers[0].get("evidence_ids") or []
+        strong = [e for e in ev if e in table or (e.startswith("news[") and e in ok_ids
+                                                    and news[int(e[5:-1])].get("grade") in (1, 2))]
+        if ev and not strong:
+            errs.append("drivers[0]:grade3_only")
+    free = [("prob_reason", out.get("prob_reason")), ("flip", out.get("flip"))]
+    free += [(f"data_audit[{i}].note", a.get("note")) for i, a in enumerate(out.get("data_audit") or [])]
+    free += [(f"drivers[{i}].why", d.get("why")) for i, d in enumerate(drivers)]
+    for name, t in free:
+        if numberish(t):
+            errs.append(f"{name}:number")
+        if _HIDDEN_NAMES.search(t or ""):
+            errs.append(f"{name}:hidden_name")
+    for i, n in enumerate(news):                       # الحقيقة من البحث قد تحمل رقمًا، لكنها لا تُعرض في نص الصفحة
+        if _HIDDEN_NAMES.search(n.get("fact") or ""):
+            errs.append(f"news[{i}].fact:hidden_name")
+    return (out if not errs else None), errs
+
+
+def run_judge(call, system, user, table, sections):
+    """طلب الحكم، وإعادة واحدة فقط إن فشلت البوابة (طلب جديد بالإعداد نفسه وسطر يسمّي الفحص الفاشل، لا إعادة لرد
+    النموذج، فلا تُمرَّر كتل thinking). كل طلب يُحسب من سقف AI_RETRY_MAX اليومي عند المستدعي: يعيد عدد الطلبات."""
+    errs, calls = [], 0
+    for attempt in range(2):
+        note = "" if attempt == 0 else ("\n\nYour previous output failed these checks: " + ", ".join(errs)
+                                        + ". Return a corrected JSON object.")
+        resp = call(system, user + note)
+        calls += 1
+        out, errs = gate_judge(resp, table, sections)
+        if out is not None:
+            return out, [], calls
+    return None, errs, calls
+
+
+# ---------------------------------------------------------------- الكاتب (القالب) والبوابة النهائية
+
+_TOKEN = re.compile(r"\{([^{}]+)\}")
+
+
+def _fmt(entry):
+    v = entry["v"]
+    if isinstance(v, bool) or entry.get("kind") == "text" or isinstance(v, str):
+        return str(v)
+    if isinstance(v, int):
+        return f"{v:,}"
+    s = f"{v:,.2f}".rstrip("0").rstrip(".")
+    return s if s not in ("-0", "") else "0"
+
+
+def extend_table(table, audit, base):
+    """أرقام يحسبها الكود للنص نفسه: الثوابت، وخط الأساس، وعمر كل مدخل وتاريخه."""
+    t = dict(table)
+    t["const.horizon_days"] = {"v": HORIZON_DAYS, "date": None, "kind": "num"}
+    t["const.band_pct"] = {"v": round(BAND * 100), "date": None, "kind": "num"}
+    for k in ("up", "flat", "down", "n"):
+        if base and base.get(k) is not None:
+            t[f"baseline.{k}"] = {"v": base[k], "date": base.get("to"), "kind": "num"}
+    for r in audit.get("rows") or []:
+        if r["age_days"] is not None:
+            t[f"audit.{r['section']}.age_days"] = {"v": r["age_days"], "date": r["date"], "kind": "num"}
+    return t
+
+
+def _first(table, prefix):
+    """أول معرّف رقمي في قسم، لربط تاريخ القسم برمز."""
+    return next((k for k, e in table.items() if k.startswith(prefix + ".") and e.get("date")), None)
+
+
+def writer_template(judge, table, audit, base, prev=None):
+    """القالب الثابت (AI_WRITER="template"): نص بالكود، كل رقم فيه رمز. وزن الكاتب صفر: لا يغيّر ترتيبًا ولا احتمالًا."""
+    L = lambda s: LABELS.get(s, "قسم آخر")
+    status = {r["section"]: r for r in audit.get("rows") or []}
+    drivers = judge.get("drivers") or []
+    top = L(drivers[0]["section"]) if drivers else "غير محدد"
+    summary = ("الاحتمالات الرسمية لإغلاق الذهب بعد {const.horizon_days} يومًا تقويميًا (حركة أكبر من {const.band_pct}٪): "
+               "صعود {baseline.up}٪، عرضي {baseline.flat}٪، هبوط {baseline.down}٪، وهي المعدل التاريخي "
+               f"(n = {{baseline.n}}). أقوى محرك في ترتيب نموذج الحكم اليوم: {top}. قراءة النموذج لا تدخل هذه الاحتمالات.")
+    lines = []
+    for d in drivers:
+        sec = d["section"]
+        r = status.get(sec)
+        dated = _first(table, sec)
+        when = (f"آخر قراءة {{date:{dated}}}" if dated else "بلا تاريخ")
+        if r and r.get("age_days") is not None:
+            when += f"، العمر بالأيام: {{audit.{sec}.age_days}}"
+            if r["status"] == "older_than_horizon":
+                when += "، أقدم من أفق التوقع (سياق)"
+        early = EARLY_PENDING if sec in NOWCAST_SECTIONS else "لا تقدير مبكر"
+        basis = "رقم رسمي" if d.get("basis") == "official" else "تقدير"
+        lines.append(f"{L(sec)} ({basis}؛ {when}؛ التقدير المبكر: {early}): {d.get('why') or ''}".strip())
+    audit_lines = []
+    for r in audit.get("rows") or []:
+        if r["status"] == "older_than_horizon":
+            audit_lines.append(f"{L(r['section'])}: آخر قراءة {{date:audit.{r['section']}.age_days}}، العمر بالأيام: "
+                               f"{{audit.{r['section']}.age_days}}، أقدم من أفق التوقع (سياق لا محرّك).")
+    for s in audit.get("missing") or []:
+        audit_lines.append(f"{L(s)}: غائب اليوم، ولا يُملأ بتخمين.")
+    for c in audit.get("conflicts") or []:
+        what = "تدفقات GLD مقابل WGC" if c["kind"] == "gld_vs_wgc" else "قراءة COT الأسبوعية مقابل الـ OI اليومي"
+        audit_lines.append(f"تعارض: {what} في اتجاهين مختلفين ({{date:{c['a']}}} مقابل {{date:{c['b']}}}).")
+    for a in judge.get("data_audit") or []:
+        audit_lines.append(f"ملاحظة الحكم: {a.get('note') or ''}")
+    changed = []
+    if prev:
+        old = [d.get("section") for d in (prev.get("drivers") or [])][:3]
+        new = [d["section"] for d in drivers][:3]
+        changed += [f"دخل المحركات الأولى: {L(s)}." for s in new if s not in old]
+        changed += [f"خرج من المحركات الأولى: {L(s)}." for s in old if s not in new]
+        pd = {r["section"]: r["date"] for r in (prev.get("audit") or {}).get("rows") or []}
+        changed += [f"صدرت قراءة جديدة: {L(r['section'])}." for r in audit.get("rows") or []
+                    if pd.get(r["section"]) and r["date"] and r["date"] > pd[r["section"]]]
+    if not changed:
+        changed = ["لا تقرير سابق للمقارنة." if not prev else "لا تغيّر في المحركات الأولى ولا قراءات جديدة."]
+    events = []
+    cal = [k for k in table if re.match(r"^economic_calendar\.upcoming_14d\[\d+\]\.title$", k)]
+    for k in cal:
+        base_k = k[:-len(".title")]
+        fc, pv = f"{base_k}.forecast", f"{base_k}.previous"
+        tail = []
+        if fc in table:
+            tail.append(f"المتوقع {{{fc}}}")
+        if pv in table:
+            tail.append(f"السابق {{{pv}}}")
+        when = f"{base_k}.vienna"
+        head = f"{{{k}}}" + (f"، {{{when}}} بتوقيت فيينا" if when in table else "")
+        events.append(head + (f" ({'، '.join(tail)})" if tail else ""))
+    if not events:
+        events = ["لا أحداث مسجلة في التقويم خلال أفق التوقع."]
+    tools = ["المعدل التاريخي لسؤال {const.horizon_days} يومًا: صعود {baseline.up}٪، عرضي {baseline.flat}٪، "
+             "هبوط {baseline.down}٪ (n = {baseline.n})."]
+    for i in range(3):
+        b = f"statistical_direction_filter.bands[{i}]"
+        if f"{b}.lo" in table and f"{b}.hi" in table:
+            tools.append(f"نطاق σ × {{{b}.k}}: من {{{b}.lo}} إلى {{{b}.hi}}، غطّى تاريخيًا {{{b}.cover}}٪ من الجلسات.")
+    tools.append("الميزة الإحصائية للجلسة التالية: " + ("قائمة اليوم." if _signal(table) == "long_edge" else "لا ميزة اليوم."))
+    sources = []
+    for n in judge.get("news") or []:
+        host = urlparse(n.get("url") or "").hostname or ""
+        sources.append({"date": n.get("date"), "host": host, "url": n.get("url"), "grade": n.get("grade")})
+    return {"summary": summary, "changed": changed, "audit": audit_lines, "drivers": lines,
+            "events": events, "tools": tools, "sources": sources}
+
+
+def _signal(table):
+    # الإشارة نصية في الملخص، فلا تدخل الجدول الرقمي؛ تُمرَّر عبر extend_table عند الحاجة
+    e = table.get("statistical_direction_filter.signal")
+    return e["v"] if e else None
+
+
+TEXT_BLOCKS = ("summary", "changed", "audit", "drivers", "events", "tools")
+
+
+def _texts(page):
+    for k in TEXT_BLOCKS:
+        v = page.get(k)
+        for t in (v if isinstance(v, list) else [v]):
+            yield k, t or ""
+
+
+def gate_final(page, table):
+    """البوابة النهائية (القسم 5، المرحلة 4) على النص قبل ملء الرموز: لا رقم ولا كلمة عدد خارج الرموز، وكل رمز يشير
+    إلى معرّف في الجدول العام (فلا يصل رقم من الحزمة المخفية بالبناء)، ولا اسم قسم مخفي، ولا عبارة أخرجها الدليل 2.1،
+    والطول ضمن الحد.
+    المصادر (روابط) خارج فحص الأرقام لأنها عناوين URL لا نص."""
+    errs, total = [], 0
+    for k, t in _texts(page):
+        total += len(t)
+        bare = _TOKEN.sub(" ", t)
+        hit = numberish(bare)
+        if hit:
+            errs.append(f"{k}:number:{hit}")
+        if _HIDDEN_NAMES.search(t):
+            errs.append(f"{k}:hidden_name")
+        if GONE_TEXT.search(t):
+            errs.append(f"{k}:removed_claim:{GONE_TEXT.search(t).group(0)}")
+        for tok in _TOKEN.findall(t):
+            ref = tok[5:] if tok.startswith("date:") else tok
+            if ref not in table:
+                errs.append(f"{k}:token:{tok}")
+            elif tok.startswith("date:") and not table[ref].get("date"):
+                errs.append(f"{k}:token_nodate:{tok}")
+    if total > MAX_TEXT_CHARS:
+        errs.append(f"length:{total}")
+    for i, s in enumerate(page.get("sources") or []):
+        if urlparse(s.get("url") or "").scheme not in ("http", "https"):
+            errs.append(f"sources[{i}]:url")
+    return errs
+
+
+def fill(page, table):
+    """يملأ الكود كل رمز بقيمته أو تاريخه. يُستدعى بعد نجاح gate_final فقط."""
+    def one(t):
+        def rep(m):
+            tok = m.group(1)
+            if tok.startswith("date:"):
+                return str(table[tok[5:]]["date"])[:10]
+            return _fmt(table[tok])
+        return _TOKEN.sub(rep, t or "")
+    out = dict(page)
+    for k in TEXT_BLOCKS:
+        v = page.get(k)
+        out[k] = [one(t) for t in v] if isinstance(v, list) else one(v)
+    return out
+
+
+def judge_payload(system, user, model, effort, max_searches, max_tokens=64000):
+    """شكل طلب الحكم كما سيرسله المستدعي في 3.3 (مهارة claude-api: Opus 5.5 تفكيره دائم ولا يقبل disabled ولا
+    budget_tokens، والعمق بـ effort؛ structured outputs عبر output_config.format؛ البث عبر _claude_stream لأن max_tokens
+    كبير). نسخة البحث هي نسخة الإنتاج اليوم؛ الانتقال إلى web_search_20260318 قرار لعبدو. لا يُرسل في هذا الفرع."""
+    return {"model": model, "max_tokens": max_tokens,
+            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            "messages": [{"role": "user", "content": user}],
+            "output_config": {"effort": effort, "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
+            "tools": [{"type": "web_search_20260209", "name": "web_search", "max_uses": max_searches}],
+            "fallbacks": "default"}
+
+
+def writer_model_payload(judge, table, max_tokens=16000):
+    """شكل طلب الكاتب إن قرر عبدو كاتبًا من نموذج (مهارة claude-api: Sonnet 5.5 يرفض thinking disabled، فـ adaptive
+    عند effort=low، بلا أدوات، مع fallbacks "default"). لا يُرسل في هذا الفرع."""
+    public = {k: {"date": e["date"]} for k, e in table.items()}       # المعرّفات وتواريخها فقط: الكاتب لا يرى قيمة
+    judge = {k: v for k, v in judge.items() if k not in ("probabilities", "prob_reason")}   # قراءة الحكم للمختبر وحده
+    return {"model": WRITER_MODEL, "max_tokens": max_tokens, "system": WRITER_SYSTEM,
+            "output_config": {"effort": "low", "format": {"type": "json_schema", "schema": WRITER_SCHEMA}},
+            "messages": [{"role": "user", "content": json.dumps({"judge": judge, "ids": public}, ensure_ascii=False)}],
+            "fallbacks": "default"}
+
+
+# ---------------------------------------------------------------- التشغيل الكامل
+
+def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searches=5, now_utc=None):
+    """يعيد (الصفحة بعد الملء أو None، سطر سجل المختبر، الحالة). call(system, user) يعيد ردًّا بشكل Messages API،
+    ويمرّره المستدعي (طلبًا حقيقيًا في 3.3، أو ردًّا وهميًا في الاختبار). عند أي فشل: الصفحة None، ويبقى آخر تقرير سليم."""
+    table = number_table(digest)
+    sections = {s for s in (digest or {}) if s not in HIDDEN and s not in JUDGE_ONLY}
+    audit = data_audit(digest, today)
+    base = baseline_rate(daily)
+    fp = pipeline_fingerprint(model, owner_prompt)
+    system = JUDGE_SYSTEM.replace("{max_searches}", str(max_searches)) + "\n\n--- owner's standing instructions ---\n" + owner_prompt
+    user = json.dumps({"today": today.isoformat(), "data": digest, "code_audit": audit, "base_rate_14d": base},
+                      ensure_ascii=False)
+    judge, errs, calls = run_judge(call, system, user, table, sections)
+    stamp = (now_utc or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
+    lab = {"date": today.isoformat(), "generated_utc": stamp, "model": model, "fingerprint": fp, "writer": AI_WRITER,
+           "judge_calls": calls, "baseline": base, "gate_judge": errs, "judge": judge}
+    if judge is None:
+        return None, lab, {"ok": False, "stage": "gate_judge", "errors": errs, "calls": calls}
+    ext = extend_table(table, audit, base)
+    sig = (digest.get("statistical_direction_filter") or {}).get("signal")
+    if sig:
+        ext["statistical_direction_filter.signal"] = {"v": sig, "date": None, "kind": "text"}
+    page = writer_template(judge, ext, audit, base, prev)
+    ferrs = gate_final(page, ext)
+    lab["gate_final"] = ferrs
+    if ferrs:
+        return None, lab, {"ok": False, "stage": "gate_final", "errors": ferrs, "calls": calls}
+    filled = fill(page, ext)
+    filled["status"] = {"date": today.isoformat(), "model": model, "fingerprint": fp, "writer": AI_WRITER,
+                        "older_than_horizon": sum(r["status"] == "older_than_horizon" for r in audit["rows"]),
+                        "missing": len(audit["missing"]), "conflicts": len(audit["conflicts"]),
+                        "checks": "pass"}
+    filled["_state"] = {"drivers": [{"section": d["section"]} for d in judge.get("drivers") or []], "audit": audit}
+    return filled, lab, {"ok": True, "stage": "published", "errors": [], "calls": calls}
