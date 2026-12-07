@@ -22,7 +22,8 @@ UTC = real_dt.timezone.utc
 
 # علامات لا يجوز أن تظهر في أي سجل أو ملف منشور
 SECRET_OUT = "MODELRAW-7391-zeta"        # داخل نص ردّ النموذج
-SECRET_HID = "HIDDENPACK-5521-kappa"     # داخل الحزمتين المخفيتين (للنموذج فقط)
+SECRET_HID = "HIDDENPACK-5521-kappa"     # داخل نص تعليمات الحزمتين للنموذج (note). أرقام الحزمتين نفسها تُنشر في
+                                         # data.estimates من 5 ديسمبر 2026 (الدليل 2.1 البند 9) وتُختبر في test_estimates.py
 SECRET_API = "APIBODY-8842-sigma"        # داخل جسم خطأ الخادم
 SECRETS = (SECRET_OUT, SECRET_HID, SECRET_API)
 
@@ -95,6 +96,7 @@ def setup():
     F.fj_read = lambda: None
     F.correlation_pack = lambda d: {"note": SECRET_HID}
     F.nowcast_pack = lambda d: {"note": SECRET_HID}
+    F.update_estimates = lambda data, prev, state, now: {"ok": True}   # الحزمة الظاهرة: tests/test_estimates.py
 
     def offline(*a, **k):
         raise RuntimeError("offline")

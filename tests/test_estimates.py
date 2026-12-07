@@ -1,0 +1,266 @@
+"""اختبارات الحزمة الظاهرة: التقديرات المبكرة والارتباطات (الدليل 2.1 البند 9، المادة 11). بلا شبكة وبلا طلب مدفوع.
+بيانات اصطناعية ثابتة البذرة، فلا تعتمد على data.json الحي. لا تكتب في المستودع شيئًا.
+    python tests/test_estimates.py                 الاختبارات
+    python tests/test_estimates.py --fixtures DIR  الاختبارات، ثم data_est.json لاختبار الواجهة (tests/est_ui.js)
+
+ما تثبته:
+1) estimates_pack: كل عنصر موسوم بنوعه، وكل تقدير معه آخر رقم رسمي وتاريخه ودقة اتجاهه وn وفترتها وهل هي خارج العينة.
+2) أرقام فقط: لا note ولا reading ولا how_to_fill ولا اسما حزمتي النموذج.
+3) الرقم الرسمي يحل محل التقدير: حين لا بيانات أحدث من الرسمي، لا تقدير.
+4) العزل: فشل الحساب يُبقي الحزمة السابقة ويُبلغ الفشل، ولا يمس بقية data.
+5) الحارس يكتشف الطفرات: إسقاط الوسم، أو إسقاط n، أو إضافة reading، أو اسم حزمة النموذج في data.json.
+6) حزمة التقرير الذكي (ai_digest) لم تتغير: اسماها القديمان ونص تعليماتها باقية (القاعدة 9 في fable.md قائمة).
+"""
+import datetime as dt
+import json
+import math
+import os
+import random
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
+import fetch_gold as F            # noqa: E402
+import constitution_guard as G    # noqa: E402
+
+FAILS = []
+
+
+def check(cond, msg):
+    print(("PASS " if cond else "FAIL ") + msg)
+    if not cond:
+        FAILS.append(msg)
+
+
+def bdays(n, end=dt.date(2026, 12, 4)):
+    out, d = [], end
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d -= dt.timedelta(days=1)
+    return out[::-1]
+
+
+def synth():
+    """مدخلات اصطناعية بالشكل الذي تقرؤه دوال الحزمة. آخر قيمة رسمية للعائد الحقيقي قبل آخر يوم بجلستين."""
+    rnd = random.Random(7)
+    days = bdays(1700)
+    g, ry, nom, dxy, nq, vix = 2000.0, 1.8, 4.2, 100.0, 15000.0, 16.0
+    gold, R, TNX, D, NQ, VX, SI, PL, CL = [], [], {}, [], [], [], {}, {}, {}
+    si, pl, cl = 24.0, 950.0, 75.0
+    for d in days:
+        e1, e2 = rnd.gauss(0, 0.04), rnd.gauss(0, 0.4)
+        nom += e1
+        ry += 0.9 * e1 + rnd.gauss(0, 0.01)
+        dxy *= 1 + e2 / 100
+        g *= 1 + (-1.2 * e1 - 0.3 * e2 + rnd.gauss(0, 0.8)) / 100
+        nq *= 1 + rnd.gauss(0, 1) / 100
+        vix = max(10.0, vix + rnd.gauss(0, 0.5))
+        si *= 1 + rnd.gauss(0, 1.5) / 100
+        pl *= 1 + rnd.gauss(0, 1.3) / 100
+        cl *= 1 + rnd.gauss(0, 2) / 100
+        gold.append([d, round(g, 2)])
+        R.append([d, round(ry, 3)])
+        TNX[d] = round(nom, 3)
+        D.append([d, round(dxy, 3)])
+        NQ.append([d, round(nq, 1)])
+        VX.append([d, round(vix, 2)])
+        SI[d], PL[d], CL[d] = si, pl, cl
+    R = R[:-2]                                    # FRED متأخر جلستين
+    weeks = [d for d in days if dt.date.fromisoformat(d).weekday() == 1]
+    mm, nc, net, oi = [], [], 90000, 500000
+    for d in weeks:
+        dn, do = rnd.gauss(0, 12000), rnd.gauss(0, 15000)
+        net += dn
+        oi += do
+        mm.append([d, int(200000 + net / 2), int(200000 - net / 2)])
+        nc.append([d, 0, 0, 0, int(oi)])
+    oi_daily = [[d, 500000 + i * 10] for i, d in enumerate(days[-10:])]
+    months = sorted({d[:7] for d in days})
+    gld, gldm, wgc, kg1, kg2 = [], [], [], 800000.0, 300000.0
+    for m in months:
+        f1, f2 = rnd.gauss(0, 8000), rnd.gauss(0, 3000)
+        kg1 += f1
+        kg2 += f2
+        last_day = [d for d in days if d[:7] == m][-1]
+        gld.append([last_day, round(kg1)])
+        gldm.append([last_day, round(kg2)])
+        usd = (f1 + f2) / 1000 * 2000 * F.OZ_PER_TONNE / 1e9
+        wgc.append({"data_month": m, "global_flow_usd_bn": round(1.5 * usd + rnd.gauss(0, 0.5), 2),
+                    "regions": {"north_america": {"flow_usd_bn": round(usd + rnd.gauss(0, 0.3), 2)}}})
+    wgc = wgc[-26:-2]                            # WGC: سنتان، ومتأخر شهرين
+    cb = [[f"{m}-01", 36000000 + i * 25000 + rnd.choice((0, 30000, -8000))] for i, m in enumerate(months[:-3])]
+    d = {"macro": {"real10": R, "dxy": D, "nq": NQ, "vix": VX},
+         "cot_disagg": {"mm": mm}, "noncomm": nc, "oi_daily": oi_daily,
+         "wgc_etf": wgc, "etf": {"GLD": gld}, "etf2": {"GLDM": gldm},
+         "central_banks": {"series": cb}}
+    yahoo = {"%5ETNX": TNX, "SI=F": SI, "PL=F": PL, "CL=F": CL}
+    return d, {"daily": gold}, yahoo
+
+
+def install(prices, yahoo, offline=False):
+    tmp = tempfile.mkdtemp(prefix="gold-est-")
+    p = os.path.join(tmp, "prices.json")
+    json.dump(prices, open(p, "w"))
+    F.PRICES_OUT = p
+    F.log = lambda *a: None
+
+    def yd(sym, start=None):
+        if offline:
+            raise RuntimeError("offline")
+        return dict(yahoo[sym])
+    F.yahoo_daily = yd
+
+
+def kinds_and_accuracy(ep):
+    n = ep["nowcasts"]
+    check(set(n) == {"real_yield", "cot_managed_money", "wgc_global_etf_flows", "central_banks"},
+          f"pack: the four lagging reports are covered ({sorted(n)})")
+    for k in ("real_yield", "cot_managed_money", "wgc_global_etf_flows"):
+        e = n.get(k) or {}
+        a = e.get("accuracy") or {}
+        check(e.get("kind") == "estimate", f"{k}: labelled estimate")
+        check(isinstance(a.get("n"), int) and a["n"] > 0 and a.get("direction_hit_rate") is not None
+              and a.get("window") and isinstance(a.get("out_of_sample"), bool),
+              f"{k}: accuracy with n, window and in/out of sample ({a})")
+        check((e.get("official") or {}).get("as_of"), f"{k}: last official figure carries its date")
+    check(n["real_yield"]["accuracy"]["out_of_sample"] and n["cot_managed_money"]["accuracy"]["out_of_sample"]
+          and not n["wgc_global_etf_flows"]["accuracy"]["out_of_sample"],
+          "accuracy says honestly which is out of sample (real yield, COT) and which is not (WGC)")
+    check(n["central_banks"]["kind"] == "base_rate", "central banks: labelled base rate, not estimate")
+    c = ep.get("correlations") or {}
+    check(c.get("kind") == "measurement" and c.get("thresholds") == {"r20": 0.44, "r60": 0.25, "r250": 0.12},
+          f"correlations: measurement with significance thresholds 1.96/sqrt(n) ({c.get('thresholds')})")
+    check(set(c.get("drivers") or {}) >= {"real_yield", "dollar", "nq", "vix", "silver", "platinum", "oil"},
+          "correlations: every driver of the model pack")
+    check(all(set(v) == {"r20", "r60", "r250", "as_of"} for v in c["drivers"].values()),
+          "correlations: numbers and date only (no state_60d, no normal_sign)")
+    x = ep.get("explained_20d") or {}
+    check(x.get("kind") == "measurement" and x.get("regression_sessions") == 120 and "model_r2" in x,
+          "explained share: measurement with r2 and its 120-session window, not called fair value")
+    check((ep.get("metals_breadth") or {}).get("kind") == "measurement", "metals breadth: measurement")
+
+
+def numbers_only(ep):
+    keys = {k for k, _ in G.walk_keys(ep)}
+    bad = keys & {"note", "reading", "how_to_fill", "method", "caveat", "state_60d", "normal_sign", *G.PRIVATE_PACK_NAMES}
+    check(not bad, f"no model instruction or explanatory text in the published pack ({sorted(bad)})")
+
+
+def official_replaces(d, prices, yahoo):
+    # كل بيانات العائد الاسمي حتى آخر يوم رسمي فقط: لا تقدير، والرسمي يبقى
+    last = d["macro"]["real10"][-1][0]
+    y2 = {**yahoo, "%5ETNX": {k: v for k, v in yahoo["%5ETNX"].items() if k <= last}}
+    install(prices, y2)
+    ry = F.estimates_pack(d)["nowcasts"]["real_yield"]
+    check(ry["estimate"] is None and ry["official"]["as_of"] == last,
+          "official replaces the estimate: no newer nominal data → no real-yield estimate")
+    install(prices, yahoo)
+    ry = F.estimates_pack(d)["nowcasts"]["real_yield"]
+    check(ry["estimate"] and ry["estimate"]["sessions_ahead"] == 2 and ry["estimate"]["as_of"] > last,
+          "estimate covers only the sessions after the last official value (2)")
+    w = F.estimates_pack(d)["nowcasts"]["wgc_global_etf_flows"]
+    check(w["estimates"] and all(e["month"] > w["official"]["as_of"] for e in w["estimates"]),
+          "WGC: estimates only for months after the last published one")
+
+
+def isolation(d, prices, yahoo):
+    prev = {"estimates": {"asof": "2026-12-01T00:00:00+00:00", "nowcasts": {"x": 1}}, "macro": d["macro"]}
+    data = {**prev, "other": {"keep": True}}
+    before = json.dumps({k: v for k, v in data.items() if k != "estimates"}, sort_keys=True)
+    orig = F.estimates_pack
+    F.estimates_pack = lambda dd: (_ for _ in ()).throw(RuntimeError("Yahoo down"))
+    state = {}
+    st = F.update_estimates(data, prev, state, "2026-12-05T10:00:00+00:00")
+    F.estimates_pack = orig
+    check(st["ok"] is False and "Yahoo down" in st["error"], "isolation: failure is reported as a source in status")
+    check(data["estimates"] == prev["estimates"], "isolation: the previous pack stays when the computation fails")
+    check(json.dumps({k: v for k, v in data.items() if k != "estimates"}, sort_keys=True) == before,
+          "isolation: the rest of data.json is untouched")
+    install(prices, yahoo)
+    data = {**prev}
+    st = F.update_estimates(data, prev, state, "2026-12-05T10:30:00+00:00")
+    check(data["estimates"] == prev["estimates"] and st["checked"] == "2026-12-05T10:00:00+00:00",
+          "schedule: not recomputed within 3 hours, previous pack kept")
+    st = F.update_estimates(data, prev, state, "2026-12-05T13:00:00+00:00")
+    check(st["ok"] and data["estimates"]["asof"] == "2026-12-05T13:00:00+00:00" and "nowcasts" in data["estimates"],
+          "schedule: recomputed after 3 hours")
+    install(prices, yahoo, offline=True)
+    data = {**d, **prev}
+    st = F.update_estimates(data, prev, {}, "2026-12-05T13:00:00+00:00")
+    check(st["ok"] and "real_yield" not in data["estimates"]["nowcasts"] and "cot_managed_money" in data["estimates"]["nowcasts"],
+          "isolation: Yahoo offline drops only the parts that need it")
+    install(prices, yahoo)
+
+
+def guard_mutations(ep):
+    good = {"estimates": {"asof": "x", **ep}}
+    def viol(data):
+        orig = G.rj
+        G.rj = lambda f, default=None: data if f == "data.json" else orig(f, default)
+        G.tracked = lambda: ["data.json"]
+        try:
+            V, _ = G.check({}, {}) if G.check.__code__.co_argcount >= 2 else G.check({})
+        except Exception as e:     # noqa: BLE001
+            return [("error", "", repr(e))]
+        finally:
+            G.rj = orig
+        return [v for v in V if v[1] in ("11", "26")]
+    check(not viol(good), f"guard: the real pack passes article 11 ({viol(good)[:2]})")
+    m = json.loads(json.dumps(good))
+    m["estimates"]["nowcasts"]["cot_managed_money"].pop("kind")
+    check(any("وسم" in v[2] for v in viol(m)), "guard mutation: a dropped label is caught")
+    m = json.loads(json.dumps(good))
+    m["estimates"]["nowcasts"]["real_yield"]["accuracy"].pop("n")
+    check(any("دقة" in v[2] for v in viol(m)), "guard mutation: an estimate without n is caught")
+    m = json.loads(json.dumps(good))
+    m["estimates"]["explained_20d"]["reading"] = "x"
+    check(any("موجّه للنموذج" in v[2] for v in viol(m)), "guard mutation: an explanatory reading field is caught")
+    m = json.loads(json.dumps(good))
+    m["estimates"]["nowcasts"]["real_yield"].update(estimate=None, accuracy={})
+    check(not viol(m), "guard: official only (estimate replaced, no accuracy) is not a violation")
+    m["estimates"]["nowcasts"]["real_yield"]["estimate"] = {"value": 1.9}
+    check(any("دقة" in v[2] for v in viol(m)), "guard mutation: an estimate present without accuracy is caught")
+    m = json.loads(json.dumps(good))
+    m["hidden_nowcasts"] = {"note": "PRIVATE"}
+    check(any(v[0] == "hidden" for v in viol(m)), "guard mutation: the model pack name in data.json is caught")
+
+
+def digest_unchanged(d):
+    src = open(os.path.join(ROOT, "fetch_gold.py"), encoding="utf-8").read()
+    check('g["hidden_correlations"] = cp' in src and 'g["hidden_nowcasts"] = nowcast_pack(d)' in src,
+          "AI digest still sends both packs under their old names (fable.md rule 9 unchanged)")
+    check("PRIVATE context for your reasoning only" in src and "PRIVATE estimates of reports that are not out yet" in src,
+          "AI digest still carries the model instructions of both packs")
+    fable = open(os.path.join(ROOT, "prompts", "fable.md"), encoding="utf-8").read()
+    check("الأقسام المخفية (hidden_correlations وhidden_nowcasts) سرّية" in fable, "fable.md rule 9 untouched")
+
+
+def main():
+    d, prices, yahoo = synth()
+    install(prices, yahoo)
+    ep = F.estimates_pack(d)
+    kinds_and_accuracy(ep)
+    numbers_only(ep)
+    official_replaces(d, prices, yahoo)
+    isolation(d, prices, yahoo)
+    guard_mutations(ep)
+    digest_unchanged(d)
+    if "--fixtures" in sys.argv:
+        out = sys.argv[sys.argv.index("--fixtures") + 1]
+        os.makedirs(out, exist_ok=True)
+        base = json.load(open(os.path.join(ROOT, "data.json"), encoding="utf-8"))
+        base["estimates"] = {"asof": "2026-12-05T10:00:00+00:00", **ep}
+        json.dump(base, open(os.path.join(out, "data_est.json"), "w", encoding="utf-8"), ensure_ascii=False)
+        none = {k: v for k, v in base.items() if k != "estimates"}
+        json.dump(none, open(os.path.join(out, "data_noest.json"), "w", encoding="utf-8"), ensure_ascii=False)
+        json.dump(ep, open(os.path.join(out, "est.json"), "w", encoding="utf-8"), ensure_ascii=False)
+        print("fixtures written to", out)
+    print(f"\n{len(FAILS)} failure(s)")
+    sys.exit(1 if FAILS else 0)
+
+
+if __name__ == "__main__":
+    main()

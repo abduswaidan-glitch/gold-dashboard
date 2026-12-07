@@ -243,6 +243,15 @@ tr:last-child td{border-bottom:0}
 .brief{border:1px solid var(--rule);border-inline-start:4px solid var(--gold);background:var(--surface);padding:14px 18px;margin:0 0 16px;border-radius:var(--radius);box-shadow:var(--shadow)}
 .brief h3{margin:0 0 6px;font-size:16px}
 .brief p{margin:0 0 6px;max-width:85ch;font-size:14.5px}
+.est .est-row{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;margin:4px 0;font-size:14.5px}
+.est-tag{display:inline-block;padding:1px 8px;border-radius:999px;border:1px solid var(--gold);color:var(--gold);font-size:12.5px;font-weight:600}
+.est .sub{color:var(--muted);font-size:13px}
+.est table{border-collapse:collapse;font-size:14px;margin:4px 0}
+.est th,.est td{padding:4px 10px;text-align:start;border-bottom:1px solid var(--rule)}
+.est td.ns{color:var(--muted)}
+.est-scroll{overflow-x:auto;max-width:100%}
+@media (max-width:480px){.est th,.est td{padding:4px 6px}}
+.est bdi{white-space:nowrap}
 .note-warn{color:var(--sell);font-size:13px}
 
 /* COT gauges */
@@ -325,7 +334,6 @@ td .sub{font-size:12px;margin-top:2px}tr.sep th{padding-top:14px}
 details.more{margin:4px 0 14px}details.more>summary{cursor:pointer;color:var(--muted);font-size:14px;padding:6px 0}
 h4.layer{margin:18px 0 8px;font-size:15.5px}h4.layer small{font-weight:400;font-size:12.5px;margin-inline-start:6px}
 .bias.sm{font-size:12.5px;padding:2px 10px;border-width:1px}
-.gex-quad h3{margin-bottom:10px}
 .dir{font-size:12.5px;font-weight:700;padding:1px 8px;border-radius:99px;margin-inline-end:4px;white-space:nowrap}
 .dir.up{background:color-mix(in srgb,var(--buy) 16%,transparent)} .dir.down{background:color-mix(in srgb,var(--sell) 16%,transparent)}
 .dir.flat{background:color-mix(in srgb,var(--blue) 16%,transparent);color:var(--blue)}
@@ -584,14 +592,23 @@ function sourceWarn(src){
   return `<p class="warn">${'تعذّر جلب هذا المصدر في آخر تشغيل'}: <bdi dir="ltr">${esc((s.error || '').slice(0, 140))}</bdi>. ${'المعروض هو آخر بيانات ناجحة'}${when}.</p>`;
 }
 
+/* عدد الأيام بالعربية، والحكم لآخر رقمين: 0 أقل من يوم، 1 يوم واحد (يوم بعد حرف جر)، 2 يومان (يومين)،
+   3-10 أيام، 11-99 يومًا، ومن 100: 100 و101 و102 يوم، و103-110 أيام، و111-199 يومًا */
+function daysAr(n, gen){
+  if (n <= 0) return 'أقل من يوم';
+  if (n === 1) return gen ? 'يوم' : 'يوم واحد';
+  if (n === 2) return gen ? 'يومين' : 'يومان';
+  const r = n % 100;
+  return `${n} ${n >= 100 && r <= 2 ? 'يوم' : r >= 3 && r <= 10 ? 'أيام' : 'يومًا'}`;
+}
 /* freshness: how old is the latest data point vs. what the source normally allows */
 function fresh(lastDate, maxDays){
   if (!lastDate) return '';
   const age = Math.floor((Date.now() - toDate(lastDate).getTime()) / 864e5);
   const ok = age <= maxDays;
-  return `<span class="fresh ${ok ? 'ok' : 'stale'}" title="${'عمر آخر قراءة'}: ${age} ${'يومًا'}">${ok
+  return `<span class="fresh ${ok ? 'ok' : 'stale'}" title="${'عمر آخر قراءة'}: ${daysAr(age)}">${ok
     ? 'محدَّث تلقائيًا ✓'
-    : `أقدم من المتوقع (${age} يومًا)`}</span>`;
+    : `أقدم من المتوقع (${daysAr(age)})`}</span>`;
 }
 
 function head(title, desc, chips, src, freshTag){
@@ -877,6 +894,7 @@ R.cb = () => {
   let h = head('البنوك المركزية: الإجمالي العالمي', '',
     ['شهري', cb.as_of ? `${'حتى'} ${fMonth.format(toDate(cb.as_of))}` : '', cb.reporting ? `${cb.reporting} بنكًا مركزيًا أبلغ عن هذا الشهر` : ''], 'imf', fresh(cb.as_of, 80));
   h += about(id, ABOUT.cb());
+  h += estCb();
   if (!s.length) return h + noData();
   h += reportView('cb', `آخر ${WINDOW} شهرًا`, flowModel(s, grossByMonth()), kgCfg({
     monthly:true, buy: 'إجمالي المشتريات', sell: 'إجمالي المبيعات', line: 'الحيازة الإجمالية', deltaLabel: 'الصافي (الدلتا)',
@@ -1052,7 +1070,7 @@ function posHTML(){
       : `ويخالفه COT حتى ${fDay.format(toDate(v.cot_to))} (${R[v.cot_read][1]}). الأحدث أرجح لما يجري الآن.`;
     h += `<div class="pos-verdict"><div class="pv-head"><span class="bias ${r[0]}">${r[1]}</span><div><b>${'الحكم الآن'}</b> · ${'حتى'} ${fDay.format(toDate(v.to))} · ${src}<div class="sub">${r[2]} ${agree}</div></div></div>
       ${n && n[state.lang] ? `<p class="pv-ai"><span class="ai-model">${'رأي Claude'}</span> ${esc(n[state.lang])}</p>` : ''}</div>`; }
-  if (q.roll && q.roll.warn) h += `<p class="warn">${`تنبيه: أول يوم إشعار لعقد ${q.roll.contract} في ${fDay.format(toDate(q.roll.fnd))} (بعد ${q.roll.days} يومًا). المتداولون يدوّرون مراكزهم الآن، فتغيّرات Open Interest أقل دلالة من المعتاد.`}</p>`;
+  if (q.roll && q.roll.warn) h += `<p class="warn">${`تنبيه: أول يوم إشعار لعقد ${q.roll.contract} في ${fDay.format(toDate(q.roll.fnd))} (بعد ${daysAr(q.roll.days, true)}). المتداولون يدوّرون مراكزهم الآن، فتغيّرات Open Interest أقل دلالة من المعتاد.`}</p>`;
   // الطبقة ١: الآن
   const dr = q.oi_daily_reads || [];
   h += `<h4 class="layer">${'١. الآن: ماذا يحدث؟'} <small class="muted">${'CME يومي، متأخر يومًا'}${q.oi_daily_last ? ` · ${ct(q.oi_daily_last.oi)} ${'عقدًا مفتوحًا في'} ${fDay.format(toDate(q.oi_daily_last.date))}` : ''}</small></h4>`;
@@ -1150,6 +1168,7 @@ R.signals = () => {
   let h = head('إشارات التطرف في COT', '', cats.length ? ['نطاق 3 سنوات', ...cotChips('cot', cats[0].recs)] : [], 'cot',
     cats.length ? fresh(last(cats[0].recs)[0], 11) : '');
   h += about('signals', ABOUT.signals());
+  h += estCot();
   if (!cats.length) return h + noData();
   if (!cats.find(c => c.id === state.sig)) state.sig = cats[0].id;
   const scored = cats.map(c => {
@@ -1354,7 +1373,7 @@ ABOUT.comex = () => [
 R.comex = () => {
   const id = 'comex', p = state.period[id], c = DATA.comex || {};
   const reg = c.registered || [], eli = c.eligible || [], tot = c.total || [];
-  let h = head('مخزون بورصة COMEX', '', ['يومي', tot.length ? `${tot.length} يومًا في السجل` : '', dailyNext(), tot.length ? seenChip('comex', last(tot)[0]) : ''], 'comex', tot.length ? fresh(last(tot)[0], 6) : '');
+  let h = head('مخزون بورصة COMEX', '', ['يومي', tot.length ? `${daysAr(tot.length)} ${'في السجل'}` : '', dailyNext(), tot.length ? seenChip('comex', last(tot)[0]) : ''], 'comex', tot.length ? fresh(last(tot)[0], 6) : '');
   h += about(id, ABOUT.comex());
   if (!tot.length) return h + noData();
   const byR = Object.fromEntries(reg), byE = Object.fromEntries(eli);
@@ -1401,7 +1420,7 @@ R.etf = () => {
   if ((DATA.wgc_etf || []).length) opts.push(['WGC', 'عالميًا (WGC)']);
   if (!opts.find(o => o[0] === state.etfFund)) state.etfFund = opts[0][0];
   h += chips('etffund', opts, state.etfFund);
-  if (state.etfFund === 'WGC') return h + sourceWarn('wgc') + wgcView();
+  if (state.etfFund === 'WGC') return h + sourceWarn('wgc') + estWgc() + wgcView();
   const s = state.etfFund === 'ALL' ? tot.series : funds[state.etfFund];
   const title = state.etfFund === 'ALL' ? `${'الإجمالي'} (${tot.use.join(' + ')})` : `${state.etfFund}: ${ETF_INFO[state.etfFund]}`;
   h += reportView('etf-' + state.etfFund, `${title}, ${`آخر ${WINDOW} يوم تداول`}`, flowModel(s), kgCfg({
@@ -1519,39 +1538,100 @@ function dualChart(title, a, b, o){
       <polyline points="${line(pb, YB)}" fill="none" stroke="var(--blue)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
       <div class="ticks spread">${ticks}</div></div>${o.note ? `<p class="explain">${o.note}</p>` : ''}</div>`;
 }
-function corr(xs, ys){
-  const n = xs.length; if (n < 10) return null;
-  const mx = xs.reduce((s, v) => s + v, 0) / n, my = ys.reduce((s, v) => s + v, 0) / n;
-  let sxy = 0, sxx = 0, syy = 0;
-  for (let i = 0; i < n; i++){ const a = xs[i] - mx, b = ys[i] - my; sxy += a * b; sxx += a * a; syy += b * b; }
-  return sxx && syy ? sxy / Math.sqrt(sxx * syy) : null;
-}
-/* correlation of daily changes: gold % change vs the driver's daily change, over the last n shared days */
-function changeCorr(driver, n, pct){
-  const g = (PRICES && PRICES.daily) || [], gm = new Map(g), xs = [], ys = [];
-  const d = driver.filter(r => gm.has(r[0])).slice(-(n + 1));
-  for (let i = 1; i < d.length; i++){
-    const g0 = gm.get(d[i - 1][0]), g1 = gm.get(d[i][0]);
-    xs.push((g1 / g0 - 1) * 100); ys.push(pct ? (d[i][1] / d[i - 1][1] - 1) * 100 : d[i][1] - d[i - 1][1]);
-  }
-  return corr(xs, ys);
-}
-
 /* ---------- macro drivers ---------- */
 ABOUT.macro = () => [
   ['ماذا يعرض؟', 'المحرّكات الكبرى لسعر الذهب: العائد الحقيقي لسندات الخزانة الأمريكية لأجل 10 سنوات (TIPS)، والعائد الاسمي، والتضخم المتوقع (Breakeven)، ومؤشر الدولار DXY، مع مقارنة الذهب بكل منها والارتباط بينهما.'],
   ['المصادر', 'بنك الاحتياطي الفيدرالي في سانت لويس (FRED): DFII10 للعائد الحقيقي، وDGS10 للعائد الاسمي، وT10YIE للتضخم المتوقع. ومؤشر الدولار DXY من Yahoo Finance. البيانات يومية منذ 2018.'],
-  ['كيف تقرؤه؟', 'الذهب لا يدفع عائدًا، فارتفاع العائد الحقيقي يرفع تكلفة الاحتفاظ به ويضغط عليه عادةً، وكذلك ارتفاع الدولار. لذلك الارتباط الطبيعي سالب. الارتباط الموجب يعني أن الذهب «انفصل» عن العوائد، وغالبًا يكون ذلك بفعل مشتريات البنوك المركزية أو الطلب على الملاذ الآمن.'],
-  ['الحدود', 'FRED تنشر قيمة اليوم في صباح اليوم التالي عادةً. الارتباط محسوب على التغيرات اليومية لآخر 60 يوم تداول مشترك، وهو يتغير مع الوقت ولا يصلح وحده للتنبؤ.'],
+  ['كيف تقرؤه؟', 'الأرقام كما هي، مع تاريخ كل منها. جدول الارتباط يعرض معامل تغيرات الذهب اليومية مع كل عامل على 20 و60 و250 جلسة، وما تحت عتبة الدلالة قد يكون صدفة. الارتباط ليس سببية. والعائد الحقيقي يظهر معه تقدير مبكر موسوم «تقدير» مع دقته المقيسة حتى يصدر رقم FRED.'],
+  ['الحدود', 'FRED تنشر قيمة اليوم في صباح اليوم التالي عادةً. الارتباط محسوب على التغيرات اليومية لأيام التداول المشتركة، ويتغير مع الوقت ولا يصلح وحده للتنبؤ. الارتباطات والتقديرات تُحسب كل 3 ساعات تقريبًا.'],
 ];
 const MACRO_P = () => [['1y', 'سنة'], ['3y', '3 سنوات'], ['all', 'منذ 2018']];
-function corrRead(c){
-  if (c == null) return '—';
-  const t = c <= -0.3 ? 'علاقة عكسية واضحة (الطبيعي)'
-    : c >= 0.3 ? 'انفصال: يتحركان معًا'
-    : 'علاقة ضعيفة حاليًا';
-  return `${bd((c > 0 ? '+' : c < 0 ? '−' : '') + nf2.format(Math.abs(c)))} · ${t}`;
+/* ---------- early estimates and correlations: data.estimates (runbook 2.1 item 9, decided 5 Dec 2026) ----------
+   each item carries its kind (estimate / base_rate / measurement); an estimate shows the last official figure, its date
+   and age, then the estimate with its error and its measured direction accuracy with n and window. Numbers only. */
+const EST = () => DATA.estimates || {};
+const EST_TAG = {estimate: 'تقدير', base_rate: 'معدل تاريخي، لا تقدير', measurement: 'قياس'};
+const estTag = k => `<span class="est-tag" data-kind="${esc(k)}">${EST_TAG[k] || esc(k)}</span>`;
+const estDay = d => !d ? '—' : d.length === 7 ? fMonth.format(toDate(d + '-01')) : fDay.format(toDate(d));
+const estAge = d => { if (!d) return '';
+  const t = d.length === 7 ? new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7), 0)) : toDate(d);
+  const n = Math.floor((Date.now() - t) / 864e5);
+  return n >= 0 ? `${'عمره'} ${daysAr(n)}` : ''; };
+const EST_WIN = w => { const m = /^(\d+)([dwm])$/.exec(w || ''); if (!m) return '';
+  return `${bd(m[1])} ${{d: 'جلسة', w: 'أسبوعًا', m: 'شهرًا'}[m[2]]}`; };
+const estAcc = (a, unit) => !a || a.direction_hit_rate == null ? '' :
+  `<div class="sub est-acc">${'دقة الاتجاه المقيسة'}: ${bd(nf0.format(a.direction_hit_rate * 100) + '%')} ${'من'} ${bd('n=' + a.n)}`
+  + ` (${EST_WIN(a.window)}، ${a.out_of_sample ? 'خارج العينة' : 'داخل العينة'})`
+  + (a.error_1sd != null ? ` · ${'خطأ 1σ'}: ${bd('±' + (Math.abs(a.error_1sd) >= 100 ? nf0 : nf1).format(a.error_1sd))} ${unit}` : '') + '</div>';
+const estOff = (label, v, d) => `<div class="est-row"><span>${label}</span><b>${v}</b><span class="sub">${estDay(d)} · ${estAge(d)}</span></div>`;
+
+function estRealYield(){
+  const e = (EST().nowcasts || {}).real_yield; if (!e) return '';
+  const o = e.official || {}, x = e.estimate, pc = v => v == null ? '—' : bd(nf2.format(v) + '%');
+  return `<div class="brief est" data-est="real_yield"><h3>${'العائد الحقيقي 10 سنوات: آخر رقم رسمي والتقدير المبكر'}</h3>
+    ${estOff('الرسمي (FRED)', pc(o.value), o.as_of)}
+    ${x ? `<div class="est-row">${estTag(e.kind)}<b>${pc(x.value)}</b><span>${bd('±' + nf1.format(x.error_1sd_bp) + ' bp')}</span>
+      <span class="sub">${'حتى'} ${estDay(x.as_of)} (${bd(x.sessions_ahead)} ${'جلسة بعد الرسمي'})</span></div>`
+      : `<div class="est-row sub">${'لا تقدير الآن: الرقم الرسمي هو الأحدث.'}</div>`}
+    ${estAcc(e.accuracy, 'bp')}
+    <p class="sub">${'تقدير تغيّر العائد الحقيقي من العائد الاسمي اللحظي (^TNX). يحل محله رقم FRED حين يصدر.'}</p></div>`;
 }
+function estCot(){
+  const e = (EST().nowcasts || {}).cot_managed_money; if (!e) return '';
+  const o = e.official || {}, x = e.estimate, ct = v => v == null ? '—' : bd(nf0.format(v)) + ' ' + U.ct();
+  return `<div class="brief est" data-est="cot_managed_money"><h3>${'Managed Money: صافي المركز في تقرير COT القادم'}</h3>
+    ${estOff('الرسمي (CFTC، أسبوع ينتهي)', ct(o.value), o.as_of)}
+    ${x ? `<div class="est-row">${estTag(e.kind)}<b>${ct(x.value)}</b><span>${'التغير'}: ${sCT(x.change)} ${bd('±' + nf0.format(x.error_1sd))}</span>
+      <span class="sub">${'أسبوع ينتهي'} ${estDay(x.as_of)} · ${'البيانات حتى'} ${estDay(x.data_through)}${x.covers_full_week ? '' : ` · ${'الأسبوع لم يكتمل'}`}</span></div>`
+      : `<div class="est-row sub">${'لا تقدير الآن.'}</div>`}
+    ${estAcc(e.accuracy, U.ct())}
+    <p class="sub">${'تقدير من تغيّر السعر وOpen Interest اليومي في CME. يحل محله تقرير CFTC حين يصدر.'}</p></div>`;
+}
+function estWgc(){
+  const e = (EST().nowcasts || {}).wgc_global_etf_flows; if (!e) return '';
+  const o = e.official || {}, xs = e.estimates || [], usd = v => bd((v < 0 ? '−$' : '$') + nf1.format(Math.abs(v)) + 'bn');
+  return `<div class="brief est" data-est="wgc_global_etf_flows"><h3>${'تدفقات صناديق الذهب العالمية (WGC): الأشهر التي لم تصدر'}</h3>
+    <div class="est-row"><span>${'آخر شهر صدر'}</span><b>${estDay(o.as_of)}</b><span class="sub">${estAge(o.as_of)}</span></div>
+    ${xs.length ? xs.map(x => `<div class="est-row">${estTag(e.kind)}<span>${estDay(x.month)}</span><b>${usd(x.value)}</b>
+      <span>${bd('±' + nf1.format(x.error_1sd))}</span><span class="sub">${x.month_complete ? 'الشهر مكتمل' : `${'الشهر جارٍ، البيانات حتى'} ${estDay(x.data_through)}`}</span></div>`).join('')
+      : `<div class="est-row sub">${'لا تقدير الآن.'}</div>`}
+    ${estAcc(e.accuracy, '$bn')}
+    <p class="sub">${'تقدير من تدفق GLD وGLDM الأمريكيين في الشهر نفسه. الدقة داخل العينة وعينتها قصيرة. يحل محله تقرير WGC حين يصدر.'}</p></div>`;
+}
+function estCb(){
+  const e = (EST().nowcasts || {}).central_banks; if (!e) return '';
+  const o = e.official || {}, miss = e.months_not_yet_reported || [];
+  return `<div class="brief est" data-est="central_banks"><h3>${'البنوك المركزية: الأشهر التي لم يصدر رقمها'}</h3>
+    <div class="est-row"><span>${'آخر شهر رسمي (IMF)'}</span><b>${estDay(o.as_of)}</b><span class="sub">${estAge(o.as_of)}</span></div>
+    <div class="est-row">${estTag(e.kind)}<span>${'منذ'} ${estDay(e.since)}: ${'أشهر بشراء صافٍ'} ${bd(nf0.format(e.share_of_months_net_buying * 100) + '%')}
+      · ${'المتوسط'} ${bd(nf1.format(e.mean_t_per_month) + ' ±' + nf1.format(e.sd_t))} ${U.t()}/${'شهر'} · ${'آخر 12 شهرًا'} ${bd(nf1.format(e.last_12_months_t))} ${U.t()}</span></div>
+    ${miss.length ? `<p class="sub">${'لم تصدر بعد'}: ${miss.map(estDay).join('، ')}. ${'المعدل التاريخي ليس تقديرًا لهذه الأشهر.'}</p>` : ''}</div>`;
+}
+const EST_DRV = {real_yield: 'العائد الحقيقي', dollar: 'الدولار DXY', nq: 'Nasdaq (NQ)', vix: 'VIX', oil: 'النفط', silver: 'الفضة', platinum: 'البلاتين'};
+function estCorr(){
+  const E = EST(), c = E.correlations; if (!c || !c.drivers) return '';
+  const T = c.thresholds || {}, N = ['r20', 'r60', 'r250'];
+  const cell = (v, k) => v == null ? '<td class="ns">—</td>'
+    : `<td class="${Math.abs(v) >= T[k] ? 'sig' : 'ns'}">${bd((v > 0 ? '+' : v < 0 ? '−' : '') + nf2.format(Math.abs(v)))}${Math.abs(v) >= T[k] ? '' : ' ·'}</td>`;
+  let h = `<div class="brief est" data-est="correlations"><h3>${'ارتباط تغيرات الذهب اليومية بغيره'} ${estTag(c.kind)}</h3>
+    <div class="est-scroll"><table><thead><tr><th>${'الجلسات'}</th>${N.map(k => `<th>${bd(k.slice(1))}</th>`).join('')}<th>${'حتى'}</th></tr></thead><tbody>
+    ${Object.entries(c.drivers).map(([k, v]) => `<tr><td>${EST_DRV[k] || esc(k)}</td>${N.map(n => cell(v[n], n)).join('')}<td class="sub">${v.as_of ? bd(dm(v.as_of)) : '—'}</td></tr>`).join('')}
+    </tbody></table></div>
+    <p class="sub">${'عتبة الدلالة (95%)'}: ${N.map(k => `${bd(k.slice(1))} ${'جلسة'} ${bd('±' + nf2.format(T[k]))}`).join('، ')}. ${'ما تحتها مُعلَّم بنقطة وقد يكون صدفة.'}</p>
+    <p class="sub"><b>${'الارتباط ليس سببية.'}</b> ${'التغيرات اليومية على أيام التداول المشتركة.'}</p></div>`;
+  const x = E.explained_20d;
+  if (x) h += `<div class="brief est" data-est="explained_20d"><h3>${'حركة الذهب في 20 جلسة وما يفسّره العائد الحقيقي والدولار'} ${estTag(x.kind)}</h3>
+    <div class="est-row"><span>${'حركة الذهب'}</span><b>${sPCT(x.gold_actual_pct)}</b><span>${'المفسَّر بالانحدار'}</span><b>${sPCT(x.explained_by_real_yield_and_dollar_pct)}</b>
+      <span>${'غير المفسَّر'}</span><b>${sPCT(x.unexplained_pct)}</b><span>${bd('R² = ' + nf2.format(x.model_r2))}</span></div>
+    <p class="sub">${'الفترة'}: ${bd(esc(x.window))}. ${'انحدار متحرك على'} ${bd(x.regression_sessions)} ${'جلسة، داخل العينة. قياس لا تقدير، ولا يحدد سبب الجزء غير المفسَّر.'}</p></div>`;
+  const mb = E.metals_breadth;
+  if (mb) h += `<div class="brief est" data-est="metals_breadth"><h3>${'الذهب مقابل الفضة والبلاتين (20 جلسة)'} ${estTag(mb.kind)}</h3>
+    <div class="est-row"><span>${'الذهب'}</span><b>${sPCT(mb.gold_20d_pct)}</b><span>${'الفضة والبلاتين'}</span><b>${sPCT(mb.metals_20d_pct)}</b>
+      <span>${'الفرق'}</span><b>${sPCT(mb.gold_minus_metals_20d_pct)}</b><span>${bd('r60 = ' + nf2.format(mb.corr_60d))}</span></div>
+    <p class="sub">${'الأوزان عكس تقلب 60 جلسة'}: ${'الفضة'} ${bd(nf2.format((mb.weights || {}).silver))}، ${'البلاتين'} ${bd(nf2.format((mb.weights || {}).platinum))}. ${'الفترة'}: ${bd(esc(mb.window_20d))}.</p></div>`;
+  return h;
+}
+
 R.macro = () => {
   const m = DATA.macro || {}, r = m.real10 || [];
   let h = head('محرّكات الماكرو: العوائد والدولار',
@@ -1575,13 +1655,10 @@ R.macro = () => {
       <div class="sub">${'أسبوع'}: ${bd(sg(last(m.vix)[1] - m.vix[m.vix.length - 6][1]) + nf2.format(Math.abs(last(m.vix)[1] - m.vix[m.vix.length - 6][1])))} · ${last(m.vix)[1] >= 25 ? 'توتر مرتفع' : last(m.vix)[1] >= 18 ? 'حذر' : 'هدوء'}</div>
       <div class="sub">${fDay.format(toDate(last(m.vix)[0]))}</div></div>` : ''}</div>`;
   h += `<p class="explain">${'الألوان من منظور الذهب: الأخضر يعني تغيرًا داعمًا للذهب (عائد أو دولار أدنى)، والأحمر ضاغطًا عليه.'}</p>`;
+  h += estRealYield();
   h += fedHTML(m.fed);
-  const cr = changeCorr(r, 60, false), cd = dx.length ? changeCorr(dx, 60, true) : null, cn = (m.nq || []).length ? changeCorr(m.nq, 60, true) : null;
-  const nqRead = cn == null ? '—' : `${bd((cn > 0 ? '+' : cn < 0 ? '−' : '') + nf2.format(Math.abs(cn)))} · ${cn >= 0.3 ? 'يتحركان معًا (في أوقات الضغط قد يعني بيعًا للسيولة)'
-    : cn <= -0.3 ? 'الذهب يتحرك عكس الأسهم (سلوك الملاذ الآمن)' : 'علاقة ضعيفة حاليًا'}`;
-  h += `<div class="brief"><h3>${'هل ما زال الذهب يتبع العوائد والدولار؟'}</h3>
-    <p>${'ارتباط التغيرات اليومية خلال آخر 60 يوم تداول'}:</p>
-    <p>${'الذهب والعائد الحقيقي'}: <b>${corrRead(cr)}</b><br>${'الذهب والدولار'}: <b>${corrRead(cd)}</b><br>${'الذهب وNasdaq (NQ)'}: <b>${nqRead}</b></p></div>`;
+  // الارتباطات من data.estimates بعتبة الدلالة، بدل قراءة «الطبيعي/الملاذ» السابقة (الدليل 2.1 البند 9)
+  h += estCorr();
   h += liqHTML();
   const P = state.macroP || '1y', from = P === 'all' ? '0000' : new Date(Date.now() - (P === '1y' ? 365 : 1095) * 864e5).toISOString().slice(0, 10);
   h += chips('macrop', MACRO_P(), P);
@@ -1624,23 +1701,10 @@ function fedHTML(f){
 }
 
 /* ---------- GEX on GLD ---------- */
-const QUAD = () => ({
-  ap: ['Aligned positive', 'pos', 'فوق مستويي Zero Gamma: تخميد. حركة طحن وعودة إلى المتوسط، وتلاشي الأطراف ناجح غالبًا.'],
-  rc: ['Rented calm', 'mix', 'فوق Zero Gamma الكلي وتحت مستوى أقرب استحقاق: الهيكل مضخِّم والتدفق القريب مخمِّد. ارتدادات صاعدة داخل هيكل هش، فلا تحمل Long لفترة طويلة.'],
-  wp: ['Whip inside positive', 'mix', 'تحت Zero Gamma الكلي وفوق مستوى أقرب استحقاق: الهيكل مخمِّد والتدفق القريب مضخِّم. تجاوزات حادة وفشل عمليات التلاشي، ثم ارتداد متأخر.'],
-  an: ['Aligned negative', 'neg', 'تحت مستويي Zero Gamma: تضخيم × تضخيم. أيام اتجاه، وانهيارات متتالية، وتوسّع في التقلب، ومستويات عنيفة.'],
-});
-function gexQuad(g){
-  /* GEX evaluated at the live GC price when available (gex.live); the GLD snapshot price lags outside US hours */
-  const lv = g.live || {}, S = lv.s_gld || g.spot, T = lv.total_m != null ? lv.total_m : g.total_m;
-  const above = (z, tot) => z != null ? S >= z : tot >= 0;
-  const a = above(g.zero_all, T), n = above(g.zero_near, g.near_total_m);
-  return a && n ? 'ap' : a ? 'rc' : n ? 'wp' : 'an';
-}
 ABOUT.gex = () => [
   ['ماذا يعرض؟', 'خريطة Gamma لخيارات صندوق GLD، أكبر صندوق ذهب في العالم: Net GEX، وCall Wall وPut Wall، ومستوى Zero Gamma (الـ HVL) لكل الاستحقاقات ولأقرب استحقاق. ويظهر كل مستوى أيضًا بما يعادله على عقد الذهب GC.'],
   ['المصدر وطريقة الحساب', 'سلسلة خيارات GLD من Cboe مجانًا بتأخير 15 دقيقة. GEX لكل عقد = Gamma × Open Interest × 100 × السعر² × 1٪، والـ Calls موجبة والـ Puts سالبة (العرف المعتاد: المتعاملون Long Calls وShort Puts). Zero Gamma هو السعر الذي ينقلب عنده المجموع من سالب إلى موجب، بإعادة حساب Gamma بنموذج Black-Scholes. ما يعادل GC = مستوى GLD × (سعر GC ÷ سعر GLD).'],
-  ['كيف تقرؤه؟', 'Positive GEX: المتعاملون يبيعون الصعود ويشترون الهبوط، فتُكبح الحركة. Negative GEX: يطاردون الحركة فتتضخم. وموقع السعر من مستويي Zero Gamma يحدد أحد الأرباع الأربعة في الأعلى. Call Wall مقاومة، وPut Wall دعم، ما لم يُكسرا بتدفق قوي.'],
+  ['كيف تقرؤه؟', 'أرقام محسوبة تُعرض كبيانات: Net GEX بإشارته وحجمه، والسعر الذي ينقلب عنده مجموع Gamma (Zero Gamma)، وسعرا التنفيذ بأكبر Gamma للـ Calls وللـ Puts (Call Wall وPut Wall). لا تُعرض هنا مستويات دعم أو مقاومة ولا تفسير لسلوك السعر عندها. في تقييم المنصة حتى 5 ديسمبر 2026: صمدت 37.9٪ من 29 لمسة لهذه المستويات، مقابل 47.9٪ من 71 لمسة لمستويات المقارنة (نطاقات σ والقمم والقيعان السابقة). الحكم: فشل.'],
   ['الحدود', 'Open Interest يتحدث مرة يوميًا، فلا يرى هذا القسم تدفقات الحجم خلال الجلسة ولا 0DTE لحظيًا كما في الاشتراكات المدفوعة. افتراض مراكز المتعاملين قد يكون خاطئًا. GLD يتبع الذهب الفوري، والمعادل على GC تقريبي. نعرض المستويات المحسوبة فقط لا بيانات Cboe الخام. التحديث كل 3 ساعات تقريبًا في أيام العمل.'],
 ];
 /* GLD market time of the snapshot's inputs (gex.market), not the fetch time: in session its time, otherwise the session close */
@@ -1652,24 +1716,23 @@ const gexStale = g => (g || {}).stale ? `<span class="fresh stale">${'GEX متو
 R.gex = () => {
   const g = DATA.gex;
   let h = head('GEX على GLD: مستويات Gamma',
-    'أين يكبح المتعاملون حركة الذهب وأين يضخّمونها.',
+    'Net GEX وZero Gamma والـ Walls محسوبة من سلسلة خيارات GLD.',
     ['Cboe، مؤجل 15 دقيقة', g && g.asof ? `${'بيانات السوق'}: ${gexMk(g)}` : ''], 'gex', g && g.asof ? fresh((g.market || {}).session || g.asof.slice(0, 10), 4) : '');
   h += about('gex', ABOUT.gex());
   if (!g || !g.spot) return h + noData();
   const r = g.gc_ratio, lvl = v => v == null ? '—' : `${r ? USD(v * r) : USD(v)}`, gld = v => v == null ? '' : `GLD ${bd(nf2.format(v))}`;
-  const q = QUAD()[gexQuad(g)], mUSD = v => bd(sg(v) + '$' + nf0.format(Math.abs(v)) + 'M');
+  const mUSD = v => bd(sg(v) + '$' + nf0.format(Math.abs(v)) + 'M');
   const lv = g.live || {}, liveT = lv.total_m != null ? lv.total_m : null, tm = s => s ? fStamp.format(new Date(s)) : '';
   if (g.stale) h += `<p class="warn">${gexStale(g)} ${'مصدر Cboe يفشل منذ تلك الجلسة. كل الأرقام هنا، ومنها Net GEX «الحي»، محسوبة من تلك اللقطة القديمة، لا من مراكز اليوم.'}</p>`;
-  h += `<div class="brief gex-quad"><h3><span class="bias ${q[1]}">${q[0]}</span></h3><p>${q[2]}</p></div>`;
   const fig = (label, v, sub, c = '') => `<div class="fig"><h3>${label}</h3><div class="v ${c}">${v}</div><div class="sub">${sub}</div></div>`;
   h += `<div class="figs">
-    ${liveT != null ? fig('Net GEX عند سعر GC الحي', mUSD(liveT), `${liveT >= 0 ? 'موجب: تخميد' : 'سالب: تضخيم'} · GC ${bd(nf1.format(lv.price_gc))} · ${tm(lv.utc)}${g.stale ? ` · ${'من لقطة'} ${fDay.format(toDate(g.stale.session))}` : ''}`, cls(liveT)) : ''}
+    ${liveT != null ? fig('Net GEX عند سعر GC الحي', mUSD(liveT), `GC ${bd(nf1.format(lv.price_gc))} · ${tm(lv.utc)}${g.stale ? ` · ${'من لقطة'} ${fDay.format(toDate(g.stale.session))}` : ''}`, cls(liveT)) : ''}
     ${fig('Net GEX (لقطة GLD)', mUSD(g.total_m), `${'عند سعر GLD'} ${bd(nf2.format(g.spot))} · ${gexMk(g)}`, cls(g.total_m))}
     ${fig('السعر الحالي ≈ GC', lv.price_gc ? USD(lv.price_gc) : lvl(g.spot), lv.s_gld ? `GLD ≈ ${bd(nf2.format(lv.s_gld))}` : gld(g.spot))}
     ${fig('Zero Gamma (كل الاستحقاقات)', lvl(g.zero_all), g.zero_all == null ? 'لا يوجد انقلاب قريب' : gld(g.zero_all))}
     ${fig(`${'Zero Gamma (أقرب استحقاق)'}`, lvl(g.zero_near), `${g.zero_near == null ? 'لا يوجد انقلاب قريب' : gld(g.zero_near)} · ${fDay.format(toDate(g.near_exp))}`)}
-    ${fig('Call Wall', lvl(g.call_wall), `${gld(g.call_wall)} · ${'مقاومة'}`, 'up')}
-    ${fig('Put Wall', lvl(g.put_wall), `${gld(g.put_wall)} · ${'دعم'}`, 'down')}</div>`;
+    ${fig('Call Wall', lvl(g.call_wall), gld(g.call_wall))}
+    ${fig('Put Wall', lvl(g.put_wall), gld(g.put_wall))}</div>`;
   const st = g.strikes || [];
   if (st.length > 2){
     const W = 640, H = 240, T = 10, B = 10, n = st.length, cw = W / n;
@@ -1694,9 +1757,9 @@ R.gex = () => {
   }
   const hist = (g.history || []).slice().reverse();
   if (hist.length) h += `<h3 class="rv-title">${'سجل المستويات اليومي'}</h3>
-    <div class="tablebox"><table data-hm="3,7"><thead><tr><th>${'التاريخ'}</th><th class="n">${'السعر ≈ GC'}</th><th class="n">Zero Gamma</th><th class="n">${'Zero Gamma قريب'}</th><th class="n">Put Wall</th><th class="n">Call Wall</th><th class="n">Net GEX</th><th>${'الربع'}</th></tr></thead><tbody>
-    ${hist.map(x => { const rr = x.gc_ratio || r, f = v => v == null ? '—' : bd(nf0.format(v * (rr || 1))), qq = QUAD()[gexQuad({...x, near_total_m: x.total_m})];
-      return `<tr><td>${fDay.format(toDate(x.d))}</td><td class="n">${f(x.spot)}</td><td class="n">${f(x.zero_all)}</td><td class="n">${f(x.zero_near)}</td><td class="n">${f(x.put_wall)}</td><td class="n">${f(x.call_wall)}</td><td class="n ${cls(x.total_m)}">${mUSD(x.total_m)}</td><td><span class="badge" style="background:color-mix(in srgb,var(--muted) 18%,transparent)">${qq[0]}</span></td></tr>`; }).join('')}</tbody></table></div>`;
+    <div class="tablebox"><table data-hm="3,7"><thead><tr><th>${'التاريخ'}</th><th class="n">${'السعر ≈ GC'}</th><th class="n">Zero Gamma</th><th class="n">${'Zero Gamma قريب'}</th><th class="n">Put Wall</th><th class="n">Call Wall</th><th class="n">Net GEX</th></tr></thead><tbody>
+    ${hist.map(x => { const rr = x.gc_ratio || r, f = v => v == null ? '—' : bd(nf0.format(v * (rr || 1)));
+      return `<tr><td>${fDay.format(toDate(x.d))}</td><td class="n">${f(x.spot)}</td><td class="n">${f(x.zero_all)}</td><td class="n">${f(x.zero_near)}</td><td class="n">${f(x.put_wall)}</td><td class="n">${f(x.call_wall)}</td><td class="n ${cls(x.total_m)}">${mUSD(x.total_m)}</td></tr>`; }).join('')}</tbody></table></div>`;
   return h;
 };
 
@@ -1712,46 +1775,25 @@ function calendarHTML(){
     <div class="tablebox"><table class="pos-t"><thead><tr><th>الموعد</th><th>الحدث</th><th class="n">التوقع</th><th class="n">السابق</th><th class="n">الفعلي</th><th>الأثر المعتاد</th></tr></thead><tbody>
     ${evs.map(e => { const t = new Date(e.utc), past = t.getTime() < now;
       return `<tr class="${past ? 'muted' : ''}"><td>${esc(WK.format(t))}</td><td><b>${esc(W[e.weight] || '')}</b> ${bd(esc(e.title))}</td><td class="n">${bd(esc(e.forecast || '—'))}</td><td class="n">${bd(esc(e.previous || '—'))}</td><td class="n">${bd(esc(e.actual || (past ? '…' : '—')))}</td><td><small>${H[e.higher_means] || ''}</small></td></tr>`; }).join('')}</tbody></table></div>
-    <p class="df-line muted">تقرير Claude يقرأ هذه الأحداث ويزنها في الاحتمالات والسيناريوهات، ويربط كل حدث بمنطقة من مناطق التجمّع.</p></section>`;
+    <p class="df-line muted">المصدر ForexFactory؛ «الأثر المعتاد» قاعدة عامة لا توقع.</p></section>`;
 }
 
 /* ---------- statistical direction filter (tested rules only) ---------- */
-/* سلّم المراحل: فوق كم من MA20 وMA50 وMA200 يغلق السعر، والخطوة التالية والتراجع، ومعدلات الذهب التاريخية عند كل مرحلة */
-function stagesHTML(f){
-  const st = f.stages; if (!st || !st.hist) return '';
-  const P = v => bd('$' + nf1.format(v)), nm = {ma20: 'MA20', ma50: 'MA50', ma200: 'MA200'};
-  const pc = v => v == null ? '—' : bd(nf0.format(v) + '%');
-  const sgx = x => x && x.sig != null ? ` <span class="muted">(${bd((x.sig >= 0 ? '+' : '−') + nf1.format(Math.abs(x.sig)) + 'σ')})</span>` : '';
-  const ST = ['تحت الثلاثة', 'فوق واحد منها', 'فوق اثنين منها', 'فوق الثلاثة'];
-  const ab = Object.entries(st.above || {}), on = ab.filter(([, v]) => v).map(([k]) => nm[k]), off = ab.filter(([, v]) => !v).map(([k]) => nm[k]);
-  return `<h3 class="rv-title">${'سلّم المراحل'} <small class="muted">${'MA20 · MA50 · MA200 بسعر GC · وصف لا ميزة'}</small></h3>
-    <p class="df-line"><b>${'الآن'}:</b> ${ST[st.now]}${on.length ? ` (${'فوق'} ${on.join(' و')}` : ' ('}${on.length && off.length ? '، ' : ''}${off.length ? `${'تحت'} ${off.join(' و')}` : ''})
-      ${st.up ? ` · <b>${'الخطوة التالية'}:</b> ${'إغلاق فوق'} ${nm[st.up.id]} ${'عند'} ${P(st.up.v)}${sgx(st.up)}` : ''}
-      ${st.down ? ` · <b>${'التراجع'}:</b> ${'إغلاق دون'} ${nm[st.down.id]} ${'عند'} ${P(st.down.v)}${sgx(st.down)}` : ''}</p>
-    <div class="tablebox"><table class="pos-t"><thead><tr><th>${'المرحلة'}</th><th class="n">${'أعلى بعد 5 جلسات'}</th><th class="n">${'بعد 10 جلسات'}</th><th class="n">${'العدد'}</th></tr></thead><tbody>
-    ${[0, 1, 2, 3].filter(k => st.hist[k]).map(k => `<tr class="${k === st.now ? 'df-cur' : ''}"><td>${ST[k]}${k === st.now ? ` <span class="chip">${'الآن'}</span>` : ''}</td><td class="n">${pc(st.hist[k].up5)}</td><td class="n">${pc(st.hist[k].up10)}</td><td class="n">${bd(nf0.format(st.hist[k].n))}</td></tr>`).join('')}
-    </tbody></table></div>
-    <p class="df-line muted">${'معدلات تاريخية منذ 2008 تُعاد كل يوم: كم مرة كان الذهب أعلى بعد 5 و10 جلسات حين أغلق في كل مرحلة. ليست ميزة مختبرة خارج العينة؛ الميزة الوحيدة المثبتة هي القاعدة أدناه.'}</p>`;
-}
 function filterHTML(){
   const f = DATA.direction_filter;
   if (!f || !f.bands) return '';
-  const st = f.stats || {}, bk = st.buckets || {}, tr = f.track || {}, su = f.sigma_usd, P = v => bd('$' + nf1.format(v));
+  const st = f.stats || {}, bk = st.buckets || {}, su = f.sigma_usd, P = v => bd('$' + nf1.format(v));
   const RG = {up: ['pos', 'نظام صاعد'], down: ['neg', 'نظام هابط'], mixed: ['mix', 'نظام مختلط']};
   const rg = RG[f.regime] || RG.mixed, e = bk.down_above || {};
   const sigB = f.signal === 'long_edge'
-    ? ['pos', `ميزة Long: صعدت الجلسة التالية ${nf0.format(e.up1)}٪ تاريخيًا`]
+    ? ['pos', `ميزة Long: الجلسة التالية صعدت ${nf0.format(e.up1)}٪${e.n ? ` (${nf0.format(e.n)})` : ''} `
+        + `مقابل ${nf0.format(st.base_up1)}٪${st.base_n ? ` (${nf0.format(st.base_n)})` : ''} في كل الجلسات`]
     : ['neu', 'لا ميزة إحصائية: الجهتان مفتوحتان'];
-  const gx = f.gex, gxB = gx && (gx.regime === 'positive'
-    ? ['neu', 'Gamma موجبة: حركة مخمَّدة، الحواف للارتداد']
-    : ['mix', 'Gamma سالبة: حركة مضخَّمة، الكسر قد يمتد']);
-  if (gxB && gx.stale) gxB[1] += ` · ${'متوقفة منذ'} ${fDay.format(toDate(gx.stale.session))}`;
-  const NM = {close: 'إغلاق آخر جلسة', ma200: 'MA200', ma50: 'MA50',
-    pdh: 'أعلى الجلسة السابقة', pdl: 'أدنى الجلسة السابقة',
-    pwh: 'أعلى الأسبوع السابق', pwl: 'أدنى الأسبوع السابق',
+  const NM = {close: 'إغلاق آخر جلسة', ma200: 'MA200',
     zero_gamma: 'Zero Gamma (من GLD)', call_wall: 'Call Wall (من GLD)', put_wall: 'Put Wall (من GLD)',
-    vp_poc: 'POC الجلسة السابقة', vp_vah: 'VAH الجلسة السابقة', vp_val: 'VAL الجلسة السابقة', wk_poc: 'POC الأسبوع السابق',
-    sp: 'Single prints (الجلسة النهارية)'};
+  };
+  /* الدليل 2.1: VP والقمم والقيعان السابقة وMA50 لم تثبت مستوياتٍ؛ تخرج من الخريطة (MA50 يبقى رقمًا أعلاه) */
+  const OUT = /^(pdh|pdl|pwh|pwl|vp_|wk_poc|sp$|ma50$)/, LVS = (f.levels || []).filter(x => !OUT.test(x.id));
   const cov = {}; f.bands.forEach(b => { cov[`+${b.k}s`] = cov[`-${b.k}s`] = b.cover; });
   const lvName = x => { const id = x.id; if (/^(put|call)_\d$/.test(id)) return `${id.startsWith('put') ? 'Put' : 'Call'} ${bd(nf0.format(x.k))} ${'(من GLD)'}`;
     return NM[id] || `${bd(id.replace('s', 'σ').replace('-', '−'))} <span class="muted">(${'يحوي'} ${bd(nf0.format(cov[id]) + '%')})</span>`; };
@@ -1762,21 +1804,17 @@ function filterHTML(){
   const BK = [['down_above', 'جلسة هابطة · فوق MA200'], ['up_above', 'جلسة صاعدة · فوق MA200'],
     ['down_below', 'جلسة هابطة · تحت MA200'], ['up_below', 'جلسة صاعدة · تحت MA200']];
   const CM = '، ', er = st.edge_eras || [], pc = v => v == null ? '—' : bd(nf0.format(v) + '%');
+  const vs = (v, n, b, bn) => `${pc(v)} (${bd(nf0.format(n || 0))})${b != null && bn ? ` ${'مقابل'} ${pc(b)} (${bd(nf0.format(bn))}) ${'في كل جلسات الحقبة'}` : ''}`;
   let h = `<section class="ai-card dfilter">${f.tv_code ? '<button type="button" class="df-copy" data-tv-copy>انسخ المستويات</button>' : ''}<div class="ol-head"><h3>${'فلتر الاتجاه الإحصائي'}</h3>
     <small>${`للجلسة التالية بعد إغلاق ${fDay.format(toDate(f.asof))} · قواعد مختبرة منذ 2008 · ليس توقعًا`}</small></div>
     <p class="explain">${'اختبرنا 45 عاملًا (الاتجاه، والزخم، وCOT، والعوائد، والدولار، والصناديق، وغيرها) على بيانات الذهب منذ 2008: لا شيء منها يتنبأ باتجاه الجلسة التالية بدقة تُذكر، إلا قاعدة واحدة ثابتة عبر الحقب. أما حجم الحركة فيمكن تقديره جيدًا. لذلك يحدد هذا الفلتر الجهة المفضّلة وحدود الحركة المتوقعة؛ والدخول نفسه من الـ order flow عند أحد المستويات.'}</p>
-    <div class="df-badges"><span class="bias ${rg[0]} sm">${rg[1]}</span><span class="bias ${sigB[0]} sm">${sigB[1]}</span>${gxB ? `<span class="bias ${gxB[0]} sm">${gxB[1]}</span>` : ''}</div>
-    <div class="df-kv"><div><small>${'الإغلاق'}</small><b>${P(f.close)}</b></div><div><small>${'تغيّر الجلسة'}</small><b>${bd(`${sPCT(f.day_ret)}${f.z != null ? ` · ${sg(f.z) + nf1.format(Math.abs(f.z))}σ` : ''}`)}</b></div><div><small>${'MA200'}</small><b>${P(f.ma200)}</b></div><div><small>${'Momentum 120 يومًا'}</small><b>${sPCT(f.mom120)}</b></div><div><small>${'تقلّب 20 جلسة'}</small><b>${bd(nf2.format(f.sigma_pct) + '%')}</b></div><div><small>${'حركة يومية عادية (1σ)'}</small><b>${bd('±$' + nf1.format(su))}</b></div></div>
-    ${iv.kind !== 'regime_up_above' && IV ? `<p class="df-line"><b>${'الإبطال'}:</b> ${IV}</p>` : ''}${stagesHTML(f)}
-    ${(f.zones || []).length ? `<h3 class="rv-title">مناطق التجمّع <small class="muted">GC · كل منطقة تجمع مستويات متقاربة؛ ★ = اختارها Claude</small></h3>
-    <div class="tablebox"><table class="pos-t"><thead><tr><th>المنطقة</th><th class="n">النطاق</th><th>المستويات</th><th class="n">الوزن</th></tr></thead><tbody>
-    ${f.zones.map(z => { const fav = (f.focus || []).some(x => x.id === z.id), LV = Object.fromEntries(f.levels.map(x => [x.id, x]));
-      const nm = id => /^[+-]/.test(id) ? bd(id.replace('s', 'σ').replace('-', '−')) : (LV[id] ? lvName(LV[id]) : id);
-      return `<tr class="${fav ? 'df-cur' : ''}"><td><span class="bias sm ${z.role === 'support' ? 'pos' : z.role === 'resistance' ? 'neg' : 'mix'}">${{support: 'دعم', resistance: 'مقاومة', pivot: 'محور'}[z.role]}</span>${fav ? ' ★' : ''}</td><td class="n">${bd('$' + nf1.format(z.lo) + ' – $' + nf1.format(z.hi))}</td><td>${z.members.map(nm).join('، ')}</td><td class="n">${bd(nf1.format(z.score))}</td></tr>`; }).join('')}</tbody></table></div>` : ''}
-    <details class="df-all"><summary>كل المستويات (${bd(nf0.format(f.levels.length - 1))})</summary>
-    <h3 class="rv-title">${'خريطة المستويات'} <small class="muted">GC</small></h3>
+    <div class="df-badges"><span class="bias ${rg[0]} sm">${rg[1]}</span><span class="bias ${sigB[0]} sm">${sigB[1]}</span></div>
+    <div class="df-kv"><div><small>${'الإغلاق'}</small><b>${P(f.close)}</b></div><div><small>${'تغيّر الجلسة'}</small><b>${bd(`${sPCT(f.day_ret)}${f.z != null ? ` · ${sg(f.z) + nf1.format(Math.abs(f.z))}σ` : ''}`)}</b></div><div><small>${'MA200'}</small><b>${P(f.ma200)}</b></div>${f.ma50 != null ? `<div><small>${'MA50'}</small><b>${P(f.ma50)}</b></div>` : ''}<div><small>${'Momentum 120 يومًا'}</small><b>${sPCT(f.mom120)}</b></div><div><small>${'تقلّب 20 جلسة'}</small><b>${bd(nf2.format(f.sigma_pct) + '%')}</b></div><div><small>${'حركة يومية عادية (1σ)'}</small><b>${bd('±$' + nf1.format(su))}</b></div></div>
+    ${iv.kind !== 'regime_up_above' && IV ? `<p class="df-line"><b>${'الإبطال'}:</b> ${IV}</p>` : ''}
+    <details class="df-all"><summary>كل الأرقام (${bd(nf0.format(LVS.length - 1))})</summary>
+    <h3 class="rv-title">${'الأرقام بالنسبة إلى الإغلاق'} <small class="muted">GC · ${'بيانات لا مستويات دعم أو مقاومة'}</small></h3>
     <div class="tablebox"><table class="pos-t"><thead><tr><th>${'المستوى'}</th><th class="n">${'السعر'}</th><th class="n">${'البعد عن الإغلاق'}</th></tr></thead><tbody>
-    ${f.levels.map(x => { const dd = x.v - f.close;
+    ${LVS.map(x => { const dd = x.v - f.close;
       return `<tr class="${x.id === 'close' ? 'df-cur' : ''}"><td>${lvName(x)}</td><td class="n">${P(x.v)}</td><td class="n ${x.id === 'close' ? '' : cls(dd)}">${x.id === 'close' ? '—' : bd(sg(dd) + '$' + nf0.format(Math.abs(dd)) + ' · ' + sg(dd) + nf1.format(Math.abs(dd / su)) + 'σ')}</td></tr>`; }).join('')}</tbody></table></div></details>
     ${(f.swing || []).length ? `<h3 class="rv-title">${'نطاقات السوينغ'}</h3>
     <div class="tablebox"><table class="pos-t"><thead><tr><th>${'الأفق'}</th><th class="n">1σ</th><th class="n">${'النطاق'}</th><th class="n">${'يحوي تاريخيًا'}</th></tr></thead><tbody>
@@ -1785,54 +1823,10 @@ function filterHTML(){
     <h3 class="rv-title">${'ماذا حدث تاريخيًا بعد كل حالة'}</h3>
     <div class="tablebox"><table class="pos-t"><thead><tr><th>${'الحالة'}</th><th class="n">${'الجلسة التالية صاعدة'}</th><th class="n">${'بعد 5 جلسات'}</th><th class="n">${'العدد'}</th></tr></thead><tbody>
     ${BK.filter(([k]) => bk[k]).map(([k, n]) => `<tr class="${k === f.bucket ? 'df-cur' : ''}"><td>${n}${k === f.bucket ? ` <span class="chip">${'الآن'}</span>` : ''}</td><td class="n">${pc(bk[k].up1)}</td><td class="n">${pc(bk[k].up5)}</td><td class="n">${bd(nf0.format(bk[k].n))}</td></tr>`).join('')}
-    <tr><td class="muted">${'كل الجلسات'}</td><td class="n muted">${pc(st.base_up1)}</td><td></td><td></td></tr></tbody></table></div>
-    ${er.length > 1 ? `<p class="df-line">${'ثبات القاعدة الوحيدة (جلسة هابطة فوق MA200)'}: ${er.map((x, i) => `${bd(x.from + (i === er.length - 1 ? '+' : '–' + (+er[i + 1].from - 1)))} → ${pc(x.up1)} ${'في الجلسة التالية'}${CM}${pc(x.up10)} ${'بعد 10 جلسات'} (${bd(nf0.format(x.n))})`).join(' · ')}</p>` : ''}
-    <p class="df-line muted">${'نظام GEX لم يُختبر تاريخيًا بعد (السجل قصير)؛ يُسجَّل يوميًا ويُختبر حين يكفي.'}</p>
-    <h3 class="rv-title">${'التقييم اليومي'}</h3>`;
-  const c = tr.cover || {};
-  h += tr.scored ? `<p class="df-line">${`منذ ${fDay.format(toDate(tr.since))}: ${nf0.format(tr.scored)} جلسة مقيَّمة`} ·
-      ${f.bands.map(b => `±${bd(nf1.format(b.k) + 'σ')}: ${pc(c[String(b.k)])} <span class="muted">(${'المتوقع'} ${pc(b.cover)})</span>`).join(' · ')}
-      ${tr.edge_n ? ` · ${'ميزة Long أصابت'} ${pc(tr.edge_up1)} (${bd(nf0.format(tr.edge_n))})` : ''}</p>
-      ${tr.levels ? `<p class="df-line"><b>${'المستويات'}:</b> ${[['gex', 'GEX (Zero Gamma والـ Walls والـ Strikes)'], ['sigma', 'نطاقات σ'], ['prior', 'أعلى وأدنى سابق'], ['ma', 'MA50 / MA200'], ['vp', 'Volume Profile (POC / VAH / VAL)']].filter(([k]) => tr.levels[k]).map(([k, n]) => { const x = tr.levels[k];
-        return `${n}: ${x.touched ? `لُمست ${nf0.format(x.touched)} مرة، وصمدت ${nf0.format(x.held)}٪` : 'لم تُلمس بعد'}`; }).join(' · ')}</p>
-      <p class="df-line muted">${'«صمد» = لمسه السعر ثم أغلقت الجلسة على جهته الأصلية. مستويات GEX تستحق وزنًا إن صمدت أكثر من المستويات العادية بفارق واضح.'}</p>` : ''}`
-    : `<p class="empty">${'يبدأ التقييم بعد إغلاق الجلسة التالية: هل بقي الإغلاق داخل النطاقات؟ وهل صدقت الميزة حين ظهرت؟'}</p>`;
+    <tr><td class="muted">${'كل الجلسات'}</td><td class="n muted">${pc(st.base_up1)}</td><td></td><td class="n muted">${st.base_n ? bd(nf0.format(st.base_n)) : ''}</td></tr></tbody></table></div>
+    ${er.length > 1 ? `<p class="df-line">${'ثبات القاعدة الوحيدة (جلسة هابطة فوق MA200)'}: ${er.map((x, i) => `${bd(x.from + (i === er.length - 1 ? '+' : '–' + (+er[i + 1].from - 1)))} → ${'الجلسة التالية'} ${vs(x.up1, x.n, x.base_up1, x.base_n)}${CM}${'بعد 10 جلسات'} ${vs(x.up10, x.n10 || x.n, x.base_up10, x.base_n10)}`).join(' · ')}</p>` : ''}
+`;
   return h + '</section>';
-}
-
-/* ---------- bias track record ---------- */
-const DIRS = () => ({up: ['↑', 'صعود', 'up'], flat: ['→', 'عرضي', 'flat'], down: ['↓', 'هبوط', 'down']});
-function trackHTML(){
-  const t = DATA.outlook_track, rows = t ? t.rows.slice().reverse() : [];
-  const D = DIRS(), B = BIAS();
-  let h = `<section class="ai-card track"><h3>${'سجل أداء الانحياز'}</h3>
-    <p class="explain">${'كل انحياز يُقارن بعد 14 يومًا بإغلاق الذهب (GC): صعود إن زاد أكثر من 2٪، وهبوط إن نقص أكثر من 2٪، وإلا عرضي. مقياس Brier من 0 (مثالي) إلى 2، والأقل أفضل. التوقعات اليومية تتداخل في أفق 14 يومًا، فالعيّنة الفعلية هي عدد النوافذ المستقلة لا عدد التوقعات: لا تُعرض المتوسطات قبل 13 نافذة (حكم أولي)، والحكم النهائي عند 26.'}</p>`;
-  if (!rows.length) return h + `<p class="empty">${'يبدأ السجل مع أول تقرير جديد، ويظهر أول تقييم بعد 14 يومًا منه.'}</p></section>`;
-  const s = t.summary;
-  /* the sample is the number of independent 14-day windows, not the number of overlapping daily forecasts: below the
-     preliminary threshold no average (hit rate, Brier) is shown, and no figure is coloured or compared with a "guess" */
-  const w = s.windows || 0, wb = s.windows_base || 0, need = s.windows_prelim || 13, fin = s.windows_final || 26;
-  const ready = w >= need && s.hit != null;                                   // the summary withholds averages below the threshold
-  const based = wb >= need && s.brier_base != null && s.brier_paired != null; // comparison with the base rate: its own windows
-  const dw = (s.direction || {}).windows || 0;
-  if (s.n || s.pending) h += `<div class="figs">
-    <div class="fig"><h3>${'توقعات مُقيَّمة'}</h3><div class="v">${bd(nf0.format(s.n || 0))}</div><div class="sub">${'بانتظار التقييم'}: ${bd(nf0.format(s.pending || 0))}</div></div>
-    <div class="fig"><h3>${'النوافذ المستقلة'}</h3><div class="v">${bd(nf0.format(w))}</div><div class="sub">${`منها ${nf0.format(wb)} بمعدل تاريخي · الحكم الأولي عند ${nf0.format(need)} والنهائي عند ${nf0.format(fin)}`}</div></div>
-    ${ready ? `<div class="fig"><h3>${'الانحياز أصاب'}</h3><div class="v">${bd(nf0.format(s.hit) + '%')}</div><div class="sub">${`من ${nf0.format(s.n)} توقعًا متداخلًا؛ خط الأساس قيد المراجعة`}</div></div>
-    <div class="fig"><h3>${'متوسط Brier'}</h3><div class="v">${bd(nf2.format(based ? s.brier_paired : s.brier))}</div><div class="sub">${based ? `${'المعدل التاريخي'}: ${bd(nf2.format(s.brier_base))} · ${`على ${nf0.format(s.n_base)} توقعًا لها معدل تاريخي`}` : `${`لا مقارنة بالمعدل التاريخي قبل ${nf0.format(need)} نافذة لها معدل (الآن ${nf0.format(wb)})`}`}</div></div>
-    <div class="fig"><h3>${'احتمال النتيجة الفعلية'}</h3><div class="v">${bd(nf0.format(s.p_outcome) + '%')}</div><div class="sub">${'متوسط ما أعطاه النموذج للنتيجة التي وقعت'}</div></div>` : ''}
-    ${ready && dw >= need && s.direction.hit !== undefined ? `<div class="fig"><h3>${'الميل حين تحرّك السعر أكثر من 2٪'}</h3><div class="v">${s.direction.hit == null ? '—' : bd(nf0.format(s.direction.hit) + '%')}</div><div class="sub">${`من ${nf0.format(s.direction.n_lean)} توقعًا في ${nf0.format(dw)} نافذة مستقلة`}</div></div>` : ''}</div>
-    <p class="muted">${!ready ? `عيّنة غير كافية للحكم: ${nf0.format(w)} من ${nf0.format(need)} نوافذ مستقلة. نسبة الإصابة ومتوسط Brier لا يُعرضان قبل ذلك، لأن قلة النوافذ تجعل أي نسبة مضلِّلة. نتيجة كل توقع في الجدول أدناه.`
-      : !based ? `لا حكم بالمهارة بعد: ${nf0.format(wb)} من ${nf0.format(need)} نوافذ مستقلة لها معدل تاريخي. الأرقام أعلاه وصف للسجل، لا دليل مهارة.`
-      : wb < fin ? `مؤشر أولي (${nf0.format(wb)} من ${nf0.format(fin)} نافذة لها معدل تاريخي). لا تلوين ولا حكم بالمهارة قبل حساب فاصل الثقة.`
-      : `بلغت العيّنة عتبة الحكم النهائي (${nf0.format(wb)} نافذة لها معدل تاريخي).`}</p>`;
-  h += `<div class="tablebox"><table data-hm="3"><thead><tr><th>${'التاريخ'}</th><th>${'الانحياز'}</th><th>${bd(`${D.up[0]} / ${D.flat[0]} / ${D.down[0]}`)}</th><th class="n">${'سعر البداية'}</th><th class="n">${'بعد 14 يومًا'}</th><th>${'النتيجة'}</th><th class="n">Brier</th></tr></thead><tbody>
-    ${rows.map(e => { const p = Object.fromEntries(e.dirs.map((d, i) => [d, e.p[i]])), r = e.result;
-      const due = new Date(toDate(e.base.date).getTime() + t.days * 864e5);
-      return `<tr><td>${fDay.format(toDate(e.date))}</td><td><span class="bias ${B[e.bias][0]} sm">${B[e.bias][1]}</span></td><td>${bd(`${p.up}% / ${p.flat}% / ${p.down}%`)}</td><td class="n">${USD(e.base.price)}</td>
-        ${r ? `<td class="n">${USD(r.price)} <span class="${cls(r.ret)}">${sPCT(r.ret)}</span></td><td><span class="${D[r.outcome][2]}">${D[r.outcome][0]} ${D[r.outcome][1]}</span> ${r.bias_hit ? '✓' : '✗'}</td><td class="n">${bd(nf2.format(r.brier))}</td>`
-          : `<td class="n muted" colspan="3">${'يُقيَّم في'} ${fDay.format(due)}</td>`}</tr>`; }).join('')}</tbody></table></div></section>`;
-  return h;
 }
 
 /* ---------- forced-selling (margin liquidation) monitor ---------- */
@@ -1914,7 +1908,7 @@ function aiIntro(){
       <div><h2>${'الملخص والتقرير'} <span class="ai-model"><!--a:model-->Claude Opus 5.5<!--/a--></span></h2><p>${'قراءة يومية تربط كل أقسام المنصة في صورة واحدة، يكتبها <!--a:model-->Claude Opus 5.5<!--/a--> كل يوم عمل الساعة <!--a:report_time-->9:00<!--/a--> بتوقيت نيويورك، قبل افتتاح السوق بنصف ساعة.'}</p></div></div>
     <div class="dossier-body">
       <section><h3>${'ما هذا القسم؟'}</h3>
-        <p>${'تقرير يومي يكتبه <!--a:model-->Claude Opus 5.5<!--/a--> من شركة Anthropic. يقرأ أحدث بيانات أقسام المنصة والتقويم الاقتصادي الأمريكي وعناوين الأخبار اللحظية، ويبحث في أخبار اليوم المؤثرة على الذهب، ثم يكتب ملخصًا سريعًا وتقريرًا مفصّلًا يبيّن أين تتفق البيانات وأين تتعارض، ويختم بانحيازه التحليلي وثلاثة احتمالات مقدّرة بالنسبة المئوية مع سبب كل احتمال.'}</p></section>
+        <p>${'تقرير يومي يكتبه <!--a:model-->Claude Opus 5.5<!--/a--> من شركة Anthropic. يقرأ أحدث بيانات أقسام المنصة والتقويم الاقتصادي الأمريكي وعناوين الأخبار اللحظية، ويبحث في أخبار اليوم المؤثرة على الذهب، ثم يكتب ملخصًا سريعًا وتقريرًا مفصّلًا يبيّن أين تتفق البيانات وأين تتعارض.'}</p></section>
       <section><h3>${'على أي بيانات يعتمد؟'}</h3>
         <p>${'حيازات الدول والبنوك المركزية (IMF)، ومراكز COT لأربع فئات مع مؤشر التطرف (CFTC)، وتسليمات COMEX بأسماء البنوك وخزائنها (CME)، وتدفقات صناديق GLD وIAU وGLDM (SPDR وiShares)، وحيازات المؤسسات الكبرى (SEC 13F)، وفرق EFP وعلاوة شنغهاي (COMEX ولندن وبورصة شنغهاي)، والعائد الحقيقي والدولار (FRED)، ومستويات Gamma لصندوق GLD (Cboe).'}</p></section>
       <section><h3>${'الأحداث والمصادر'}</h3>
@@ -1942,15 +1936,15 @@ R.ai = () => {
       ${(r.trigger || []).filter((t, i, a) => a.indexOf(t) === i && TRIG[t]).map(t => `<span class="chip">${'سبب التحديث'}: ${TRIG[t]}</span>`).join('')}</div>
     <h2>${esc(rep.headline || '')}</h2>
     <h3 style="margin:0 0 4px;font-size:15px">${'الملخص'}</h3>
-    <ul class="ai-summary">${(rep.summary || []).map(s => `<li>${esc(s)}</li>`).join('')}</ul>${outlookHTML(r, rep)}</article>`;
+    <ul class="ai-summary">${(rep.summary || []).map(s => `<li>${esc(s)}</li>`).join('')}</ul></article>`;
   const secs = rep.sections || [];
   if (secs.length) h += `<details class="ai-full"><summary>${'التقرير المفصّل'} <small class="muted">(${bd(nf0.format(secs.length))} ${'أقسام'})</small></summary>
     <div class="ai-grid">${secs.map(s => `<div class="ai-card"><h3>${esc(s.title)}</h3><p>${esc(s.body)}</p></div>`).join('')}</div></details>`;
-  // the filter and the track record come after the detailed report
-  h += `${filterHTML()}${trackHTML()}`;
+  // the direction filter comes after the detailed report
+  h += filterHTML();
   h += `<div class="ai-grid">
     <div class="ai-card"><h3>الأحداث المؤثرة</h3>${(rep.events || []).map(e => { const d = evDate(e), age = d ? Math.round((toDate(r.date) - toDate(d)) / 864e5) : null;
-      const chip = d ? `<span class="ev-date${age > 2 ? ' old' : ''}" title="${e.date_from === 'page' ? 'تاريخ نشر الصفحة كما تعلنه هي' : e.date_from === 'url' ? 'التاريخ المكتوب في رابط المصدر' : 'تاريخ الخبر'}">${e.date_from ? 'نُشر ' : ''}${fDay.format(toDate(d))}${age === 0 ? ' · اليوم' : age === 1 ? ' · أمس' : age === 2 ? ' · قبل يومين' : age > 2 && age <= 10 ? ` · قبل ${bd(nf0.format(age))} أيام` : age > 10 ? ` · قبل ${bd(nf0.format(age))} يومًا` : ''}</span>` : '<span class="ev-date old">التاريخ غير معروف</span>';
+      const chip = d ? `<span class="ev-date${age > 2 ? ' old' : ''}" title="${e.date_from === 'page' ? 'تاريخ نشر الصفحة كما تعلنه هي' : e.date_from === 'url' ? 'التاريخ المكتوب في رابط المصدر' : 'تاريخ الخبر'}">${e.date_from ? 'نُشر ' : ''}${fDay.format(toDate(d))}${age === 0 ? ' · اليوم' : age === 1 ? ' · أمس' : age === 2 ? ' · قبل يومين' : age > 2 ? ` · قبل ${daysAr(age, true)}` : ''}</span>` : '<span class="ev-date old">التاريخ غير معروف</span>';
       const tr = {1: ['t1', 'مصدر رسمي'], 2: ['t2', 'وكالة أو صحيفة كبرى'], 3: ['t3', 'مصدر ثانوي']}[e.tier];
       return `<div class="ai-ev">${chip}${tr ? ` <span class="ev-tier ${tr[0]}">${tr[1]}</span>` : ''}<b>${esc(e.title)}</b><span>${esc(e.impact)}</span> ${extLink(e.source)}</div>`; }).join('') || `<p class="empty">${'لا أحداث مسجّلة.'}</p>`}</div>
     <div class="ai-card"><h3>${'ما يستحق المتابعة'}</h3><ul>${(rep.watch || []).map(w => `<li>${esc(w)}</li>`).join('')}</ul>
@@ -1958,45 +1952,9 @@ R.ai = () => {
   const src = (r.sources || []).filter(s => safeUrl(s.url));
   if (src.length) h += `<div class="ai-card" style="margin-bottom:14px"><h3>${'مصادر البحث'}</h3><div class="ai-src">${src.map(s =>
     `<span>${esc(s.title || hostOf(s.url))} ${extLink(s.url)}</span>`).join('')}</div></div>`;
-  h += `<p class="disclaimer">${'محتوى تعليمي وليس نصيحة استثمارية. هذا التقرير مكتوب آليًا بالذكاء الاصطناعي وقد يحتوي أخطاء أو تفسيرات غير دقيقة، والانحياز والاحتمالات تقديرات تحليلية وليست توصيات؛ تحقّق من الأرقام في أقسامها قبل أي قرار.'}</p>`;
+  h += `<p class="disclaimer">${'محتوى تعليمي وليس نصيحة استثمارية. هذا التقرير مكتوب آليًا بالذكاء الاصطناعي وقد يحتوي أخطاء أو تفسيرات غير دقيقة؛ تحقّق من الأرقام في أقسامها قبل أي قرار.'}</p>`;
   return h;
 };
-
-/* the model's bias and its three scenarios, shown under the summary */
-const BIAS = () => ({bullish:['pos', 'صاعد'], bearish:['neg', 'هابط'],
-  neutral:['neu', 'محايد']});
-/* lean = P(up) − P(down): shows the tilt that a "neutral" label can hide */
-function leanHTML(o){
-  if (!o.dirs) return '';
-  const P = Object.fromEntries(o.dirs.map((d, i) => [d, +o.p[i] || 0])), x = (P.up || 0) - (P.down || 0);
-  const t = x >= 10 ? ['pos', 'ميل صعودي واضح']
-    : x >= 4 ? ['pos', 'ميل صعودي طفيف']
-    : x <= -10 ? ['neg', 'ميل هبوطي واضح']
-    : x <= -4 ? ['neg', 'ميل هبوطي طفيف']
-    : ['neu', 'بلا ميل'];
-  return `<span class="bias sm ${t[0]}">${t[1]}</span><small class="muted">${bd(`↑ ${P.up}% / ↓ ${P.down}%`)}</small>`;
-}
-function outlookHTML(r, rep){
-  const o = r.outlook, ro = rep.outlook, sc = (ro && ro.scenarios) || [];
-  if (!o || !BIAS()[o.bias] || !Array.isArray(o.p) || sc.length < 3) return '';
-  const [bc, bl] = BIAS()[o.bias], nm = modelName(r.model);
-  return `<section class="ai-outlook">
-    <div class="ol-head"><h3>${`انحياز ${nm} والاحتمالات الثلاثة`}</h3>
-      <small>${o.dirs ? 'الأفق: 14 يومًا · صعود أو هبوط = تحرّك أكثر من 2٪ · يُقيَّم تلقائيًا'
-        : 'الأفق: حتى التقرير الكبير القادم (أسبوع إلى أسبوعين)'}</small></div>
-    <div class="ol-bias"><span class="bias ${bc}">${'الانحياز'}: ${bl}</span>${leanHTML(o)}<p>${esc(ro.bias_note || '')}</p>${ro.flip ? `<p class="ol-flip"><b>ما يقلب الانحياز:</b> ${esc(ro.flip)}</p>` : ''}</div>
-    <details class="ai-full ol-fold"><summary>${'الاحتمالات الثلاثة'}</summary>
-    <ol class="ol-scn">${sc.slice(0, 3).map((s, i) => { const p = Math.max(0, Math.min(100, +o.p[i] || 0));
-      const dd = o.dirs && DIRS()[o.dirs[i]];
-      return `<li><span class="ol-p">${bd(nf0.format(p) + '%')}</span><div class="ol-t"><b>${dd ? `<span class="dir ${dd[2]}">${dd[0]} ${dd[1]}</span> ` : ''}${esc(s.title)}</b><span>${esc(s.why)}</span>${s.trigger ? `<span class="ol-trig">⚡ ${esc(s.trigger)}</span>` : ''}</div><span class="ol-bar"><i style="width:${p}%"></i></span></li>`; }).join('')}</ol></details>
-    <div class="abc"><h3>${'السيناريوهات A وB وC'}</h3>
-      ${sc.slice(0, 3).map((s, k) => { const dd = o.dirs && DIRS()[o.dirs[k]];
-        return `<div class="abc-row"><span class="abc-l">${'ABC'[k]}</span><div class="abc-t">
-          <b>${dd ? `<span class="dir ${dd[2]}">${dd[0]} ${dd[1]}</span> ` : ''}${esc(s.title)}</b>
-          <span>${esc(s.why)}</span>${s.trigger ? `<span class="ol-trig">⚡ ${esc(s.trigger)}</span>` : ''}
-        </div></div>`; }).join('')}</div>
-  </section>`;
-}
 
 /* ---------- floating "copy data for Claude" button ---------- */
 function digestText(){
@@ -2050,13 +2008,11 @@ function digestText(){
   const gq = DATA.gex;
   if (gq && gq.spot){ const f = x => x == null ? '-' : `GLD ${nf2.format(x)}${gq.gc_ratio ? ` (≈GC ${nf0.format(x * gq.gc_ratio)})` : ''}`;
     const lq = gq.live || {};
-    out.push('', `## GEX GLD (${gexMk(gq)})`, `${lq.total_m != null ? `Net GEX live (GC ${nf1.format(lq.price_gc)}, ${fStamp.format(new Date(lq.utc))}) ${sg(lq.total_m)}$${nf0.format(Math.abs(lq.total_m))}M / 1% | ` : ''}Net GEX snapshot ${sg(gq.total_m)}$${nf0.format(Math.abs(gq.total_m))}M / 1% | ${QUAD()[gexQuad(gq)][0]}`,
+    out.push('', `## GEX GLD (${gexMk(gq)})`, `${lq.total_m != null ? `Net GEX live (GC ${nf1.format(lq.price_gc)}, ${fStamp.format(new Date(lq.utc))}) ${sg(lq.total_m)}$${nf0.format(Math.abs(lq.total_m))}M / 1% | ` : ''}Net GEX snapshot ${sg(gq.total_m)}$${nf0.format(Math.abs(gq.total_m))}M / 1%`,
       `Zero Gamma ${f(gq.zero_all)} | ${'أقرب استحقاق'} ${f(gq.zero_near)} | Put Wall ${f(gq.put_wall)} | Call Wall ${f(gq.call_wall)}`); }
   const ai = DATA.ai && DATA.ai.latest, rep = ai && aiRep(ai);
   if (rep){ out.push('', `## ${'تقرير الذكاء الاصطناعي'} (${fDay.format(toDate(ai.date))})`, rep.headline || '', ...(rep.summary || []).map(s => `- ${s}`));
-    const o = ai.outlook, sc = (rep.outlook && rep.outlook.scenarios) || [];
-    if (o && BIAS()[o.bias] && sc.length >= 3) out.push(`${'الانحياز'}: ${BIAS()[o.bias][1]}`,
-      ...sc.slice(0, 3).map((s, i) => `- ${o.p[i]}% ${s.title}: ${s.why}`)); }
+  }
   out.push('', 'ملاحظة: محتوى تعليمي، وليس نصيحة استثمارية.');
   const txt = out.join('\n');
   return isAr() ? txt.replace(/, /g, '، ') : txt.replace(/، /g, ', ');
@@ -2165,9 +2121,9 @@ function renderMast(){
   if (rl.length > 5){ const a = last(rl), d = a[1] - rl[rl.length - 6][1];
     k.push(['العائد الحقيقي 10 سنوات', bd(nf2.format(a[1]) + '%'), `<span class="${cls(-d)}">${bd(sg(d) + nf0.format(Math.abs(d * 100)) + ' bp')}</span> ${'أسبوع'}`]); }
   const gx = DATA.gex;
-  if (gx && gx.spot){ const qq = QUAD()[gexQuad(gx)];
+  if (gx && gx.spot){
     const gt = gx.live && gx.live.total_m != null ? gx.live.total_m : gx.total_m;
-    k.push(['GEX على GLD', `<em class="${cls(gt)}">${bd(sg(gt) + '$' + nf0.format(Math.abs(gt)) + 'M')}</em>`, gx.stale ? `<span class="fresh stale">${'متوقف منذ'} ${fDay.format(toDate(gx.stale.session))}</span>` : qq[0]]); }
+    k.push(['GEX على GLD', `<em class="${cls(gt)}">${bd(sg(gt) + '$' + nf0.format(Math.abs(gt)) + 'M')}</em>`, gx.stale ? `<span class="fresh stale">${'متوقف منذ'} ${fDay.format(toDate(gx.stale.session))}</span>` : gexMk(gx)]); }
   const cbs = (DATA.central_banks || {}).series || [];
   if (cbs.length > 1){ const a = cbs[cbs.length - 1], b = cbs[cbs.length - 2];
     k.push(['البنوك المركزية المُبلِّغة', TN0(a[1]), `<span class="${cls(a[1] - b[1])}">${sTN(a[1] - b[1])}</span> ${'آخر شهر'}`]); }

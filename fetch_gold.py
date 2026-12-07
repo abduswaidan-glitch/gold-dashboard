@@ -1497,7 +1497,8 @@ def direction_filter(d, now=None):
     feat = lambda i: (lr[i] < 0, px[i] > ma(i, 200))
     # إحصاءات تاريخية تُعاد حسابها كل يوم (لا أرقام مكتوبة باليد)
     buckets, cover, base = {}, {k: [] for k in FILTER_BANDS}, []
-    eras = [{"from": a[:4], "n": 0, "up1": [], "up10": []} for a, _ in FILTER_ERAS]
+    # لكل حقبة: نتيجة القاعدة، ونسبة الصعود في كل جلسات الحقبة نفسها (الدليل 2.1: الميزة تُقاس بها لا بـ 50%)
+    eras = [{"from": a[:4], "n": 0, "up1": [], "up10": [], "all1": [], "all10": []} for a, _ in FILTER_ERAS]
     reg10, swing_cov, stage_h = {}, {h: [] for h in FILTER_SWING}, {}
     stage_at = lambda i: sum(px[i] > ma(i, w) for w in (20, 50, 200))
     regime_at = lambda i: ("up" if px[i] > ma(i, 200) and px[i] > px[i - 120] else
@@ -1520,14 +1521,19 @@ def direction_filter(d, now=None):
         base.append(nx > 0)
         for k in FILTER_BANDS:
             cover[k].append(abs(nx) <= k * vol[i])
-        if dn and above:
-            for e, (a, z) in zip(eras, FILTER_ERAS):
-                if a <= days[i] <= z:
+        for e, (a, z) in zip(eras, FILTER_ERAS):
+            if a <= days[i] <= z:
+                e["all1"].append(nx > 0)
+                if i + 10 < n:
+                    e["all10"].append(px[i + 10] > px[i])
+                if dn and above:
                     e["up1"].append(nx > 0)
                     if i + 10 < n:
                         e["up10"].append(px[i + 10] > px[i])
     stats = {k: {"n": len(v["up1"]), "up1": _pct(v["up1"]), "up5": _pct(v["up5"])} for k, v in buckets.items()}
-    eras = [{"from": e["from"], "n": len(e["up1"]), "up1": _pct(e["up1"]), "up10": _pct(e["up10"])} for e in eras]
+    eras = [{"from": e["from"], "n": len(e["up1"]), "up1": _pct(e["up1"]), "up10": _pct(e["up10"]), "n10": len(e["up10"]),
+             "base_n": len(e["all1"]), "base_up1": _pct(e["all1"]), "base_n10": len(e["all10"]), "base_up10": _pct(e["all10"])}
+            for e in eras]
     i = n - 1
     c, m200, m50, sig = px[i], ma(i, 200), ma(i, 50), vol[i]
     mom120 = math.log(c / px[i - 120]) * 100
@@ -1607,7 +1613,7 @@ def direction_filter(d, now=None):
             "levels": sorted(shown, key=lambda x: -x["v"]), "gex": gex, "invalidation": inval, "stages": stages,
             "zones": level_zones(shown, c, su),
             "swing": swing, "regime_up10": {k: {"n": len(v), "up10": _pct(v)} for k, v in reg10.items()},
-            "stats": {"buckets": stats, "base_up1": _pct(base), "edge_eras": eras, "since": days[250]},
+            "stats": {"buckets": stats, "base_up1": _pct(base), "base_n": len(base), "edge_eras": eras, "since": days[250]},
             "track": score_filter(cur, days, px, bars)}
 
 
@@ -1867,28 +1873,27 @@ def _utc_stamp(iso):
         return "na"
 
 
+# الدليل 2.1: السطر يحمل الحقائق والمثبت فقط: أرقام GEX كبيانات، ونطاقات σ، وMA200 (النظام)، والميزة.
+# لا مناطق ولا نظام Gamma، ولا VP ولا القمم/القيعان ولا MA50 كمستويات.
+TV_LINE_IDS = ("zero_gamma", "call_wall", "put_wall", "put_2", "put_3", "call_2", "call_3",
+               "+1s", "-1s", "+1.5s", "-1.5s", "+2s", "-2s", "ma200")
+
+
 def tv_code(df, ai, now=None):
     """سطر واحد يُلصق في مؤشر TradingView:
-    GFL2|التاريخ|النظام|الميزة|Gamma|KEY=price;…|lo-hi:الوزن:الدور:Fable:Zn+الأعضاء,…|وقت السطر|وقت سوق GEX|أساس GEX
+    GFL2|التاريخ|النظام|الميزة|na|KEY=price;…|none|وقت السطر|وقت سوق GEX|أساس GEX
+    الصيغة GFL2 نفسها والحقول في أماكنها، فالمؤشر القديم (tradingview/gold_levels.pine) يقرؤه دون تعديل:
+    حقل Gamma «na» فيعرض «—»، وحقل المناطق «none» بلا «:» فلا تُرسم منطقة، وحقل المستويات أرقام TV_LINE_IDS وحدها.
     وقت سوق GEX = وقت مدخلات اللقطة في GLD لا وقت الجلب: YYYY-MM-DDTHH:MMZ داخل الجلسة، وYYYY-MM-DDclose خارجها.
-    الحقول الثلاثة الأخيرة (من 6 نوفمبر) بعد المناطق، فالمؤشر القديم يقرأ السطر كما كان ويتجاهلها.
-    مناطق Fable تُعلَّم فقط إن بُنيت على مستويات الجلسة نفسها، وبمعرّف ما زال موجودًا."""
+    يعيد (السطر، []): لا مناطق مختارة بعد خروج المناطق من المنصة."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    lv = ";".join(f"{TV_KEYS[x['id']]}={x['v']:.1f}" for x in df.get("levels") or [] if x.get("id") in TV_KEYS)
-    gx = {"positive": "pos", "negative": "neg"}.get((df.get("gex") or {}).get("regime"), "na")
-    focus = ((ai or {}).get("latest") or {}).get("focus") or {}
-    fz = {z["zone"]: z["why"] for z in focus.get("zones") or [] if "zone" in z} if focus.get("asof") == df.get("asof") else {}
-    # معرّف المنطقة (Z1…) كما في التقرير هو أول اسم في قائمة أعضائها. خمسة حقول كما كانت: المؤشر القديم يعرض «Z4 · …»
-    # كما هو، والجديد يقرأ المعرّف ويكتبه بجانب كل مستوى من أعضائها
-    zs = ",".join(f"{z['lo']:.1f}-{z['hi']:.1f}:{z['score']:g}:{z['role'][0].upper()}:{int(z['id'] in fz)}:"
-                  + "+".join([z["id"]] + [TV_KEYS.get(m, m) for m in z["members"]]) for z in df.get("zones") or [])
+    lv = ";".join(f"{TV_KEYS[x['id']]}={x['v']:.1f}" for x in df.get("levels") or [] if x.get("id") in TV_LINE_IDS)
     edge = "long" if df.get("signal") == "long_edge" else "none"
-    picked = [{**z, "why": fz[z["id"]]} for z in df.get("zones") or [] if z["id"] in fz]
     gq = df.get("gex") or {}
     mk = gq.get("market") or {}       # وقت السوق لمدخلات اللقطة: داخل الجلسة وقتها UTC، وخارجها «YYYY-MM-DDclose»
     gt = (_utc_stamp(mk["utc"]) if mk.get("phase") == "rth" else f"{mk['session']}close") if mk.get("session") else "na"
     stamp = f"{_utc_stamp(now.isoformat())}|{gt}|{'live' if gq.get('basis') == 'live' else 'snap' if gq else 'na'}"
-    return f"GFL2|{df.get('asof')}|{df.get('regime')}|{edge}|{gx}|{lv}|{zs}|{stamp}", picked
+    return f"GFL2|{df.get('asof')}|{df.get('regime')}|{edge}|na|{lv}|none|{stamp}", []
 
 
 def score_filter(cur, days, px, bars=None):
@@ -3317,7 +3322,7 @@ def nowcast_real_yield(d):
                         "change_since_official_bp": round((est - ry[last_off]) * 100, 1),
                         "error_1sd_bp": round(sd * 100 * math.sqrt(days), 1) if sd else None},
             "method": "real-yield change estimated from the live 10-year nominal yield (^TNX)",
-            "track_record_250d": {"direction_hit_rate": round(hits / n, 2) if n else None,
+            "track_record_250d": {"direction_hit_rate": round(hits / n, 2) if n else None, "n": n,
                                   "daily_error_1sd_bp": round(sd * 100, 1) if sd else None}}
 
 
@@ -3374,7 +3379,7 @@ def nowcast_cot(d):
                         "p_net_long_reduced": round(p_down, 2) if p_down is not None else None,
                         "covers_full_week": bool(last_px_day >= t1)},
             "method": "Managed Money weekly net change regressed on gold price change and open-interest change (3 years)",
-            "track_record_104w": {"direction_hit_rate": round(hits / n, 2) if n else None,
+            "track_record_104w": {"direction_hit_rate": round(hits / n, 2) if n else None, "n": n,
                                   "error_1sd_contracts": int(round(sd)) if sd else None}}
 
 
@@ -3499,6 +3504,85 @@ def nowcast_pack(d):
                                                          "estimate for the current and next month's CPI and core CPI")}
     return out
 
+
+# ---------------------------------------------------------------- الحزمة الظاهرة (الدليل 2.1 البند 9، قرار عبدو 5 ديسمبر 2026)
+CORR_N = (20, 60, 250)
+
+
+def _sig(n):
+    """عتبة الدلالة التقريبية لمعامل الارتباط (95%): 1.96 ÷ جذر n."""
+    return round(1.96 / math.sqrt(n), 2)
+
+
+def estimates_pack(d):
+    """التقديرات المبكرة والارتباطات للنشر: الأرقام فقط، كل عنصر موسوم بنوعه (estimate أو base_rate أو measurement)،
+    والتقدير مع دقته خارج العيّنة وn وفترتها، وآخر رقم رسمي وتاريخه. لا نص تفسيري ولا تعليمات النموذج (note وreading).
+    التقدير يغطي ما بعد آخر رقم رسمي فقط، فيحل الرسمي محله لحظة صدوره. ai_digest يبقى على حزمته كما هي."""
+    out = {"nowcasts": {}}
+    def safe(fn):
+        try:
+            return fn(d)
+        except Exception as e:
+            log(f"estimates {fn.__name__} FAILED:", _err(e))
+            return None
+    ry = safe(nowcast_real_yield)
+    if ry:
+        tr, nc = ry.get("track_record_250d") or {}, ry.get("nowcast")
+        out["nowcasts"]["real_yield"] = {
+            "kind": "estimate", "official": ry.get("official"),
+            "estimate": ({k: nc.get(k) for k in ("value", "as_of", "sessions_ahead", "change_since_official_bp", "error_1sd_bp")}
+                         if nc else None),
+            "accuracy": {"direction_hit_rate": tr.get("direction_hit_rate"), "n": tr.get("n"),
+                         "window": "250d", "out_of_sample": True, "error_1sd": tr.get("daily_error_1sd_bp"), "unit": "bp"}}
+    cot = safe(nowcast_cot)
+    if cot:
+        tr, nc = cot.get("track_record_104w") or {}, cot.get("nowcast")
+        out["nowcasts"]["cot_managed_money"] = {
+            "kind": "estimate",
+            "official": {"as_of": cot.get("last_cot_week_ending"), "value": cot.get("managed_money_net_last")},
+            "estimate": ({"as_of": cot.get("next_cot_week_ending"), "value": nc.get("net_estimate"),
+                          "change": nc.get("net_change_contracts"), "error_1sd": nc.get("error_1sd_contracts"),
+                          "p_net_long_reduced": nc.get("p_net_long_reduced"), "covers_full_week": nc.get("covers_full_week"),
+                          "data_through": (cot.get("inputs") or {}).get("price_through")} if nc else None),
+            "accuracy": {"direction_hit_rate": tr.get("direction_hit_rate"), "n": tr.get("n"),
+                         "window": "104w", "out_of_sample": True, "error_1sd": tr.get("error_1sd_contracts"), "unit": "contracts"}}
+    wgc = safe(nowcast_wgc_etf)
+    if wgc:
+        g = (wgc.get("track_record") or {}).get("global") or {}
+        agree = str(g.get("direction_agreement") or "")
+        hits, n = (int(x) for x in agree.split("/")) if "/" in agree else (None, None)
+        out["nowcasts"]["wgc_global_etf_flows"] = {
+            "kind": "estimate", "official": {"as_of": wgc.get("last_wgc_month")},
+            "estimates": [{"month": e.get("month"), "value": e.get("global_flow_usd_bn_estimate"),
+                           "error_1sd": e.get("global_error_1sd_usd_bn"), "p_outflow": e.get("global_p_outflow"),
+                           "month_complete": e.get("month_complete"), "data_through": e.get("us_funds_through")}
+                          for e in wgc.get("estimates") or []],
+            "accuracy": {"direction_hit_rate": round(hits / n, 2) if n else None, "n": n, "window": f"{n}m" if n else None,
+                         "out_of_sample": False, "error_1sd": g.get("error_1sd_usd_bn"), "unit": "usd_bn"}}
+    cb = safe(nowcast_central_banks)
+    if cb:
+        br = cb.get("base_rate") or {}
+        out["nowcasts"]["central_banks"] = {
+            "kind": "base_rate", "official": {"as_of": cb.get("last_official_month")},
+            "months_not_yet_reported": cb.get("months_not_yet_reported"), "since": cb.get("base_rate_since"),
+            **{k: br.get(k) for k in ("share_of_months_net_buying", "mean_t_per_month", "sd_t", "last_12_months_t")}}
+    cp = safe(correlation_pack)
+    if cp and cp.get("drivers"):
+        out["correlations"] = {
+            "kind": "measurement", "thresholds": {f"r{n}": _sig(n) for n in CORR_N},
+            "drivers": {k: {**{f"r{n}": v.get(f"r{n}") for n in CORR_N}, "as_of": v.get("as_of")}
+                        for k, v in (cp.get("drivers") or {}).items()}}
+        fv = cp.get("fair_value_20d")
+        if fv:      # قياس داخل العيّنة لا تقدير، وبلا تسمية «قيمة عادلة» ولا تفسير (شرط المحاسب S1)
+            out["explained_20d"] = {"kind": "measurement", "window": fv.get("window"), "regression_sessions": 120,
+                                    **{k: fv.get(k) for k in ("gold_actual_pct", "explained_by_real_yield_and_dollar_pct",
+                                                              "unexplained_pct", "model_r2")}}
+        mb = cp.get("metals_breadth")
+        if mb:
+            out["metals_breadth"] = {"kind": "measurement",
+                                     **{k: mb.get(k) for k in ("window_20d", "weights", "gold_20d_pct", "metals_20d_pct",
+                                                               "gold_minus_metals_20d_pct", "corr_60d")}}
+    return out if (out["nowcasts"] or out.get("correlations")) else None
 
 def ai_digest(d):
     """ملخص مضغوط لكل أقسام المنصة يُرسل إلى Claude (أرقام فقط، دون بيانات شخصية)."""
@@ -4745,6 +4829,28 @@ def is_due(name, st, prev, now=None):
     return True
 
 
+def update_estimates(data, prev, state, now):
+    """الحزمة الظاهرة (الدليل 2.1 البند 9): كل 3 ساعات، ومعزولة: فشلها يُبقي السابق ولا يمس بقية الأقسام.
+    تُعيد حالة المصدر لـ status.json (فشل أكثر من 24 ساعة مخالفة في المادة 27 مكرر كأي مصدر)."""
+    st = state.setdefault("estimates", {})
+    full = os.environ.get("FULL_REFRESH", "").strip().lower() in ("1", "true", "yes")
+    if full or hours_since(st.get("checked"), dt.datetime.fromisoformat(now)) >= 2.8:
+        st["checked"] = now
+        try:
+            ep = estimates_pack(data)
+            if not ep:
+                raise RuntimeError("no estimate could be computed")
+            data["estimates"] = {"asof": now, **ep}
+            st.update(ok=True, last_ok=now, error=None)
+        except Exception as e:
+            log("estimates FAILED:", _err(e))
+            st.update(ok=False, error=(str(e) or repr(e))[:300])
+            if "estimates" in prev:
+                data["estimates"] = prev["estimates"]
+    elif "estimates" in prev:
+        data["estimates"] = prev["estimates"]
+    return {**st}
+
 def main():
     prev = load(OUT, {})
     state = load(STATE, {})
@@ -4790,6 +4896,7 @@ def main():
     for k in releases:
         releases[k] = dict(sorted(releases[k].items())[-80:])
     data["releases"] = releases
+    status["sources"]["estimates"] = update_estimates(data, prev, state, now)
     try:
         lvp = (load(PRICES_OUT, {}).get("last") or {}).get("price")
         live = gex_live(data.get("gex"), lvp)
