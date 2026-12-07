@@ -518,6 +518,14 @@ def main():
                       f"(requests {n}, ok {ai.get('ok')}, pending {st.get('ai_pending')})")
         finally:
             os.environ["AI_REPORT"] = "on"
+        key = os.environ.pop("ANTHROPIC_API_KEY")
+        try:
+            fresh(tmp, old)
+            ai, st, n = run(F, at(16, 14, 7), None)
+        finally:
+            os.environ["ANTHROPIC_API_KEY"] = key
+        check(n == 0 and ai.get("ok") is False and (st.get("ai_fail") or {}).get("since") == old["since"],
+              f"F34: with AI_REPORT=on but no key, the old failure stays visible (requests {n}, ok {ai.get('ok')})")
         check(NET == [], f"network: no HTTP request left the test ({len(NET)} attempted: {NET[:3]})")
     finally:
         os.chdir(ROOT)

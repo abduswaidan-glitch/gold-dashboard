@@ -4984,8 +4984,9 @@ def main():
     failed_today = tries.get("failed", 0) if tries.get("day") == ny_day else 0
     wait_until = fail.get("retry_after") if fail.get("day") == ny_day else None
     try:
-        if os.environ.get("AI_REPORT") != "on":     # F33: المفتاح يصل لمهام Haiku، والتقرير مغلق؛ _AIWait يحفظ المعلّق ويُبقي الفشل ظاهرًا
-            log("AI report: off (needs AI_MODE=on, or one manual run with ai_force=true and loop_minutes=0)")
+        # F33/F34: التقرير مغلق (AI_MODE) أو بلا مفتاح؛ _AIWait يحفظ المعلّق ويُبقي الفشل ظاهرًا، لا ok كاذب
+        if os.environ.get("AI_REPORT") != "on" or not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+            log("AI report: off (needs the ANTHROPIC_API_KEY secret and AI_MODE=on, or one manual run with ai_force=true and loop_minutes=0)")
             raise _AIWait()
         if not active and not forced and not due_daily:
             if new_major:
