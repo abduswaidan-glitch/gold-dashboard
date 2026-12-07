@@ -70,6 +70,9 @@ jobs:
           # الدليل 1.4: حين يُضبط متغير المستودع DATA_MODE=private تُقرأ البيانات وتُحفظ في gold-data، ولا يُدفع شيء إلى هنا
           DATA_REPO: ${{ vars.DATA_MODE == 'private' && 'abduswaidan-glitch/gold-data' || '' }}
           DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+          # وسيط GEX على Cloudflare (7 ديسمبر، الخيار أ). بلا السر يبقى الجلب المباشر من Cboe كما كان
+          GEX_RELAY_URL: https://gold-dashboard-98s.pages.dev/relay/cboe-gld
+          GEX_RELAY_TOKEN: ${{ secrets.GEX_RELAY_TOKEN }}
         run: cp run_loop.sh "$RUNNER_TEMP/loop.sh" && bash "$RUNNER_TEMP/loop.sh"   # نسخة: السكربت يسحب الكود أثناء عمله
 
       - name: إبقاء التحديث التلقائي مفعّلًا

@@ -2642,7 +2642,14 @@ def gex_market(g):
 
 def fetch_gex():
     """مستويات Gamma لصندوق GLD من بيانات Cboe المؤجلة 15 دقيقة. نحفظ المستويات المحسوبة فقط، لا الأسعار الخام."""
-    j = browser_get(CBOE_URL.format("GLD"), headers={"Accept": "application/json"}).json()
+    relay, token = os.environ.get("GEX_RELAY_URL"), os.environ.get("GEX_RELAY_TOKEN")
+    if relay and token:   # وسيط Cloudflare (7 ديسمبر، الخيار أ): Cboe ترفض خوادم GitHub منذ 19 نوفمبر
+        r = requests.get(relay, headers={"X-Relay-Token": token, "Accept": "application/json"}, timeout=TIMEOUT)
+        if r.status_code != 200:
+            raise RuntimeError(f"GEX relay: HTTP {r.status_code}, Cboe {r.headers.get('X-Upstream-Status', '-')}")
+        j = r.json()
+    else:
+        j = browser_get(CBOE_URL.format("GLD"), headers={"Accept": "application/json"}).json()
     d = j.get("data") or {}
     S = num(d.get("current_price")) or num(d.get("close"))
     if not S:
