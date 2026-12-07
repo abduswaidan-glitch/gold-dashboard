@@ -427,6 +427,10 @@ def test_guard(tmp, F, G):
     rows, hard = G.faults()
     check("`ai`: مغلق بقرار مالك المنصة، آخر تقرير 13 نوفمبر، آخر محاولة فشلت 16 نوفمبر." in rows and "ai" not in hard,
           f"guard: a report off by decision stays listed in the constitution, not as a violation (hard: {hard}): {rows[:160]!r}")
+    S["sources"]["gex"] = {"ok": False, "state": "off", "last_ok": "2026-11-14T21:07:01+00:00", "error": "HTTP 403"}
+    json.dump(S, open("status.json", "w", encoding="utf-8"), ensure_ascii=False)
+    rows, hard = G.faults()
+    check("gex" in hard, f"guard: only the AI report with ok true is exempt as off; another source marked off still counts (hard: {hard})")
     C = G.code_consts()
     lock = G.LOCK.search(G.rd(G.CONST, ""))
     check(bool(lock) and lock.group(1) == G.scoring_fingerprint(C), "guard: the scoring lock is untouched")

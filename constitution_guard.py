@@ -216,7 +216,7 @@ def faults():
     now = dt.datetime.now(dt.timezone.utc)
     rows, hard = [], []
     for name, v in sorted((S.get("sources") or {}).items()):
-        if v.get("state") == "off":      # مغلق بقرار المالك: يُذكر في الدستور ولا يُعدّ مخالفة
+        if name == "ai" and v.get("state") == "off" and v.get("ok") is True:   # مغلق بقرار المالك: يُذكر ولا يُعدّ مخالفة
             rows.append(f"- `{name}`: مغلق بقرار مالك المنصة" + (f"، آخر تقرير {day_ar(v['last_ok'])}" if v.get("last_ok") else "")
                         + (f"، آخر محاولة فشلت {day_ar(v['last_fail_at'])}" if v.get("last_fail_at") else "") + ".")
             continue
