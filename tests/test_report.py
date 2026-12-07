@@ -75,7 +75,7 @@ def at(day, h, m, s=1, us=574608):
 
 def setup():
     tmp = tempfile.mkdtemp(prefix="gold-report-")
-    for name in ("fetch_gold.py", "constitution_guard.py", "CONSTITUTION.md"):
+    for name in ("fetch_gold.py", "ai_pipeline.py", "constitution_guard.py", "CONSTITUTION.md"):
         shutil.copy(os.path.join(ROOT, name), tmp)
     os.chdir(tmp)
     sys.path.insert(0, tmp)
@@ -140,11 +140,18 @@ def msg(text, stop="end_turn"):
 
 
 def good_text():
-    """تقرير سليم مبني من آخر تقرير حقيقي محفوظ في data.json."""
-    last = json.load(open(os.path.join(ROOT, "data.json"), encoding="utf-8"))["ai"]["latest"]
-    return json.dumps({"outlook": {"bias": "neutral", "scenarios": [{"dir": "flat", "p": 40}, {"dir": "up", "p": 30},
-                                                                   {"dir": "down", "p": 30}]},
-                       "ar": copy.deepcopy(last["ar"]), "research_map": []}, ensure_ascii=False)
+    """ردّ حكم سليم (S8): معرّفات من جدول أرقام الملخص الحقيقي لـ data.json، بلا رقم في النص الحر."""
+    import ai_pipeline as AP
+    import fetch_gold as F
+    dg = F.ai_digest(json.load(open("data.json", encoding="utf-8")))
+    table = AP.number_table(dg)
+    sec = next(s for s in AP.AUDIT_SECTIONS if s in dg and any(k.startswith(s + ".") for k in table))
+    ev = next(k for k in table if k.startswith(sec + "."))
+    return json.dumps({"data_audit": [], "news": [{"date": "2026-11-16", "url": "https://www.reuters.com/a", "grade": 2, "fact": "x"}],
+                       "drivers": [{"section": sec, "evidence_ids": [ev], "basis": "official", "direction": "unclear",
+                                    "why": "قراءة رسمية حديثة"}],
+                       "probabilities": {"up": 30, "flat": 40, "down": 30}, "prob_reason": "قريبة من المعدل التاريخي",
+                       "flip": "انعكاس القراءة الرسمية"}, ensure_ascii=False)
 
 
 def run(F, t, reply=None, force=False):
@@ -193,11 +200,11 @@ def test_cycle(tmp, F, G):
     fresh(tmp)
     last_ok = json.load(open("data.json", encoding="utf-8"))["ai"]["latest"]["generated_utc"]
     ai, st, n = run(F, at(16, 14, 7), msg(BROKEN))
-    check(n == 1 and ai.get("ok") is False, "cycle: the first attempt is made and recorded as failed")
+    check(n == 2 and ai.get("ok") is False, f"cycle: the first attempt (judge + one gate retry) is made and recorded as failed (requests {n})")
     check(ai.get("state") == "retry_pending", f"cycle: state after the first failure is retry_pending (got {ai.get('state')})")
     check(ai.get("attempts") == 1 and ai.get("max_attempts") == 3, f"cycle: attempt 1 of 3 (got {ai.get('attempts')}/{ai.get('max_attempts')})")
     check(ai.get("last_ok") == last_ok, f"cycle: last_ok keeps the last successful report ({last_ok}; got {ai.get('last_ok')})")
-    check(ai.get("kind") == "parse", f"cycle: failure kind is parse (got {ai.get('kind')})")
+    check(ai.get("kind") == "gate", f"cycle: failure kind is gate (got {ai.get('kind')})")
     ra = ai.get("retry_after") or ""
     check("2026-11-16T14:27" <= ra < "2026-11-16T14:37:00", f"cycle: next try is due before the next half-hour update (got {ra!r})")
     since = ai.get("failed_since")
@@ -211,12 +218,12 @@ def test_cycle(tmp, F, G):
           "wait: same failed_since and last_ok, and not marked as skipped")
 
     ai, st, n = run(F, at(16, 14, 37, 0, 900000), msg(BROKEN))
-    check(n == 1, f"retry: the next half-hour update retries, even when it starts a second early (requests: {n})")
+    check(n == 2, f"retry: the next half-hour update retries, even when it starts a second early (requests: {n})")
     check(ai.get("attempts") == 2 and ai.get("state") == "retry_pending", f"retry: attempt 2 of 3, still retry_pending (got {ai.get('attempts')}, {ai.get('state')})")
     check(ai.get("failed_since") == since, "retry: failed_since does not move on a later failure")
 
     ai, st, n = run(F, at(16, 15, 7), msg(BROKEN))
-    check(n == 1 and ai.get("attempts") == 3, f"cap: the second extra attempt is made (requests: {n}, attempts: {ai.get('attempts')})")
+    check(n == 2 and ai.get("attempts") == 3, f"cap: the second extra attempt is made (requests: {n}, attempts: {ai.get('attempts')})")
     check(ai.get("state") == "report_failed" and not ai.get("retry_after"),
           f"cap: after two extra failures the state is report_failed with no retry time (got {ai.get('state')}, {ai.get('retry_after')})")
 
@@ -255,11 +262,11 @@ def test_force(tmp, F):
     run(F, at(16, 14, 7), msg(good_text()))
     ai, st, n = run(F, at(16, 15, 0), msg(BROKEN), force=True)
     today = json.load(open("data.json", encoding="utf-8"))["ai"]["latest"]["generated_utc"]
-    check(n == 1 and ai.get("state") == "report_failed" and ai.get("last_ok") == today,
+    check(n == 2 and ai.get("state") == "report_failed" and ai.get("last_ok") == today,
           f"force: a manual failure after today's report is recorded with no retry, last_ok = today's report (state {ai.get('state')})")
     run(F, at(16, 15, 10), msg(BROKEN), force=True)
     ai, st, n = run(F, at(16, 15, 20), msg(BROKEN), force=True)
-    check(n == 1 and ai.get("attempts") == 3, f"force: manual failures count toward the daily cap (attempts {ai.get('attempts')})")
+    check(n == 2 and ai.get("attempts") == 3, f"force: manual failures count toward the daily cap (attempts {ai.get('attempts')})")
     ai, st, n = run(F, at(16, 15, 30), msg(good_text()), force=True)
     check(n == 0, f"force: no manual request beyond the cap (requests: {n})")
 
@@ -272,7 +279,8 @@ def test_legacy_state(tmp, F):
 
 
 def test_kinds_and_leaks(tmp, F):
-    """كل نوع فشل يُصنَّف، ولا يتسرّب شيء من الرد الخام أو الحزم المخفية أو جسم خطأ الخادم."""
+    """كل نوع فشل يُصنَّف، ولا يتسرّب شيء من الرد الخام أو الحزم المخفية أو جسم خطأ الخادم. ردّ الحكم المعطوب يُعاد
+    طلبه مرة واحدة (بوابة الحكم) ثم يُسجَّل فشلًا من نوع gate باسم الفحص وحده."""
     import requests
 
     def crash(*a, **k):
@@ -280,56 +288,59 @@ def test_kinds_and_leaks(tmp, F):
     api_body = json.dumps({"type": "error", "error": {"type": "overloaded_error", "message": SECRET_API}})
     bad_req = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": SECRET_API}})
     cases = [
-        ("parse", msg(BROKEN), BROKEN, None),
-        ("parse", msg(TRUNCATED, "max_tokens"), TRUNCATED, None),
-        ("shape", msg(NO_AR), NO_AR, None),
-        ("refusal", msg(SECRET_OUT, "refusal"), "", None),
-        ("http", F.ClaudeHTTPError(529, api_body), api_body, None),
-        ("http", F.ClaudeHTTPError(400, bad_req), bad_req, None),
-        ("network", requests.ConnectionError(SECRET_API), "", None),
-        ("other", msg(good_text()), "", crash),
+        ("gate", msg(BROKEN), BROKEN, None, 2),
+        ("gate", msg(TRUNCATED, "max_tokens"), TRUNCATED, None, 2),
+        ("gate", msg(NO_AR), NO_AR, None, 2),
+        ("gate", msg(SECRET_OUT, "refusal"), "", None, 2),
+        ("http", F.ClaudeHTTPError(529, api_body), api_body, None, 1),
+        ("http", F.ClaudeHTTPError(400, bad_req), bad_req, None, 1),
+        ("network", requests.ConnectionError(SECRET_API), "", None, 1),
+        ("other", msg(good_text()), "", crash, 0),
     ]
-    orig = F._event_dates
-    for kind, reply, raw, patch in cases:
+    orig = F.ai_digest
+    for kind, reply, raw, patch, calls in cases:
         fresh(tmp)
-        F._event_dates = patch or orig
+        F.ai_digest = patch or orig
         ai, st, n = run(F, at(16, 14, 7), reply)
-        F._event_dates = orig
+        F.ai_digest = orig
         tag = f"{kind}{' (' + reply['stop_reason'] + ')' if isinstance(reply, dict) else ' (' + str(getattr(reply, 'status', '')) + ')'}"
         check(ai.get("ok") is False and ai.get("kind") == kind, f"kinds: {tag} is classified as {kind} (got {ai.get('kind')})")
+        check(n == calls, f"kinds: {tag}: {calls} request(s) in the run (got {n})")
         check(ai.get("attempts") == 1 and ai.get("state") == "retry_pending", f"kinds: {tag} counts as one attempt and waits for a retry")
         check(not leaked(published(), raw), f"leak: {tag}: no raw reply, hidden pack or server body in the log, status.json, state.json or data.json")
     fresh(tmp)
     ai, st, n = run(F, at(16, 14, 7), msg(BROKEN))
     err = str(ai.get("error") or "")
-    check("97" in err and str(len(BROKEN)) in err, f"detail: the error names the position (97) and the reply length ({len(BROKEN)}): {err!r}")
-    check("sha" in err and BROKEN[:12] not in err, "detail: the error carries a fingerprint, not the reply's first characters")
+    check("gate_judge" in err and "json" in err and BROKEN[:12] not in err, f"detail: the error names the stage and the failed check only: {err!r}")
     check(len(err) <= 140, f"detail: the error fits the page's 140-character line ({len(err)})")
     fresh(tmp)
     ai, st, n = run(F, at(16, 14, 7), msg(TRUNCATED, "max_tokens"))
     check("max_tokens" in str(ai.get("error")), f"detail: a cut-off reply is told apart by its stop reason: {ai.get('error')!r}")
-
+    lab = json.load(open(os.path.join("data", "ai_lab_log.json"), encoding="utf-8"))[-1]
+    check(lab.get("status", {}).get("stage") == "gate_judge" and lab.get("judge") is None,
+          "lab: a failed run is logged in the lab log with its stage and no judge output")
 
 def test_http_detail(tmp, F):
-    """حين تُرفض كل صيغ الطلب يبقى في الحالة المنشورة سبب الرفض: الحالة ونوع الخطأ ورمزه من الـ API، لا رسالته (من 4 ديسمبر)."""
+    """خطأ HTTP من طلب الحكم: طلب واحد بلا صيغ بديلة، ويبقى في الحالة المنشورة سبب الرفض: الحالة ونوع الخطأ ورمزه من
+    الـ API، لا رسالته (من 4 ديسمبر)."""
     def body(etype, code=None, message=SECRET_API):
         err = {"type": etype, "message": message}
         if code:
             err["details"] = {"error_code": code}
         return json.dumps({"type": "error", "error": err})
     cases = [
-        (400, body("invalid_request_error"), "400 invalid_request_error x8"),
-        (401, body("authentication_error"), "401 authentication_error x8"),
-        (402, body("billing_error"), "402 billing_error x8"),
-        (403, body("permission_error", "some_code"), "403 permission_error/some_code x8"),
-        (404, "<html>" + SECRET_API + "</html>", "404 x8"),
-        (400, body("Bad Type " + SECRET_API, "Not A Code " + SECRET_API), "400 x8"),
+        (400, body("invalid_request_error"), "400 invalid_request_error"),
+        (401, body("authentication_error"), "401 authentication_error"),
+        (402, body("billing_error"), "402 billing_error"),
+        (403, body("permission_error", "some_code"), "403 permission_error/some_code"),
+        (404, "<html>" + SECRET_API + "</html>", "http: 404"),
+        (400, body("Bad Type " + SECRET_API, "Not A Code " + SECRET_API), "http: 400"),
     ]
     for status, raw, want in cases:
         fresh(tmp)
         ai, st, n = run(F, at(16, 14, 7), F.ClaudeHTTPError(status, raw))
         err = str(ai.get("error") or "")
-        check(ai.get("kind") == "http" and n == 8, f"http detail: {status}: every variant is tried and the failure is http (requests {n}, kind {ai.get('kind')})")
+        check(ai.get("kind") == "http" and n == 1, f"http detail: {status}: one request, the failure is http (requests {n}, kind {ai.get('kind')})")
         check(want in err, f"http detail: {status}: the published error keeps status, type and code ({want!r} in {err!r})")
         check(len(err) <= 140, f"http detail: {status}: the error fits the page's 140-character line ({len(err)})")
         check(not leaked(published(), raw), f"http detail: {status}: no server message in the log, status.json, state.json or data.json")
@@ -337,15 +348,9 @@ def test_http_detail(tmp, F):
         e = F.ClaudeHTTPError(status, raw)
         check(SECRET_API not in str(e) + repr(e) and "message" not in str(e),
               f"http detail: {status}: str(e) and repr(e) carry no text from the error body ({str(e)!r})")
-    fresh(tmp)
-    ai, st, n = run(F, at(16, 14, 7), F.ClaudeHTTPError(400, body("invalid_request_error", message="prompt caching is not supported " + SECRET_API)))
-    check(any("caching rejected" in x for x in LOGS) and n == 9,
-          f"http detail: a caching rejection is still read from the body and retried without caching (requests {n})")
-    check(not leaked(published(), SECRET_API), "http detail: the caching rejection leaves no body text in the log or published files")
     e = F.ClaudeHTTPError(429, body("rate_limit_error", "enforced_spend_limit_reached"))
     check(F._ai_failure(e) == ("http", "http: 429 rate_limit_error/enforced_spend_limit_reached"),
           f"http detail: a 429 that is raised at once carries its type and code ({F._ai_failure(e)})")
-
 
 def test_gex_stale(tmp, F):
     """لقطة GEX فاتتها جلستا عمل أو أكثر تُعلَّم متوقفة في data.json وفي الفلتر وفي حزمة التقرير، ويُزال العلم حين تتجدد (من 4 ديسمبر)."""
@@ -438,57 +443,77 @@ def test_guard(tmp, F, G):
 
 
 def test_schema(tmp, F):
-    """الطلب يحمل مخطط التقرير، وإن رفضه الخادم يُعاد الطلب نفسه بدونه، والتقرير يُكتب في الحالتين."""
-    def walk(n, path="$"):
-        bad = []
-        if n.get("type") == "object":
-            if n.get("additionalProperties") is not False or sorted(n.get("required") or []) != sorted(n["properties"]):
-                bad.append(path)
-            for k, v in n["properties"].items():
-                bad += walk(v, f"{path}.{k}")
-        elif n.get("type") == "array":
-            bad += walk(n["items"], path + "[]")
-        return bad
-    S = F.AI_REPORT_SCHEMA
-    check(walk(S) == [], f"schema: every object lists all its fields as required and allows no extra field ({walk(S)})")
-    check(set(S["properties"]) == {"outlook", "ar", "focus_zones", "research_map"}, "schema: the four top-level fields of the prompt's shape")
-    check(all(('"' + k + '"') in F.AI_SYSTEM for k in ("headline", "tone", "summary", "sections", "events", "watch", "risks", "bias_note", "flip")),
-          "schema: its report fields are the ones the prompt names")
+    """S8: الطلب هو طلب الحكم من ai_pipeline (مخطط JSON، بحث، fallbacks مع نسخته التجريبية)، والصفحة تُنشر بالصيغة
+    الجديدة، والاحتمالات في سجل المختبر وحده، ولا سطر جديد في سجل الانحياز المقفل."""
+    import ai_pipeline as AP
+    seen = []
+    fresh(tmp)
+    CLOCK[0] = at(16, 14, 7)
+    del LOGS[:]
+    os.environ.pop("AI_FORCE", None)
+    olog = os.path.join("data", "outlook_log.json")
+    before = len(json.load(open(olog, encoding="utf-8"))) if os.path.exists(olog) else 0
+    good = good_text()
+
+    def stream(payload, key, beta=None, idle=300):
+        seen.append((payload, beta))
+        return copy.deepcopy(msg(good))
+    F._claude_stream = stream
+    F.main()
+    ai = (json.load(open("status.json", encoding="utf-8")).get("sources") or {}).get("ai") or {}
+    check(len(seen) == 1 and ai.get("ok") is True, f"S8: one judge request and the report is written (requests {len(seen)}, status {ai})")
+    payload, beta = seen[0] if seen else ({}, None)
+    fmt = (payload.get("output_config") or {}).get("format") or {}
+    check(fmt.get("type") == "json_schema" and fmt.get("schema") == AP.JUDGE_SCHEMA, "S8: the request carries the judge schema")
+    check(payload.get("fallbacks") == "default" and beta == "server-side-fallback-2026-07-01",
+          f"S8: fallbacks default with its beta header (beta {beta!r})")
+    check([t.get("name") for t in payload.get("tools") or []] == ["web_search"], "S8: the judge has web search and no other tool")
+    d = json.load(open("data.json", encoding="utf-8"))
+    latest = d["ai"]["latest"]
+    page = latest.get("page") or {}
+    check(set(AP.TEXT_BLOCKS) <= set(page) and page.get("status", {}).get("checks") == "pass" and "_state" not in page,
+          f"S8: the published report is the new page with its checks ({sorted(page)})")
+    check(d["ai"]["history"][-1].get("page") == page and "state" not in d["ai"]["history"][-1], "S8: history carries the page, not the state")
+    check("probabilities" not in json.dumps(page) and "prob_reason" not in json.dumps(d["ai"]),
+          "S8: the judge's probabilities are not in the published report")
+    lab = json.load(open(os.path.join("data", "ai_lab_log.json"), encoding="utf-8"))[-1]
+    check((lab.get("judge") or {}).get("probabilities") == {"up": 30, "flat": 40, "down": 30} and lab.get("status", {}).get("ok") is True,
+          "S8: the probabilities go to the lab log")
+    after = len(json.load(open(olog, encoding="utf-8"))) if os.path.exists(olog) else 0
+    check(after == before, f"S8: no new row in the locked outlook log ({before} -> {after})")
+    seen.clear()
+    CLOCK[0] = at(17, 14, 7)
+    F.main()
+    check(len(seen) == 1, f"S8: the next day's report is requested ({len(seen)})")
+    user = json.loads(seen[0][0]["messages"][0]["content"]) if seen else {}
+    check(bool(user.get("data")) and "today" in user, "S8: the judge receives the platform data")
+    page2 = json.load(open("data.json", encoding="utf-8"))["ai"]["latest"].get("page") or {}
+    check(not any("لا تقرير سابق" in c for c in page2.get("changed") or []), "S8: the next report compares with the previous one (state carried)")
+
+def test_pause_fallback(tmp, F):
+    """S8: pause_turn يُكمَل بإعادة الرد كما هو مع معرّف الحاوية، والنموذج المعروض هو من كتب فعلًا بعد fallback."""
+    fresh(tmp)
+    CLOCK[0] = at(16, 14, 7)
+    os.environ.pop("AI_FORCE", None)
+    good = good_text()
+    paused = {"model": "claude-opus-5-5", "stop_reason": "pause_turn", "container": {"id": "cntr_1"},
+              "content": [{"type": "fallback", "from": {"model": "claude-opus-5-5"}, "to": {"model": "claude-opus-5"}},
+                          {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "gold"}}]}
     seen = []
 
-    def run_with(reject):
-        fresh(tmp)
-        CLOCK[0] = at(16, 14, 7)
-        del LOGS[:], seen[:]
-        os.environ.pop("AI_FORCE", None)
-
-        def stream(payload, key, beta=None, idle=300):
-            fmt = (payload.get("output_config") or {}).get("format")
-            seen.append(bool(fmt) and fmt.get("type") == "json_schema" and fmt.get("schema") == S)
-            if reject and fmt:
-                raise F.ClaudeHTTPError(400, json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": SECRET_API}}))
-            return copy.deepcopy(msg(good_text()))
-        F._claude_stream = stream
-        F.main()
-        return (json.load(open("status.json", encoding="utf-8")).get("sources") or {}).get("ai") or {}
-    ai = run_with(False)
-    check(seen == [True] and ai.get("ok") is True, f"schema: the report request carries the schema, one request (sent: {seen})")
-    check(any("structured output on" in l for l in LOGS), "schema: the log says structured output is on")
-    check(json.load(open("data.json", encoding="utf-8"))["ai"]["latest"].get("structured") is True, "schema: the report records that the schema was enforced")
-    d = json.load(open("data.json", encoding="utf-8"))
-    row = json.load(open(os.path.join("data", "outlook_log.json"), encoding="utf-8"))[-1]
-    want = F.report_config(True)
-    check(want.startswith("schema") and d["ai"]["latest"].get("config") == want and row.get("config") == want,
-          f"config: the report and its forecast row carry the setup stamp ({want!r}; row {row.get('config')!r})")
-    byc = (d.get("outlook_track") or {}).get("summary", {}).get("by_config") or {}
-    check("unrecorded" in byc and all("since" in v for v in byc.values()), f"config: the track record is split by setup, older forecasts under 'unrecorded' ({sorted(byc)})")
-    ai = run_with(True)
-    check(seen == [True, False] and ai.get("ok") is True, f"schema: when the server rejects the schema, the same request is retried without it and the report is written (sent: {seen})")
-    check(any("structured output off" in l for l in LOGS) and not any(SECRET_API in l for l in LOGS),
-          "schema: the log says structured output is off, without the server's message")
-    check(json.load(open("data.json", encoding="utf-8"))["ai"]["latest"].get("config") == F.report_config(False) and F.report_config(False).startswith("text"),
-          "config: a free-text report is stamped as text")
-    check(json.load(open("data.json", encoding="utf-8"))["ai"]["latest"].get("structured") is False, "schema: the report records that it was written as free text")
+    def stream(payload, key, beta=None, idle=300):
+        seen.append(copy.deepcopy(payload))
+        return copy.deepcopy(paused if len(seen) == 1 else msg(good))
+    F._claude_stream = stream
+    F.main()
+    check(len(seen) == 2 and seen[1]["messages"][-1] == {"role": "assistant", "content": paused["content"]}
+          and seen[1].get("container") == "cntr_1" and "container" not in seen[0],
+          f"pause: the paused reply is sent back unchanged with its container ({len(seen)} requests)")
+    latest = json.load(open("data.json", encoding="utf-8"))["ai"]["latest"]
+    check(latest.get("model") == "claude-opus-5" and latest["page"]["status"]["model"] == "claude-opus-5",
+          f"fallback: the report names the model that wrote it ({latest.get('model')})")
+    lab = json.load(open(os.path.join("data", "ai_lab_log.json"), encoding="utf-8"))[-1]
+    check(lab.get("queries") == ["gold"] and lab.get("served_model") == "claude-opus-5", "pause: the search query is logged in the lab log")
 
 
 def main():
@@ -503,6 +528,7 @@ def main():
         test_gex_stale(tmp, F)
         test_guard(tmp, F, G)
         test_schema(tmp, F)
+        test_pause_fallback(tmp, F)
         wf = open(os.path.join(ROOT, ".github/workflows/update.yml"), encoding="utf-8").read()
         keys = [l.strip() for l in wf.splitlines() if l.strip().startswith(("ANTHROPIC_API_KEY:", "AI_REPORT:"))]
         check(keys == ["ANTHROPIC_API_KEY: ${{ github.event.inputs.dry_run != 'true' && secrets.ANTHROPIC_API_KEY || '' }}",

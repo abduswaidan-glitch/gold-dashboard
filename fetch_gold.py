@@ -4329,6 +4329,64 @@ def ai_report(data, prev, new_major, releases):
                                            "trigger": h.get("trigger", [])} for h in hist[-AI_KEEP:]]}, True
 
 
+AI_LAB_LOG = os.path.join("data", "ai_lab_log.json")
+
+
+def ai_pipeline_report(data, prev, new_major):
+    """تقرير الصيغة الجديدة (المرحلة 3، S8): ai_pipeline.run بطلب حكم حقيقي. الحكم وحده مدفوع والكاتب قالب الكود.
+    احتمالات الحكم وبحثه في سجل المختبر AI_LAB_LOG وحده. أي فشل يُرفع إلى main فيطبّق الإعادة والسقف اليومي،
+    ويبقى آخر تقرير سليم معروضًا. لا يُكتب في OUTLOOK_LOG: التقييم المقفل يخص الصيغة القديمة."""
+    import ai_pipeline as AP
+    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    now = dt.datetime.now(dt.timezone.utc)
+    beta = "server-side-fallback-2026-07-01"          # مهارة claude-api: fallbacks "default" يحتاج هذه النسخة
+    served = []
+
+    def call(system, user):
+        payload = AP.judge_payload(system, user, AI_MODEL, AI_EFFORT, AI_SEARCHES)
+        resp = _claude_stream(payload, key, beta)
+        served.append(resp)
+        for _ in range(3):                            # البحث قد يتوقف مؤقتًا (pause_turn): يُعاد الرد كما هو ويُكمَل
+            if resp.get("stop_reason") != "pause_turn":
+                break
+            payload["messages"] = payload["messages"] + [{"role": "assistant", "content": resp["content"]}]
+            if (resp.get("container") or {}).get("id"):   # تصفية البحث تعمل في حاوية: يُعاد معرّفها كي لا تضيع
+                payload["container"] = resp["container"]["id"]
+            resp = _claude_stream(payload, key, beta)
+            served.append(resp)
+        return resp
+
+    prev_latest = (prev.get("ai") or {}).get("latest") or {}
+    page, lab, st = AP.run(ai_digest(data), load(PRICES_OUT, {}).get("daily") or [], now.date(), call, AI_MODEL,
+                           _owner_prompt(), prev=prev_latest.get("state") if prev_latest.get("page") else None,
+                           max_searches=AI_SEARCHES, now_utc=now)
+    model = AI_MODEL
+    queries, sources = [], []
+    for r in served:                                  # من كتب فعلًا (fallback)، وما بحث عنه
+        for b in r.get("content") or []:
+            if b.get("type") == "fallback":
+                model = (b.get("to") or {}).get("model") or model
+                log(f"AI fallback: {(b.get('from') or {}).get('model')} -> {model}")
+            elif b.get("type") == "server_tool_use" and b.get("name") == "web_search":
+                queries.append((b.get("input") or {}).get("query", ""))
+            elif b.get("type") == "web_search_tool_result" and isinstance(b.get("content"), list):
+                sources += [it.get("url", "") for it in b["content"] if it.get("url", "").startswith("https://")]
+    trigger = list((new_major or {}).keys()) or ["manual"]
+    lab.update({"served_model": model, "trigger": trigger, "status": st, "queries": queries, "results": sources[:40]})
+    save(AI_LAB_LOG, (load(AI_LAB_LOG, []) + [lab])[-60:])
+    log(f"AI pipeline: {st['stage']}, {st['calls']} judge request(s), {len(served)} API call(s), {len(queries)} search(es)")
+    if page is None:                                  # أسماء الفحوص وحدها، بلا نص من رد النموذج
+        raise AIReportError("gate", f"{st['stage']}: {', '.join(st['errors'][:3]) or 'failed'}")
+    state = page.pop("_state")
+    page["status"]["model"] = model
+    rec = {"date": now.date().isoformat(), "generated_utc": now.replace(microsecond=0).isoformat(), "model": model,
+           "page": page, "state": state, "trigger": trigger}
+    hist = [h for h in load(AI_HIST, []) if h.get("generated_utc") != rec["generated_utc"]] + [rec]
+    save(AI_HIST, hist[-30:])
+    shown = [{k: h[k] for k in ("date", "generated_utc", "model", "page", "trigger") if k in h} for h in hist[-AI_KEEP:]]
+    return {"latest": rec, "history": shown}, True
+
+
 # ---------------------------------------------------------------- positioning: OI read, concentration, MM cost basis
 EXP_DIR = os.path.join("data", "experiments")
 
@@ -5072,7 +5130,7 @@ def main():
         if new_major and not forced and wait_until and now_d.isoformat() < wait_until:
             log(f"AI report: last attempt failed; next try after {wait_until}")
             raise _AIWait()
-        ai, wrote = ai_report(data, prev, new_major, releases)
+        ai, wrote = ai_pipeline_report(data, prev, new_major)
         if wrote:
             state.pop("ai_fail", None)
         if wrote and active:

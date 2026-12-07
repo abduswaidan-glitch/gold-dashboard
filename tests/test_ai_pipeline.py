@@ -289,15 +289,20 @@ def schema_ok(s):
 
 check(schema_ok(ap.JUDGE_SCHEMA) and schema_ok(ap.WRITER_SCHEMA), "schemas: additionalProperties false, no numeric or length limits")
 
-# ---------------------------------------------------------------- عزل الفرع: لا استدعاء من الإنتاج قبل 3.3
+# ---------------------------------------------------------------- العزل: لا شبكة في الوحدة، والإنتاج يستدعيها من موضع واحد
 
 src = open(os.path.join(ROOT, "ai_pipeline.py"), encoding="utf-8").read()
 check(not re.search(r"^\s*(import|from)\s+(requests|urllib\.request|http\.client|socket|fetch_gold)\b", src, re.M),
       "ai_pipeline: no network or production imports")
-for f in ("fetch_gold.py", "run_loop.sh", ".github/workflows/deploy.yml"):
+for f in ("run_loop.sh", ".github/workflows/deploy.yml"):
     path = os.path.join(ROOT, f)
     if os.path.exists(path):
-        check("ai_pipeline" not in open(path, encoding="utf-8").read(), f"{f}: does not call ai_pipeline before 3.3")
+        check("ai_pipeline" not in open(path, encoding="utf-8").read(), f"{f}: does not call ai_pipeline")
+# S8: الإنتاج يستدعي الوحدة من دالة واحدة في fetch_gold (مسار التقرير)، ويُختبر طرفًا لطرف في tests/test_report.py
+fg = open(os.path.join(ROOT, "fetch_gold.py"), encoding="utf-8").read()
+check(re.findall(r"^\s*import ai_pipeline as AP$", fg, re.M) == ["    import ai_pipeline as AP"]
+      and "ai, wrote = ai_pipeline_report(data, prev, new_major)" in fg,
+      "fetch_gold.py: ai_pipeline is used only by ai_pipeline_report, which main calls (S8)")
 
 # ---------------------------------------------------------------- ملفات اختبار الواجهة (tests/ai_ui.js)
 # --fixtures DIR: data.json الحالي مع سجل بالصيغة الجديدة من تشغيل وهمي أعلاه. لا يكتب في المستودع.

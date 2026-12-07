@@ -81,6 +81,7 @@ FILES = [
     ("tradingview/gold_levels.pine", "مؤشر TradingView (المادة 23)."),
     ("data/ai_history.json", "تقارير النموذج المحفوظة."),
     ("data/ai_research_log.json", "سجل بحث النموذج: ما بحث عنه ولماذا وماذا وجد."),
+    ("data/ai_lab_log.json", "سجل المختبر للتقرير بالصيغة الجديدة (S8): ردّ الحكم واحتمالاته وبحثه ونتيجة البوابتين لكل تشغيل، آخر 60. لا يُعرض في الصفحة. **مشروط:** يُكتب في أول تشغيل للمسار الجديد."),
     ("data/calendar_log.json", "حركة الذهب في يوم كل حدث اقتصادي مهم."),
     ("data/comex_history.json", "مخزون COMEX: Registered وEligible وTotal."),
     ("data/deliveries_history.json", "تسليمات COMEX حسب البنك."),
