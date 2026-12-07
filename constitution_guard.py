@@ -216,6 +216,9 @@ def faults():
     now = dt.datetime.now(dt.timezone.utc)
     rows, hard = [], []
     for name, v in sorted((S.get("sources") or {}).items()):
+        if v.get("state") == "off":      # مغلق بقرار المالك: يُذكر في الدستور ولا يُعدّ مخالفة
+            rows.append(f"- `{name}`: مغلق بقرار مالك المنصة" + (f"، آخر تقرير {day_ar(v['last_ok'])}." if v.get("last_ok") else "."))
+            continue
         if v.get("ok", True):            # من 4 ديسمبر: المصدر الفاشل يُحسب ولو تخطاه التشغيل (skipped = غير مستحق، يحمل آخر حالة)
             continue
         last = v.get("last_ok")
