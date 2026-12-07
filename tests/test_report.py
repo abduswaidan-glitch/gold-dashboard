@@ -499,12 +499,25 @@ def main():
                        "github.event.inputs.ai_force == 'true' && github.event.inputs.loop_minutes == '0')) && 'on' || '' }}"],
               f"F33: the key reaches Haiku tasks; the AI report needs AI_MODE=on or one manual ai_force run ({keys})")
         os.environ.pop("AI_REPORT")
+        old = {"day": "2026-11-15", "at": "2026-11-15T14:07:01+00:00", "since": "2026-11-15T14:07:01+00:00", "kind": "parse",
+               "attempts": 3, "error": "parse; attempt 3/3; no more attempts today", "retry_after": None}
         try:
-            fresh(tmp)
-            ai, st, n = run(F, at(16, 14, 7), msg(good_text()), force=True)
+            for force in (False, True):
+                fresh(tmp, old)
+                p = os.path.join("data", "state.json")
+                st = json.load(open(p, encoding="utf-8"))
+                st["ai_pending"] = {"cot": "2026-11-14"}
+                json.dump(st, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+                if force:
+                    os.environ["EXPERIMENT_MODEL"] = "claude-haiku-5-5"
+                ai, st, n = run(F, at(16, 14, 7), None, force=force)
+                os.environ.pop("EXPERIMENT_MODEL", None)
+                check(n == 0 and ai.get("ok") is False and (st.get("ai_pending") or {}).get("cot") == "2026-11-14"
+                      and (st.get("ai_fail") or {}).get("since") == old["since"],
+                      f"F33: report off (force={force}): no request, the old failure stays visible, pending triggers kept "
+                      f"(requests {n}, ok {ai.get('ok')}, pending {st.get('ai_pending')})")
         finally:
             os.environ["AI_REPORT"] = "on"
-        check(n == 0, f"F33: without AI_REPORT=on even a forced run sends no report request (requests: {n})")
         check(NET == [], f"network: no HTTP request left the test ({len(NET)} attempted: {NET[:3]})")
     finally:
         os.chdir(ROOT)

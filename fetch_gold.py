@@ -4096,9 +4096,6 @@ def ai_report(data, prev, new_major, releases):
     if not key:
         log("AI report skipped: no ANTHROPIC_API_KEY secret")
         return prev_ai or None, False
-    if os.environ.get("AI_REPORT") != "on":          # F33: مفتاح Haiku يصل دائمًا، والتقرير لا يُكتب إلا بـ AI_MODE=on أو تشغيل يدوي واحد
-        log("AI report skipped: AI_MODE is not on")
-        return prev_ai or None, False
     now = dt.datetime.now(dt.timezone.utc)
     today = now.date().isoformat()
     force = os.environ.get("AI_FORCE", "").strip().lower() in ("1", "true", "yes")
@@ -4987,6 +4984,9 @@ def main():
     failed_today = tries.get("failed", 0) if tries.get("day") == ny_day else 0
     wait_until = fail.get("retry_after") if fail.get("day") == ny_day else None
     try:
+        if os.environ.get("AI_REPORT") != "on":     # F33: المفتاح يصل لمهام Haiku، والتقرير مغلق؛ _AIWait يحفظ المعلّق ويُبقي الفشل ظاهرًا
+            log("AI report: off (needs AI_MODE=on, or one manual run with ai_force=true and loop_minutes=0)")
+            raise _AIWait()
         if not active and not forced and not due_daily:
             if new_major:
                 log("AI report: held for the next daily report (9:00 New York):", ", ".join(new_major))
@@ -5053,7 +5053,9 @@ def main():
     except Exception as e:
         log("scorecard FAILED:", _err(e))
     exp_model = os.environ.get("EXPERIMENT_MODEL", "").strip()
-    if exp_model:
+    if exp_model and os.environ.get("AI_REPORT") != "on":
+        log("experiment skipped: the AI report is off")
+    elif exp_model:
         try:
             haiku_experiment(data, exp_model)
         except Exception as e:
