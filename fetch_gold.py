@@ -4372,7 +4372,9 @@ def ai_pipeline_report(data, prev, new_major):
             elif b.get("type") == "web_search_tool_result" and isinstance(b.get("content"), list):
                 sources += [it.get("url", "") for it in b["content"] if it.get("url", "").startswith("https://")]
     trigger = list((new_major or {}).keys()) or ["manual"]
-    lab.update({"served_model": model, "trigger": trigger, "status": st, "queries": queries, "results": sources[:40]})
+    # الاستهلاك (ومنه قراءة التخزين المؤقت) في سجل المختبر وحده: gold-data خاص، والوسيط لا يقدّم data/، ولا يدخل سجل Actions
+    lab.update({"served_model": model, "trigger": trigger, "status": st, "queries": queries, "results": sources[:40],
+                "usage": _usage_sum([r.get("usage") or {} for r in served])})
     save(AI_LAB_LOG, (load(AI_LAB_LOG, []) + [lab])[-60:])
     log(f"AI pipeline: {st['stage']}, {st['calls']} judge request(s), {len(served)} API call(s), {len(queries)} search(es)")
     if page is None:                                  # أسماء الفحوص وحدها، بلا نص من رد النموذج

@@ -481,6 +481,11 @@ def test_schema(tmp, F):
           "S8: the probabilities go to the lab log")
     after = len(json.load(open(olog, encoding="utf-8"))) if os.path.exists(olog) else 0
     check(after == before, f"S8: no new row in the locked outlook log ({before} -> {after})")
+    u = lab.get("usage") or {}
+    check(u.get("calls") == 1 and u.get("input_tokens") == 10 and u.get("output_tokens") == 10 and "cache_read_input_tokens" in u,
+          f"S8: the lab log keeps the request's usage, cache reads included ({u})")
+    check(not any(k in published() for k in ("cache_read_input_tokens", "input_tokens", "web_search_requests")),
+          "S8: no usage in the Actions log, data.json, status.json or state.json")
     seen.clear()
     CLOCK[0] = at(17, 14, 7)
     F.main()
@@ -514,6 +519,7 @@ def test_pause_fallback(tmp, F):
           f"fallback: the report names the model that wrote it ({latest.get('model')})")
     lab = json.load(open(os.path.join("data", "ai_lab_log.json"), encoding="utf-8"))[-1]
     check(lab.get("queries") == ["gold"] and lab.get("served_model") == "claude-opus-5", "pause: the search query is logged in the lab log")
+    check((lab.get("usage") or {}).get("calls") == 2, f"pause: usage sums both calls of the paused request ({lab.get('usage')})")
 
 
 def main():
