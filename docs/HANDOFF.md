@@ -8,7 +8,7 @@
   - الكود: `abduswaidan-glitch/gold-dashboard` (عام)، الفرع `main`.
   - البيانات: `abduswaidan-glitch/gold-data` (خاص)، تكتبها الدورة حين يكون `DATA_MODE=private`.
   - العرض: Cloudflare Pages بتسجيل دخول (`functions/_middleware.js`). كلمة المرور سرّ في Cloudflare فقط، ولا تُكتب في أي ملف.
-- **الخطة:** دليل التنفيذ (Execution Runbook) وخطة المرحلتين 2 و3، وصفحة الخطة الحية: https://claude.ai/artifact/KdyLKxrdYeUTRkXt9wvBfk
+- **الخطة:** دليل التنفيذ (Execution Runbook) وخطة المرحلتين 2 و3، وصفحة الخطة الحية (رابطها عند Abdu، لا يُنشر هنا)
 
 ## أين وصلنا (7 ديسمبر)
 - منجز: المرحلة 1 (Cloudflare والبيانات الخاصة)، والمرحلة 2، وبنية المرحلة 3 (غير موصولة)، وبوابة F32.

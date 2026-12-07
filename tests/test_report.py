@@ -512,10 +512,10 @@ def main():
                     os.environ["EXPERIMENT_MODEL"] = "claude-haiku-5-5"
                 ai, st, n = run(F, at(16, 14, 7), None, force=force)
                 os.environ.pop("EXPERIMENT_MODEL", None)
-                check(n == 0 and ai.get("ok") is False and (st.get("ai_pending") or {}).get("cot") == "2026-11-14"
-                      and (st.get("ai_fail") or {}).get("since") == old["since"],
-                      f"F33: report off (force={force}): no request, the old failure stays visible, pending triggers kept "
-                      f"(requests {n}, ok {ai.get('ok')}, pending {st.get('ai_pending')})")
+                check(n == 0 and ai.get("ok") is True and ai.get("state") == "off" and "ai_fail" not in st
+                      and (st.get("ai_pending") or {}).get("cot") == "2026-11-14",
+                      f"F33: report off (force={force}): no request, status says off by decision, old failure cleared, "
+                      f"pending triggers kept (requests {n}, status {ai}, pending {st.get('ai_pending')})")
         finally:
             os.environ["AI_REPORT"] = "on"
         key = os.environ.pop("ANTHROPIC_API_KEY")

@@ -4983,9 +4983,10 @@ def main():
     tries = state.get("ai_tries") or {}
     failed_today = tries.get("failed", 0) if tries.get("day") == ny_day else 0
     wait_until = fail.get("retry_after") if fail.get("day") == ny_day else None
+    off = os.environ.get("AI_REPORT") != "on"       # مغلق بقرار المالك (AI_MODE)، لا عطل
     try:
-        # F33/F34: التقرير مغلق (AI_MODE) أو بلا مفتاح؛ _AIWait يحفظ المعلّق ويُبقي الفشل ظاهرًا، لا ok كاذب
-        if os.environ.get("AI_REPORT") != "on" or not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        # F33/F34: التقرير مغلق أو بلا مفتاح؛ _AIWait يحفظ المعلّق. الإغلاق يُعلَن «off»، وغياب المفتاح يُبقي الفشل ظاهرًا
+        if off or not os.environ.get("ANTHROPIC_API_KEY", "").strip():
             log("AI report: off (needs the ANTHROPIC_API_KEY secret and AI_MODE=on, or one manual run with ai_force=true and loop_minutes=0)")
             raise _AIWait()
         if not active and not forced and not due_daily:
@@ -5015,7 +5016,10 @@ def main():
         status["sources"]["ai"] = {"ok": True, "checked": now, "wrote": wrote, "off": not bool(ai)}
     except _AIWait:
         state["ai_pending"] = new_major
-        if fail:                                                    # لم يُحاوَل في هذا التشغيل، والفشل السابق قائم: يبقى ظاهرًا
+        if off:                                                     # (ب): حالة صريحة «مغلق بقرار»، والفشل القديم لم يعد قائمًا
+            state.pop("ai_fail", None)
+            status["sources"]["ai"] = {"ok": True, "state": "off", "checked": now, **({"last_ok": last_utc} if last_utc else {})}
+        elif fail:                                                  # لم يُحاوَل في هذا التشغيل، والفشل السابق قائم: يبقى ظاهرًا
             status["sources"]["ai"] = _ai_fail_status(fail, last_utc)
         if prev.get("ai"):
             data["ai"] = _no_cost(prev["ai"])
