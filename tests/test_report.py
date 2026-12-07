@@ -82,6 +82,7 @@ def setup():
     for k in ("AI_FORCE", "FULL_REFRESH", "EXPERIMENT_MODEL", "AI_MODEL", "AI_EFFORT", "FJ_API_KEY"):
         os.environ.pop(k, None)
     os.environ["ANTHROPIC_API_KEY"] = "test-key-not-real"      # مفتاح وهمي: لا طلب يخرج من هذا الاختبار
+    os.environ["AI_REPORT"] = "on"
     import requests
 
     def no_network(self, method, url, *a, **k):
@@ -420,6 +421,16 @@ def test_guard(tmp, F, G):
     json.dump(S, open("status.json", "w", encoding="utf-8"), ensure_ascii=False)
     rows, hard = G.faults()
     check("gex" in hard, f"guard: a source failing for days counts even when this run skipped it (hard: {hard})")
+    S["sources"]["ai"] = {"ok": True, "state": "off", "checked": "2026-11-17T14:30:00+00:00", "last_ok": "2026-11-13T14:07:02+00:00",
+                          "last_fail_at": "2026-11-16T15:07:01+00:00"}
+    json.dump(S, open("status.json", "w", encoding="utf-8"), ensure_ascii=False)
+    rows, hard = G.faults()
+    check("`ai`: مغلق بقرار مالك المنصة، آخر تقرير 13 نوفمبر، آخر محاولة فشلت 16 نوفمبر." in rows and "ai" not in hard,
+          f"guard: a report off by decision stays listed in the constitution, not as a violation (hard: {hard}): {rows[:160]!r}")
+    S["sources"]["gex"] = {"ok": False, "state": "off", "last_ok": "2026-11-14T21:07:01+00:00", "error": "HTTP 403"}
+    json.dump(S, open("status.json", "w", encoding="utf-8"), ensure_ascii=False)
+    rows, hard = G.faults()
+    check("gex" in hard, f"guard: only the AI report with ok true is exempt as off; another source marked off still counts (hard: {hard})")
     C = G.code_consts()
     lock = G.LOCK.search(G.rd(G.CONST, ""))
     check(bool(lock) and lock.group(1) == G.scoring_fingerprint(C), "guard: the scoring lock is untouched")
@@ -492,11 +503,60 @@ def main():
         test_guard(tmp, F, G)
         test_schema(tmp, F)
         wf = open(os.path.join(ROOT, ".github/workflows/update.yml"), encoding="utf-8").read()
-        keys = [l.strip() for l in wf.splitlines() if l.strip().startswith("ANTHROPIC_API_KEY:")]
-        check(keys == ["ANTHROPIC_API_KEY: ${{ github.event.inputs.dry_run != 'true' && (vars.AI_MODE == 'on' || "
-                       "(github.event_name == 'workflow_dispatch' && github.event.inputs.ai_force == 'true' && "
-                       "github.event.inputs.loop_minutes == '0')) && secrets.ANTHROPIC_API_KEY || '' }}"],
-              f"F32: update.yml passes the Anthropic key only with AI_MODE=on or one manual ai_force run ({keys})")
+        keys = [l.strip() for l in wf.splitlines() if l.strip().startswith(("ANTHROPIC_API_KEY:", "AI_REPORT:"))]
+        check(keys == ["ANTHROPIC_API_KEY: ${{ github.event.inputs.dry_run != 'true' && secrets.ANTHROPIC_API_KEY || '' }}",
+                       "AI_REPORT: ${{ (vars.AI_MODE == 'on' || (github.event_name == 'workflow_dispatch' && "
+                       "github.event.inputs.ai_force == 'true' && github.event.inputs.loop_minutes == '0')) && 'on' || '' }}"],
+              f"F33: the key reaches Haiku tasks; the AI report needs AI_MODE=on or one manual ai_force run ({keys})")
+        os.environ.pop("AI_REPORT")
+        old = {"day": "2026-11-15", "at": "2026-11-15T14:07:01+00:00", "since": "2026-11-15T14:07:01+00:00", "kind": "parse",
+               "attempts": 3, "error": "parse; attempt 3/3; no more attempts today", "retry_after": None}
+        try:
+            for force in (False, True):
+                fresh(tmp, old)
+                p = os.path.join("data", "state.json")
+                st = json.load(open(p, encoding="utf-8"))
+                st["ai_pending"] = {"cot": "2026-11-14"}
+                json.dump(st, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+                if force:
+                    os.environ["EXPERIMENT_MODEL"] = "claude-haiku-5-5"
+                ai, st, n = run(F, at(16, 14, 7), None, force=force)
+                os.environ.pop("EXPERIMENT_MODEL", None)
+                check(n == 0 and ai.get("ok") is True and ai.get("state") == "off" and ai.get("last_fail_at") == old["at"]
+                      and (st.get("ai_fail") or {}).get("paused") is True and (st.get("ai_pending") or {}).get("cot") == "2026-11-14",
+                      f"F33: report off (force={force}): no request, status says off by decision, last failure kept as info, "
+                      f"pending triggers kept (requests {n}, status {ai}, pending {st.get('ai_pending')})")
+        finally:
+            os.environ["AI_REPORT"] = "on"
+        # أُعيد فتح التقرير بعد إغلاق: فشل جديد يُقاس من الآن، لا يرث since من قبل الإغلاق
+        ai, st, n = run(F, at(16, 14, 37), msg(BROKEN))
+        check(n > 0 and ai.get("ok") is False and (st.get("ai_fail") or {}).get("since", "")[:16] == "2026-11-16T14:37"
+              and "paused" not in (st.get("ai_fail") or {}),
+              f"F33: reopened after off, a new failure counts from now, not from before the pause (since {(st.get('ai_fail') or {}).get('since')})")
+        # فشل تشغيل يدوي ثم تشغيل مغلق: أثر الفشل يبقى في الحالة (ملاحظة المبرمج 1)
+        os.environ.pop("AI_REPORT")
+        try:
+            ai, st, n = run(F, at(16, 15, 7), None)
+        finally:
+            os.environ["AI_REPORT"] = "on"
+        check(n == 0 and ai.get("state") == "off" and (ai.get("last_fail_at") or "")[:16] == "2026-11-16T14:37",
+              f"F33: a failed manual run stays visible after the next closed run ({ai})")
+        key = os.environ.pop("ANTHROPIC_API_KEY")
+        try:
+            fresh(tmp, old)
+            ai, st, n = run(F, at(16, 14, 7), None)
+        finally:
+            os.environ["ANTHROPIC_API_KEY"] = key
+        check(n == 0 and ai.get("ok") is False and ai.get("state") == "no_key" and (st.get("ai_fail") or {}).get("since") == old["since"],
+              f"F34: with AI_REPORT=on but no key, the cause shown is the missing key and the old failure is kept (requests {n}, status {ai})")
+        key = os.environ.pop("ANTHROPIC_API_KEY")
+        try:
+            fresh(tmp)
+            ai, st, n = run(F, at(16, 14, 7), None)
+        finally:
+            os.environ["ANTHROPIC_API_KEY"] = key
+        check(n == 0 and ai.get("ok") is False and ai.get("state") == "no_key",
+              f"F34: with AI_REPORT=on, no key and no earlier failure, the failure is still visible (requests {n}, status {ai})")
         check(NET == [], f"network: no HTTP request left the test ({len(NET)} attempted: {NET[:3]})")
     finally:
         os.chdir(ROOT)

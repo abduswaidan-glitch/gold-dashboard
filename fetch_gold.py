@@ -4983,7 +4983,16 @@ def main():
     tries = state.get("ai_tries") or {}
     failed_today = tries.get("failed", 0) if tries.get("day") == ny_day else 0
     wait_until = fail.get("retry_after") if fail.get("day") == ny_day else None
+    off = os.environ.get("AI_REPORT") != "on"       # مغلق بقرار المالك (AI_MODE)، لا عطل
+    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    if not off and fail.get("paused"):              # أُعيد فتح التقرير: عمر الفشل القديم يُقاس من الآن، لا من قبل الإغلاق
+        fail["since"] = now_d.isoformat()
+        fail.pop("paused")
     try:
+        # F33/F34: التقرير مغلق أو بلا مفتاح؛ _AIWait يحفظ المعلّق. الإغلاق يُعلَن «off»، وغياب المفتاح فشل ظاهر
+        if off or not key:
+            log("AI report: off (needs the ANTHROPIC_API_KEY secret and AI_MODE=on, or one manual run with ai_force=true and loop_minutes=0)")
+            raise _AIWait()
         if not active and not forced and not due_daily:
             if new_major:
                 log("AI report: held for the next daily report (9:00 New York):", ", ".join(new_major))
@@ -5011,7 +5020,16 @@ def main():
         status["sources"]["ai"] = {"ok": True, "checked": now, "wrote": wrote, "off": not bool(ai)}
     except _AIWait:
         state["ai_pending"] = new_major
-        if fail:                                                    # لم يُحاوَل في هذا التشغيل، والفشل السابق قائم: يبقى ظاهرًا
+        if off:                                                     # (ب): «مغلق بقرار»؛ آخر فشل يبقى معلومةً لا مخالفة
+            if fail:
+                fail["paused"] = True
+            status["sources"]["ai"] = {"ok": True, "state": "off", "checked": now, **({"last_ok": last_utc} if last_utc else {}),
+                                       **({"last_fail_at": fail.get("at"), "error": fail.get("error")} if fail else {})}
+        elif not key:                                               # مفتوح بلا مفتاح: فشل ظاهر ولو لم يسبقه فشل
+            status["sources"]["ai"] = {"ok": False, "state": "no_key", "checked": now,
+                                       "error": "ANTHROPIC_API_KEY missing while the AI report is on",
+                                       **({"last_ok": last_utc} if last_utc else {})}
+        elif fail:                                                  # لم يُحاوَل في هذا التشغيل، والفشل السابق قائم: يبقى ظاهرًا
             status["sources"]["ai"] = _ai_fail_status(fail, last_utc)
         if prev.get("ai"):
             data["ai"] = _no_cost(prev["ai"])
@@ -5050,7 +5068,9 @@ def main():
     except Exception as e:
         log("scorecard FAILED:", _err(e))
     exp_model = os.environ.get("EXPERIMENT_MODEL", "").strip()
-    if exp_model:
+    if exp_model and os.environ.get("AI_REPORT") != "on":
+        log("experiment skipped: the AI report is off")
+    elif exp_model:
         try:
             haiku_experiment(data, exp_model)
         except Exception as e:
