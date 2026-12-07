@@ -17,6 +17,7 @@ import bisect
 import csv
 import hashlib
 import datetime as dt
+import email.utils
 import io
 import json
 import math
@@ -2193,6 +2194,65 @@ FJ_HOT = re.compile(r"\b(gold|xau|bullion|silver|fed|fomc|powell|treasur|yield|d
                     r"war|missile|strike|attack|ceasefire|central bank|rate cut|rate hike|bond|auction|shutdown|debt)", re.I)
 
 
+# Abdu 7 ديسمبر: أخبار الصحف والقنوات المعروفة بدل FinancialJuice. RSS عام: عنوان ورابط فقط، لا نص المقال.
+# Reuters وBloomberg وWSJ وFT وAP بلا RSS مجاني: عناوينها عبر بحث Google News مقيّد بمواقعها.
+_GN = "https://news.google.com/rss/search?q={}&hl={}&gl={}&ceid={}"
+NEWS_FEEDS = (
+    ("Reuters/Bloomberg/WSJ/FT/AP", _GN.format(requests.utils.quote(
+        "(gold OR Fed OR Treasury OR dollar OR inflation OR tariffs OR Trump OR oil) "
+        "(site:reuters.com OR site:bloomberg.com OR site:wsj.com OR site:ft.com OR site:apnews.com) when:1d"), "en-US", "US", "US:en")),
+    ("CNBC", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114"),
+    ("MarketWatch", "https://feeds.content.dowjones.io/public/rss/mw_topstories"),
+    ("BBC", "https://feeds.bbci.co.uk/news/business/rss.xml"),
+    ("Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml"),
+    ("العربية", "https://www.alarabiya.net/feed/rss2/ar.xml"),
+    ("سكاي نيوز عربية", "https://www.skynewsarabia.com/rss"),
+    ("صحف وقنوات عربية", _GN.format(requests.utils.quote(
+        "(الذهب OR الفيدرالي OR الفائدة OR الدولار OR النفط OR ترامب OR التضخم OR الأسواق OR عاجل) "
+        "(site:aljazeera.net OR site:alarabiya.net OR site:skynewsarabia.com OR site:asharqbusiness.com OR site:aawsat.com) when:1d"),
+        "ar", "SA", "SA:ar")),
+)
+NEWS_PER_FEED = 30
+AR_HOT = re.compile("ذهب|الفيدرالي|الفدرالي|باول|الفائدة|التضخم|الدولار|سندات|الخزانة|الوظائف|البطالة|ترامب|الرسوم الجمركية|"
+                    "عقوبات|إيران|إسرائيل|روسيا|أوكرانيا|الصين|حرب|صاروخ|هجوم|غارة|وقف إطلاق النار|البنك المركزي|النفط|أوبك")
+
+
+def rss_items(name, content, keep=NEWS_PER_FEED):
+    """عناصر RSS 2.0 بالبنية التي يقرؤها publish_news. المصدر من <source> (Google News) وإلا اسم الخلاصة."""
+    out = []
+    for it in ET.fromstring(content).iter("item"):
+        title, link = (it.findtext("title") or "").strip(), (it.findtext("link") or "").strip()
+        try:
+            t = email.utils.parsedate_to_datetime(it.findtext("pubDate") or "")
+        except Exception:
+            continue
+        if not title or t is None:
+            continue
+        t = t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+        src = (it.findtext("source") or "").strip() or name
+        if src != name and title.endswith(" - " + src):           # Google News يلحق اسم الموقع بالعنوان
+            title = title[:-len(src) - 3].strip()
+        brk = re.match(r"\s*(عاجل|breaking)\b[\s:|\-–]*", title, re.I)     # الشارة «عاجل» تُعرض وحدها، فلا تتكرر في العنوان
+        out.append({"newsId": "r" + hashlib.sha1((link or title).encode()).hexdigest()[:12],
+                    "title": title[brk.end():] if brk and title[brk.end():] else title,
+                    "datePublished": t.astimezone(dt.timezone.utc).isoformat(), "link": link, "src": src, "breaking": bool(brk)})
+    return sorted(out, key=lambda x: x["datePublished"], reverse=True)[:keep]
+
+
+def rss_read():
+    """كل الخلاصات؛ فشل واحدة لا يوقف غيرها. None إن فشلت كلها (يبقى news.json السابق)."""
+    news, ok = {}, 0
+    for name, url in NEWS_FEEDS:
+        try:
+            got = rss_items(name, browser_get(url, headers={"Accept": "application/rss+xml, application/xml"}).content)
+            news.update((x["newsId"], x) for x in got)
+            ok += 1
+            log(f"news feed {name}: {len(got)} items")
+        except Exception as e:
+            log(f"news feed {name} FAILED:", _err(e))
+    return {"news": news, "cal": {}, "deleted": set(), "source": "rss"} if ok else None
+
+
 def fj_read():
     """يقرأ ملف المستمع: آخر نسخة من كل عنوان ومن كل حدث تقويم (مع احترام التعديل والحذف)."""
     path = os.environ.get("FJ_BUFFER", "").strip()
@@ -2271,9 +2331,9 @@ def _translate(todo, key):
 
 
 def publish_news(fj=None):
-    """news.json للصفحة العامة: عناوين FinancialJuice لآخر 24 ساعة والبيانات الصادرة، مترجمة إلى العربية.
+    """news.json للصفحة العامة: عناوين الصحف والقنوات (RSS) أو FinancialJuice لآخر 24 ساعة، مترجمة إلى العربية.
     الترجمة تُحفظ مع العنصر فلا يُترجم عنوان مرتين، والكلفة في سجل Actions فقط."""
-    fj = fj if fj is not None else fj_read()
+    fj = fj if fj is not None else rss_read()
     if fj is None:
         return False
     now = dt.datetime.now(dt.timezone.utc)
@@ -2289,7 +2349,8 @@ def publish_news(fj=None):
         old = items.get(i) or {}
         row = {"id": i, "kind": "news", "utc": t.replace(microsecond=0).isoformat(), "en": title[:300],
                "labels": (it.get("labels") or [])[:5],
-               "gold": bool(FJ_HOT.search(title + " " + " ".join(it.get("labels") or []))),
+               "gold": bool(FJ_HOT.search(title + " " + " ".join(it.get("labels") or [])) or AR_HOT.search(title)),
+               **({"src": it["src"]} if it.get("src") else {}),
                **({"breaking": True} if it.get("breaking") else {}),
                **({"link": it["link"]} if str(it.get("link") or "").startswith("https://") else {})}
         if old.get("ar") and old.get("en") == row["en"]:
@@ -2323,7 +2384,7 @@ def publish_news(fj=None):
                     r["ar"] = got[r["id"]]
         except Exception as e:
             log("news translation FAILED (English shown, retried next round):", _err(e))
-    out = {"source": "FinancialJuice", "delay_min": 10, "items": rows}
+    out = {"source": fj.get("source") or "FinancialJuice", "delay_min": 10, "items": rows}
     if json.dumps(out, sort_keys=True, ensure_ascii=False) == json.dumps({k: prev.get(k) for k in out}, sort_keys=True, ensure_ascii=False):
         return False
     out["updated_utc"] = now.replace(microsecond=0).isoformat()
@@ -4921,6 +4982,7 @@ def main():
                 log(f"wire: no listener here; {len(mw['news'])} headlines from the macro platform (updated {mw['last_recv']})")
             except Exception as e:
                 log("wire: no listener here, and the macro platform feed failed:", _err(e))
+            publish_news()                                      # أخبار الصحف والقنوات (RSS) مع كل تحديث كامل
         else:
             filled, unmatched = fj_calendar_apply(data, fj)
             data["_wire"] = fj_pack(fj, unmatched)              # للتقرير فقط؛ يُحذف قبل الحفظ

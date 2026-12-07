@@ -126,7 +126,7 @@ while :; do
       echo "[loop] manual run waiting: handing over"
       exit 0
     fi
-    if [ -n "${FJ_PID:-}" ] && [ "$(date +%s)" -ge "$NEWS_AT" ]; then
+    if [ "$(date +%s)" -ge "$NEWS_AT" ]; then      # أخبار RSS كل 10 دقائق، بمستمع FJ أو بدونه
       [ "$NEWS_AT" -lt $(( NEXT - 120 )) ] && news_tick
       NEWS_AT=$(( NEWS_AT + 600 ))
     fi

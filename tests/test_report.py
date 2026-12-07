@@ -102,6 +102,7 @@ def setup():
     def offline(*a, **k):
         raise RuntimeError("offline")
     F.macro_wire = F._claude = offline
+    F.rss_read = lambda: None                                   # أخبار RSS: لا شبكة في الاختبار
     return tmp, F, G
 
 
