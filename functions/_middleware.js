@@ -24,13 +24,31 @@ const DATA_FILES = new Map([
 const MACRO_PATH = '/macro-platform/news.json';
 const MACRO_URL = 'https://abduswaidan-glitch.github.io/macro-platform/news.json';
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store' };
+// وسيط GEX (7 ديسمبر، الخيار أ بقرار صاحب المنصة): Cboe ترفض خوادم GitHub (403 منذ 19 نوفمبر)، فيجلب التشغيل الآلي ملف
+// GLD من هنا. يسبق تسجيل الدخول لأن التشغيل لا يحمل كلمة المرور؛ يحميه سر منفصل GEX_RELAY_TOKEN (في Cloudflare وGitHub فقط،
+// 32 حرفًا على الأقل). عنوان Cboe ثابت هنا، والطلب لا يختار منه شيئًا. سر غائب أو قصير أو خاطئ، أو مسار آخر: 404.
+const GEX_PATH = '/relay/cboe-gld';
+const GEX_URL = 'https://cdn.cboe.com/api/global/delayed_quotes/options/GLD.json';
 const unavailable = () => new Response('Data temporarily unavailable', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
 
 async function relay(url, headers) {
   let r;
   try { r = await fetch(url, { headers }); } catch { return unavailable(); }
-  if (!r.ok) return unavailable();
+  if (!r.ok) {   // رمز الحالة وحده يمر للتشخيص، لا جسم الخطأ
+    const u = unavailable();
+    u.headers.set('X-Upstream-Status', String(r.status));
+    return u;
+  }
   return new Response(r.body, { status: 200, headers: JSON_HEADERS });
+}
+
+async function gexRelay(request, env) {
+  const token = request.headers.get('X-Relay-Token');
+  if (token === null) return null;   // طلب عادي: يمر إلى تسجيل الدخول
+  const want = (env && env.GEX_RELAY_TOKEN) || '';
+  const ok = want.length >= 32 && request.method === 'GET' && new URL(request.url).pathname === GEX_PATH && (await same(token, want));
+  if (!ok) return new Response('Not found', { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  return relay(GEX_URL, { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', Accept: 'application/json' });
 }
 
 function dataResponse(request, env) {
@@ -80,6 +98,8 @@ const deny = () => new Response('Authentication required', {
 });
 
 export async function onRequest(context) {
+  const gex = await gexRelay(context.request, context.env);
+  if (gex) return gex;
   const { BASIC_USER: user, BASIC_PASS: pass } = context.env || {};
   if (!user || !pass) {
     return new Response('Site locked: credentials are not configured', { status: 503, headers: { 'Cache-Control': 'no-store' } });

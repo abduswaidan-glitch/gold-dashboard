@@ -1,2 +1,9 @@
 __pycache__/
 *.pyc
+
+# S10 (7 ديسمبر، قرار Abdu): البيانات في gold-data الخاص وحده، ولا تُرفع إلى هذا المستودع العام
+/data.json
+/prices.json
+/status.json
+/news.json
+/data/

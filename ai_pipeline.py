@@ -8,8 +8,8 @@
   أي قالب ثابت بالكود بلا طلب مدفوع، وضع انتقالي حتى يقرر عبدو (الدليل 3.3).
 - الحزمة المخفية لا تدخل جدول الأرقام، فلا رمز يشير إليها، ولا يصل أي رقم منها إلى النص المنشور.
 
-هذه الوحدة لا تتصل بالشبكة ولا تُستدعى من fetch_gold.py في هذا الفرع: كل طلب نموذج يُمرَّر إليها دالةً من المستدعي،
-والاختبارات تمرّر ردودًا وهمية. التفعيل في الإنتاج خطوة 3.3، مدفوعة وتحتاج موافقة عبدو.
+هذه الوحدة لا تتصل بالشبكة: كل طلب نموذج يُمرَّر إليها دالةً من المستدعي. من 7 ديسمبر (S8) يستدعيها
+fetch_gold.ai_pipeline_report بطلب حكم حقيقي، والاختبارات تمرّر ردودًا وهمية. التشغيل المدفوع يحتاج موافقة عبدو كل مرة.
 """
 import bisect
 import datetime as dt
@@ -539,9 +539,9 @@ def fill(page, table):
 
 
 def judge_payload(system, user, model, effort, max_searches, max_tokens=64000):
-    """شكل طلب الحكم كما سيرسله المستدعي في 3.3 (مهارة claude-api: Opus 5.5 تفكيره دائم ولا يقبل disabled ولا
+    """شكل طلب الحكم كما يرسله fetch_gold.ai_pipeline_report (مهارة claude-api: Opus 5.5 تفكيره دائم ولا يقبل disabled ولا
     budget_tokens، والعمق بـ effort؛ structured outputs عبر output_config.format؛ البث عبر _claude_stream لأن max_tokens
-    كبير). نسخة البحث هي نسخة الإنتاج اليوم؛ الانتقال إلى web_search_20260318 قرار لعبدو. لا يُرسل في هذا الفرع."""
+    كبير). نسخة البحث هي نسخة الإنتاج اليوم؛ الانتقال إلى web_search_20260318 قرار لعبدو."""
     return {"model": model, "max_tokens": max_tokens,
             "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
             "messages": [{"role": "user", "content": user}],
@@ -565,7 +565,7 @@ def writer_model_payload(judge, table, max_tokens=16000):
 
 def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searches=5, now_utc=None):
     """يعيد (الصفحة بعد الملء أو None، سطر سجل المختبر، الحالة). call(system, user) يعيد ردًّا بشكل Messages API،
-    ويمرّره المستدعي (طلبًا حقيقيًا في 3.3، أو ردًّا وهميًا في الاختبار). عند أي فشل: الصفحة None، ويبقى آخر تقرير سليم."""
+    ويمرّره المستدعي (طلبًا حقيقيًا من fetch_gold، أو ردًّا وهميًا في الاختبار). عند أي فشل: الصفحة None، ويبقى آخر تقرير سليم."""
     table = number_table(digest)
     sections = {s for s in (digest or {}) if s not in HIDDEN and s not in JUDGE_ONLY}
     audit = data_audit(digest, today)

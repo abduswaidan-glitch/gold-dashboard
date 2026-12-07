@@ -449,7 +449,7 @@ tr.base td{background:var(--surface-2);color:var(--muted)}
 <script>
 'use strict';
 /* ================= language ================= */
-const state = {lang:'ar', tab:'ai', aiDate:null, mode:{}, period:{}, all:false, sel:{}, country:null,
+const state = {lang:'ar', tab:'ai', mode:{}, period:{}, all:false, sel:{}, country:null,
   bankView:'cot', cotCat:'swap', bank:null, vault:null, mgr:null, sig:'mm', etfFund:'GLD', phys:'efp'};
 /* night theme by default; the moon/sun button switches to light and is remembered */
 state.theme = 'dark';
@@ -1152,27 +1152,25 @@ function cotIndexAt(recs, endIdx, weeks){
   const lo = Math.min(...nets), hi = Math.max(...nets), cur = nets[nets.length - 1];
   return {idx: hi === lo ? 50 : (cur - lo) / (hi - lo) * 100, lo, hi, cur, n: r.length};
 }
+/* 7 ديسمبر (قرار Abdu): وصف موضع المؤشر داخل نطاقه فقط. قراءته اتجاهيًا خرجت إلى سجل المختبر (المادة 27 ثالثًا):
+   جدول الاختبار التاريخي في التبويب نفسه لا يدعمها */
 function sigText(type, v){
-  if (v >= 90) return type === 'spec'
-    ? ['تموضع شرائي مزدحم', 'sig-hot', 'المضاربون قرب أعلى صافي شراء لهم منذ 3 سنوات. تاريخيًا يرتفع خطر التصحيح في هذه الحالة، لأن المشترين الجدد قليلون وقد يكون الخروج جماعيًا عند أي خبر سلبي.']
-    : ['إشارة إيجابية تاريخيًا', 'sig-cold', 'هذه الفئة في أقل مستوى تحوط بيعي منذ 3 سنوات. لأنها تبيع عادةً في الارتفاعات وتشتري في الانخفاضات، يُقرأ هذا تاريخيًا إشارة إيجابية للسعر.'];
-  if (v <= 10) return type === 'spec'
-    ? ['تموضع بيعي متطرف', 'sig-cold', 'المضاربون قرب أضعف صافي مركز لهم منذ 3 سنوات. تاريخيًا يزيد هذا احتمال ارتداد صاعد عند تغطية المراكز المكشوفة (Short covering).']
-    : ['إشارة تحذيرية تاريخيًا', 'sig-hot', 'هذه الفئة في أكبر تحوط بيعي منذ 3 سنوات، أي أنها تبيع الارتفاع بقوة. تاريخيًا يُقرأ هذا تحذيرًا للسعر.'];
-  if (v >= 80 || v <= 20) return ['قريب من التطرف', 'sig-mid', 'قريب من حدود نطاقه خلال 3 سنوات، دون أن يبلغ منطقة الإشارة بعد.'];
-  return ['نطاق طبيعي', 'sig-mid', 'ضمن نطاقه المعتاد خلال 3 سنوات، ولا إشارة تطرف الآن.'];
+  if (v >= 90) return ['قرب أعلى صافٍ خلال 3 سنوات', 'sig-mid', 'صافي مركز هذه الفئة في أعلى 10% من نطاقه خلال 3 سنوات.'];
+  if (v <= 10) return ['قرب أدنى صافٍ خلال 3 سنوات', 'sig-mid', 'صافي مركز هذه الفئة في أدنى 10% من نطاقه خلال 3 سنوات.'];
+  if (v >= 80 || v <= 20) return ['قريب من حدود نطاقه', 'sig-mid', 'قريب من حدود نطاقه خلال 3 سنوات.'];
+  return ['نطاق طبيعي', 'sig-mid', 'ضمن نطاقه المعتاد خلال 3 سنوات.'];
 }
 
 ABOUT.signals = () => [
   ['ماذا يعرض؟', 'مؤشر COT لأربع فئات: أين يقع صافي مركز كل فئة الآن داخل نطاقه خلال آخر 3 سنوات، من 0 (أدنى مستوى) إلى 100 (أعلى مستوى)، مع المؤشر نفسه على مدى 6 أشهر.'],
   ['طريقة الحساب', 'مؤشر COT = (الصافي الآن − أدنى صافٍ خلال المدة) ÷ (أعلى صافٍ − أدنى صافٍ) × 100. القراءة 90 فما فوق أو 10 فما دون منطقة تطرف. البيانات من تقريري CFTC الأسبوعيين Disaggregated وLegacy المستعملين في الأقسام الأخرى.'],
-  ['كيف تقرؤه؟', 'تطرف المضاربين (Managed Money وNon-Commercial) يُقرأ عكسيًا: الشراء المزدحم يزيد خطر التصحيح، والبيع المتطرف يزيد احتمال الارتداد. أما المتحوطون التجاريون (Swap Dealers وProducer/Merchant) فيتحركون عادةً عكس الاتجاه، لذلك يُقرأ ارتفاع مؤشرهم إيجابيًا وانخفاضه سلبيًا.'],
-  ['الحدود', 'المؤشر يقيس التموضع لا التوقيت: قد يبقى التطرف أسابيع قبل أن ينعكس السعر. استعمله سياقًا مع حركة السعر والـ Order Flow، لا إشارة دخول وحده. يتحدث أسبوعيًا مع تقرير COT.'],
+  ['كيف تقرؤه؟', 'القراءة وصف لموضع صافي مركز الفئة داخل نطاقه: 100 أعلى صافٍ خلال المدة، و0 أدناه. ماذا فعل الذهب بعد كل دخول إلى منطقة 90 فما فوق أو 10 فما دون في الماضي يظهر في جدول الاختبار التاريخي أسفل التبويب.'],
+  ['الحدود', 'المؤشر يقيس التموضع فقط، ويتحدث أسبوعيًا مع تقرير COT.'],
 ];
 
 R.signals = () => {
   const cats = SIG_CATS();
-  let h = head('إشارات التطرف في COT', '', cats.length ? ['نطاق 3 سنوات', ...cotChips('cot', cats[0].recs)] : [], 'cot',
+  let h = head('مؤشر التطرف في COT', '', cats.length ? ['نطاق 3 سنوات', ...cotChips('cot', cats[0].recs)] : [], 'cot',
     cats.length ? fresh(last(cats[0].recs)[0], 11) : '');
   h += about('signals', ABOUT.signals());
   h += estCot();
@@ -1896,32 +1894,25 @@ function kindTable(M, pi){
 }
 
 /* ---------- AI summary & report ---------- */
-const TONE = {'إيجابي':'pos','سلبي':'neg','محايد':'neu','متباين':'mix', positive:'pos', negative:'neg', neutral:'neu', mixed:'mix',
-  positivo:'pos', negativo:'neg', neutrale:'neu', misto:'mix', mixto:'mix'};
 /* claude-opus-5-5 -> Claude Opus 5.5 */
 const modelName = id => { const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(String(id || ''));
   return m ? `Claude ${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? '.' + m[3] : ''}` : String(id || 'Claude'); };
-const aiRep = r => r.ar || {};
-/* تاريخ الخبر: ما في التقرير، وإلا التاريخ المكتوب في رابط المصدر (مثل /2026/11/02/ أو 202611021107) */
-const evDate = e => { if (/^\d{4}-\d{2}-\d{2}$/.test(e.date || '')) return e.date;
-  const m = /(?<!\d)(20\d{2})[-/_]?(0[1-9]|1[0-2])[-/_]?(0[1-9]|[12]\d|3[01])/.exec(e.source || ''); return m ? `${m[1]}-${m[2]}-${m[3]}` : null; };
 const safeUrl = u => /^https:\/\/[^\s"'<>]+$/i.test(String(u || '')) ? String(u) : null;
 const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
 const extLink = u => { const s = safeUrl(u); return s ? `<a href="${esc(s)}" target="_blank" rel="noopener noreferrer nofollow">${esc(hostOf(s))} ↗</a>` : ''; };
 
 function aiIntro(){
+  /* 7 ديسمبر (قرار Abdu): المقدمة تصف الصيغة الجديدة (الدليل 3.2)، لا التقرير القديم بانحيازه واحتمالاته */
   return `<div class="ai-intro">
     <div class="ai-intro-head"><span class="ai-badge">AI</span>
-      <div><h2>${'الملخص والتقرير'} <span class="ai-model"><!--a:model-->Claude Opus 5.5<!--/a--></span></h2><p>${'قراءة يومية تربط كل أقسام المنصة في صورة واحدة، يكتبها <!--a:model-->Claude Opus 5.5<!--/a--> كل يوم عمل الساعة <!--a:report_time-->9:00<!--/a--> بتوقيت نيويورك، قبل افتتاح السوق بنصف ساعة.'}</p></div></div>
+      <div><h2>${'الملخص والتقرير'} <span class="ai-model"><!--a:model-->Claude Opus 5.5<!--/a--></span></h2><p>${'قراءة يومية تجمع أقسام المنصة في صفحة واحدة. يكتب النص <!--a:model-->Claude Opus 5.5<!--/a-->، ويملأ الكود كل رقم فيه من بيانات المنصة.'}</p></div></div>
     <div class="dossier-body">
-      <section><h3>${'ما هذا القسم؟'}</h3>
-        <p>${'تقرير يومي يكتبه <!--a:model-->Claude Opus 5.5<!--/a--> من شركة Anthropic. يقرأ أحدث بيانات أقسام المنصة والتقويم الاقتصادي الأمريكي وعناوين الأخبار اللحظية، ويبحث في أخبار اليوم المؤثرة على الذهب، ثم يكتب ملخصًا سريعًا وتقريرًا مفصّلًا يبيّن أين تتفق البيانات وأين تتعارض.'}</p></section>
-      <section><h3>${'على أي بيانات يعتمد؟'}</h3>
-        <p>${'حيازات الدول والبنوك المركزية (IMF)، ومراكز COT لأربع فئات مع مؤشر التطرف (CFTC)، وتسليمات COMEX بأسماء البنوك وخزائنها (CME)، وتدفقات صناديق GLD وIAU وGLDM (SPDR وiShares)، وحيازات المؤسسات الكبرى (SEC 13F)، وفرق EFP وعلاوة شنغهاي (COMEX ولندن وبورصة شنغهاي)، والعائد الحقيقي والدولار (FRED)، ومستويات Gamma لصندوق GLD (Cboe).'}</p></section>
-      <section><h3>${'الأحداث والمصادر'}</h3>
-        <p>${'يبحث النموذج في الإنترنت عن أحداث اليوم: قرارات الفيدرالي والفائدة، والدولار وعوائد السندات، والتوترات الجيوسياسية، وأخبار شراء البنوك المركزية، والطلب في الصين والهند. ولكل حدث تاريخ نشره ودرجة مصدره (رسمي، أو وكالة وصحيفة كبرى، أو ثانوي) ورابطه، وتظهر قائمة المصادر أسفل التقرير.'}</p></section>
-      <section><h3>${'متى يُكتب وما قواعده؟'}</h3>
-        <p>${'مرة واحدة كل يوم عمل، الساعة <!--a:report_time-->9:00<!--/a--> بتوقيت نيويورك، أي بعد بيانات 8:30 الأمريكية وقبل الافتتاح بنصف ساعة. التقارير الكبرى (COT كل جمعة، وبيانات البنوك المركزية الشهرية، وملفات 13F الربعية، وتقرير WGC الشهري) التي تصدر خلال اليوم تُضم إلى تقرير اليوم التالي، بينما تتحدث الأسعار والبيانات في أقسامها كل 30 دقيقة. كل الأرقام من بيانات المنصة نفسها، والنموذج ممنوع من اختراع الأرقام أو إعطاء توصيات شراء وبيع. نحتفظ بآخر <!--a:keep_reports-->14<!--/a--> تقريرًا.'}</p></section>
+      <section><h3>${'ماذا يعرض؟'}</h3>
+        <p>${'ثماني كتل بترتيب ثابت: سطر الحالة (التاريخ والنموذج، وعدد البيانات الأقدم من أفق التوقع والغائبة والمتعارضة، ونتيجة فحوص الكود)، ثم الخلاصة، وما تغيّر منذ التقرير السابق، وتدقيق البيانات، والمحركات مرتبة، والأحداث القادمة، وما تقوله الأدوات المثبتة، والمصادر بتاريخ نشرها ودرجتها.'}</p></section>
+      <section><h3>${'ما الذي لا يعرضه؟'}</h3>
+        <p>${'لا انحياز صعودي أو هبوطي، ولا احتمالات، ولا مناطق، ولا توصيات شراء أو بيع. قراءة نموذج الحكم واحتمالاته تُحفظ في سجل المختبر وحده.'}</p></section>
+      <section><h3>${'متى يُكتب؟'}</h3>
+        <p>${'حين يكون مفعّلًا: مرة كل يوم عمل الساعة <!--a:report_time-->9:00<!--/a--> بتوقيت نيويورك. لا يُعرض تقرير لم يجتز فحوص الكود؛ يبقى آخر تقرير سليم مع إشارة. يظهر هنا آخر تقرير وحده، وتُحفظ آخر <!--a:keep_reports-->14<!--/a--> تقريرًا في سجل المختبر. حالته الآن مكتوبة أسفل هذه المقدمة.'}</p></section>
     </div></div>`;
 }
 
@@ -1966,42 +1957,12 @@ function aiPage(r){
 }
 
 R.ai = () => {
-  const ai = DATA.ai, list = ai && ai.history ? ai.history.slice().reverse() : [];
-  let h = aiIntro() + sourceWarn('ai');
-  if (!list.length) return h + `<div class="brief"><h3>${'التقرير غير مفعّل بعد'}</h3><p>${'يبدأ التقرير اليومي بعد إضافة مفتاح Claude API إلى إعدادات المنصة. سيظهر أول تقرير بعد أول تشغيل مسائي.'}</p></div>`;
-  const keyOf = x => x.generated_utc || x.date;
-  if (!state.aiDate || !list.find(r => keyOf(r) === state.aiDate)) state.aiDate = keyOf(list[0]);
-  const r = list.find(x => keyOf(x) === state.aiDate), rep = aiRep(r);
-  const TRIG = {cot: 'تقرير COT جديد', cot_legacy: 'تقرير COT جديد', imf: 'بيانات بنوك مركزية جديدة',
-    f13: 'ملفات 13F جديدة', wgc: 'تقرير WGC الشهري', manual: 'طلب يدوي', discovery: 'مرحلة الاكتشاف'};
-  h += `<div class="ai-dates" role="group" aria-label="${'التقارير السابقة'}">${list.map(x =>
-    `<button class="chip-btn" data-act="aidate" data-v="${esc(keyOf(x))}" aria-pressed="${keyOf(x) === state.aiDate}">${x.generated_utc ? fStamp.format(new Date(x.generated_utc)) : fDay.format(toDate(x.date))}</button>`).join('')}</div>`;
-  if (r.page) return h + aiPage(r) + filterHTML() + `<p class="disclaimer">${'محتوى تعليمي وليس نصيحة استثمارية. الأرقام كلها من بيانات المنصة يملؤها الكود، والنص مكتوب آليًا؛ تحقّق من الأرقام في أقسامها قبل أي قرار.'}</p>`;
-  const tone = TONE[rep.tone] || 'neu';
-  h += `<article class="ai-report">
-    <div class="ai-top"><span class="tone ${tone}">${esc(rep.tone || '')}</span><span>${fDay.format(toDate(r.date))}</span>
-      ${r.generated_utc ? `<span>${'كُتب في'} ${fStamp.format(new Date(r.generated_utc))}</span>` : ''}<span class="ai-model"><bdi>${esc(modelName(r.model))}</bdi></span>
-      ${(r.trigger || []).filter((t, i, a) => a.indexOf(t) === i && TRIG[t]).map(t => `<span class="chip">${'سبب التحديث'}: ${TRIG[t]}</span>`).join('')}</div>
-    <h2>${esc(rep.headline || '')}</h2>
-    <h3 style="margin:0 0 4px;font-size:15px">${'الملخص'}</h3>
-    <ul class="ai-summary">${(rep.summary || []).map(s => `<li>${esc(s)}</li>`).join('')}</ul></article>`;
-  const secs = rep.sections || [];
-  if (secs.length) h += `<details class="ai-full"><summary>${'التقرير المفصّل'} <small class="muted">(${bd(nf0.format(secs.length))} ${'أقسام'})</small></summary>
-    <div class="ai-grid">${secs.map(s => `<div class="ai-card"><h3>${esc(s.title)}</h3><p>${esc(s.body)}</p></div>`).join('')}</div></details>`;
-  // the direction filter comes after the detailed report
-  h += filterHTML();
-  h += `<div class="ai-grid">
-    <div class="ai-card"><h3>الأحداث المؤثرة</h3>${(rep.events || []).map(e => { const d = evDate(e), age = d ? Math.round((toDate(r.date) - toDate(d)) / 864e5) : null;
-      const chip = d ? `<span class="ev-date${age > 2 ? ' old' : ''}" title="${e.date_from === 'page' ? 'تاريخ نشر الصفحة كما تعلنه هي' : e.date_from === 'url' ? 'التاريخ المكتوب في رابط المصدر' : 'تاريخ الخبر'}">${e.date_from ? 'نُشر ' : ''}${fDay.format(toDate(d))}${age === 0 ? ' · اليوم' : age === 1 ? ' · أمس' : age === 2 ? ' · قبل يومين' : age > 2 ? ` · قبل ${daysAr(age, true)}` : ''}</span>` : '<span class="ev-date old">التاريخ غير معروف</span>';
-      const tr = {1: ['t1', 'مصدر رسمي'], 2: ['t2', 'وكالة أو صحيفة كبرى'], 3: ['t3', 'مصدر ثانوي']}[e.tier];
-      return `<div class="ai-ev">${chip}${tr ? ` <span class="ev-tier ${tr[0]}">${tr[1]}</span>` : ''}<b>${esc(e.title)}</b><span>${esc(e.impact)}</span> ${extLink(e.source)}</div>`; }).join('') || `<p class="empty">${'لا أحداث مسجّلة.'}</p>`}</div>
-    <div class="ai-card"><h3>${'ما يستحق المتابعة'}</h3><ul>${(rep.watch || []).map(w => `<li>${esc(w)}</li>`).join('')}</ul>
-      <h3 style="margin-top:12px">${'المخاطر'}</h3><p>${esc(rep.risks || '')}</p></div></div>`;
-  const src = (r.sources || []).filter(s => safeUrl(s.url));
-  if (src.length) h += `<div class="ai-card" style="margin-bottom:14px"><h3>${'مصادر البحث'}</h3><div class="ai-src">${src.map(s =>
-    `<span>${esc(s.title || hostOf(s.url))} ${extLink(s.url)}</span>`).join('')}</div></div>`;
-  h += `<p class="disclaimer">${'محتوى تعليمي وليس نصيحة استثمارية. هذا التقرير مكتوب آليًا بالذكاء الاصطناعي وقد يحتوي أخطاء أو تفسيرات غير دقيقة؛ تحقّق من الأرقام في أقسامها قبل أي قرار.'}</p>`;
-  return h;
+  /* 7 ديسمبر (قرار Abdu): لا أرشيف في الصفحة. يُعرض آخر تقرير بالصيغة الجديدة (الدليل 3.2) فقط، والتقارير القديمة
+     بانحيازها واحتمالاتها ومناطقها تبقى في gold-data (data.json وdata/ai_history.json) لسجل المختبر */
+  const r = ((DATA.ai || {}).history || []).filter(x => x.page).pop();
+  const h = aiIntro() + sourceWarn('ai');
+  if (!r) return h + `<div class="brief"><h3>${'لا تقرير بالصيغة الجديدة بعد'}</h3><p>${'يظهر هنا آخر تقرير بالصيغة الجديدة وحده. التقارير السابقة بالصيغة القديمة محفوظة في سجل المختبر ولا تُعرض في المنصة.'}</p></div>` + filterHTML();
+  return h + aiPage(r) + filterHTML() + `<p class="disclaimer">${'محتوى تعليمي وليس نصيحة استثمارية. الأرقام كلها من بيانات المنصة يملؤها الكود، والنص مكتوب آليًا؛ تحقّق من الأرقام في أقسامها قبل أي قرار.'}</p>`;
 };
 
 /* ---------- floating "copy data for Claude" button ---------- */
@@ -2058,9 +2019,8 @@ function digestText(){
     const lq = gq.live || {};
     out.push('', `## GEX GLD (${gexMk(gq)})`, `${lq.total_m != null ? `Net GEX live (GC ${nf1.format(lq.price_gc)}, ${fStamp.format(new Date(lq.utc))}) ${sg(lq.total_m)}$${nf0.format(Math.abs(lq.total_m))}M / 1% | ` : ''}Net GEX snapshot ${sg(gq.total_m)}$${nf0.format(Math.abs(gq.total_m))}M / 1%`,
       `Zero Gamma ${f(gq.zero_all)} | ${'أقرب استحقاق'} ${f(gq.zero_near)} | Put Wall ${f(gq.put_wall)} | Call Wall ${f(gq.call_wall)}`); }
-  const ai = DATA.ai && DATA.ai.latest, rep = ai && aiRep(ai);
-  if (rep){ out.push('', `## ${'تقرير الذكاء الاصطناعي'} (${fDay.format(toDate(ai.date))})`, rep.headline || '', ...(rep.summary || []).map(s => `- ${s}`));
-  }
+  const ai = ((DATA.ai || {}).history || []).filter(x => x.page).pop();    // الصيغة الجديدة فقط، كما في التبويب
+  if (ai && ai.page.summary) out.push('', `## ${'تقرير الذكاء الاصطناعي'} (${fDay.format(toDate(ai.date))})`, ai.page.summary);
   out.push('', 'ملاحظة: محتوى تعليمي، وليس نصيحة استثمارية.');
   const txt = out.join('\n');
   return isAr() ? txt.replace(/, /g, '، ') : txt.replace(/، /g, ', ');
@@ -2115,7 +2075,7 @@ document.addEventListener('click', e => { if (e.target.closest('#fab')) copyDige
 /* ================= shell ================= */
 const TABS = () => [
   ['ai', 'الملخص والتقرير'], ['news', 'أخبار لحظية'], ['macro', 'العوائد والدولار'], ['gex', 'GEX (GLD)'], ['countries', 'الدول'], ['cb', 'البنوك المركزية'], ['banks', 'البنوك التجارية'],
-  ['noncomm', 'COT Non-Commercial'], ['signals', 'إشارات COT'], ['f13', 'المؤسسات (13F)'],
+  ['noncomm', 'COT Non-Commercial'], ['signals', 'مؤشر COT'], ['f13', 'المؤسسات (13F)'],
   ['comex', 'COMEX'], ['etf', 'صناديق ETF'], ['physical', 'السوق الفعلي'],
 ];
 TABS().forEach(([id]) => { state.mode[id] = 'stock'; state.period[id] = 'm'; });
@@ -2306,7 +2266,6 @@ document.addEventListener('click', e => {
   else if (act === 'sig') state.sig = v;
   else if (act === 'etffund') state.etfFund = v;
   else if (act === 'phys') state.phys = v;
-  else if (act === 'aidate') state.aiDate = v;
   else if (act === 'macrop') state.macroP = v;
   rerender();
   if (act === 'country-go'){ const el = document.getElementById('country-pick'); if (el) el.scrollIntoView({block:'center'}); }
@@ -2355,7 +2314,7 @@ document.addEventListener('mouseout', e => {
 
 /* أخبار لحظية: news.json من خلاصات RSS للصحف والقنوات المعروفة، يتحدّث كل 10 دقائق، والصفحة تعيد قراءته كل دقيقتين */
 let NEWS = null;
-state.newsGold = false;
+state.newsGold = true;
 const NWT = new Intl.DateTimeFormat('ar-u-nu-latn', {hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Europe/Vienna'});
 const NWD = new Intl.DateTimeFormat('ar-u-nu-latn', {weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Europe/Vienna'});
 function agoAr(iso){

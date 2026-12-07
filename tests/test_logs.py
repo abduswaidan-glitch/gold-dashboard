@@ -7,7 +7,7 @@
 1) فحص ثابت لكل استدعاء log() في fetch_gold.py: لا مفتاح بيانات ولا repr/str لاستثناء ولا «$» قبل قيمة ولا كلفة.
 2) فحص التشغيل: _quiet تُبقي التواريخ والأوقات و«HTTP ###» والعدد حتى 99 فقط، وlog(استثناء) يطبع النوع والرمز.
 3) طفرة: إعادة سطر «price ok: $...» القديم تُكتشف في الفحص الثابت، ولا يظهر رقمه في السطر المطبوع.
-ومعها: الحارس يطبع رسائله بلا ما بين «»، وfj_listen يطبع نوع الخطأ فقط.
+ومعها: الحارس يطبع رسائله بلا ما بين «»، وfj_listen يطبع نوع الخطأ فقط، وخطأ وسيط GEX لا يحمل السر ولا جسم الرد.
 """
 import ast
 import contextlib
@@ -168,6 +168,27 @@ def main():
     fsrc = open(os.path.join(ROOT, "fj_listen.py"), encoding="utf-8").read()
     check("fj_listen: no repr/str of an exception in a log line",
           not re.search(r"log\([^\n]*(?:repr|str)\((?:e|ex)\)", fsrc))
+
+    # وسيط GEX (7 ديسمبر): الطلب يذهب إلى الوسيط بالسر في ترويسة، والخطأ يحمل رمزي الحالة فقط، لا السر ولا جسم الرد
+    import fetch_gold as F
+    sent, tok = [], "relay-secret-" + "x" * 32
+    class Resp:
+        status_code, headers, text = 503, {"X-Upstream-Status": "403"}, "<html>blocked " + tok + "</html>"
+    real_get, env = F.requests.get, dict(os.environ)
+    F.requests.get = lambda url, headers=None, timeout=None: sent.append((url, headers)) or Resp()
+    os.environ.update(GEX_RELAY_URL="https://relay.example/relay/cboe-gld", GEX_RELAY_TOKEN=tok)
+    try:
+        F.fetch_gex()
+        err = ""
+    except RuntimeError as e:
+        err = str(e)
+    finally:
+        F.requests.get = real_get
+        os.environ.clear(); os.environ.update(env)
+    check("gex relay: one request to the relay with the token header",
+          len(sent) == 1 and sent[0][0] == "https://relay.example/relay/cboe-gld" and sent[0][1].get("X-Relay-Token") == tok, str(sent)[:200])
+    check("gex relay: error carries both status codes, not the token or the body",
+          err == "GEX relay: HTTP 503, Cboe 403", err)
 
     print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'all checks passed'}")
     return 1 if FAILS else 0

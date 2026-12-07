@@ -27,6 +27,8 @@ const GONE = [
   [/التقييم اليومي|جلسة مقيَّمة|لُمست \d+ مرة/, 'daily filter scoring panel'],
   [/الاحتمالات الثلاثة|السيناريوهات A وB وC|ما يقلب الانحياز|الانحياز:|ميل صعودي|ميل هبوطي/, 'model bias, probabilities and scenarios'],
   [/لم يُختبر|قيد الاختبار|ليست ميزة مختبرة/, 'status tags for untested items'],
+  [/إشارة إيجابية تاريخيًا|إشارة تحذيرية تاريخيًا|خطر التصحيح|احتمال ارتداد|يُقرأ عكسيًا|ينعكس السعر/, 'COT directional labels (7 Dec)'],
+  [/(^|[^A-Za-z])Z[1-6]([^0-9A-Za-z]|$)/m, 'old AI report zone IDs (7 Dec)'],
 ];
 
 (async () => {

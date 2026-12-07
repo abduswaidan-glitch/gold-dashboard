@@ -6,7 +6,7 @@
 //    ونص كل كتلة كما ملأه الكود حرفيًا، ولا عبارة أخرجها الدليل 2.1 في الصفحة كلها، ولا أخطاء JS ولا تمرير أفقي.
 // 2) kept: آخر تشغيل فشل في الفحوص ← إشارة في الصفحة، ويبقى آخر تقرير سليم معروضًا.
 // 3) hostile: نص ورابط عدائيان لا ينفّذان شيئًا (الهروب وsafeUrl).
-// 4) mixed: التقارير القديمة تُعرض بطريقتها بلا قسم انحياز أو احتمالات (4e88c89)، والجديدة بالصيغة الجديدة.
+// 4) mixed: تقارير قديمة وجديدة في السجل ← يُعرض آخر تقرير جديد وحده، ولا تقرير قديم ولا أزرار أرشيف (من 7 ديسمبر).
 // لا يكتب في المستودع شيئًا.
 const {chromium} = require('playwright');
 const {spawn} = require('child_process');
@@ -19,7 +19,7 @@ const PORT = 8773;
 const fails = [];
 const check = (ok, msg) => { console.log((ok ? 'PASS ' : 'FAIL ') + msg); if (!ok) fails.push(msg); };
 // مرآة GONE في tests/platform_ui.js وGONE_TEXT في ai_pipeline.py
-const GONE = /Aligned positive|Rented calm|Whip inside positive|Aligned negative|تخميد|تضخيم|مخمَّد|مضخَّم|Gamma موجبة|Gamma سالبة|Call Wall مقاومة|Put Wall دعم|نظام GEX لم يُختبر|مناطق التجمّع|سلّم المراحل|وصف لا ميزة|POC الجلسة السابقة|VAH الجلسة السابقة|VAL الجلسة السابقة|POC الأسبوع السابق|Single prints|أعلى الجلسة السابقة|أدنى الجلسة السابقة|أعلى الأسبوع السابق|أدنى الأسبوع السابق|خريطة المستويات|سجل أداء الانحياز|متوسط Brier|النوافذ المستقلة|التقييم اليومي|جلسة مقيَّمة|لُمست \d+ مرة|الاحتمالات الثلاثة|السيناريوهات A وB وC|ما يقلب الانحياز|الانحياز:|ميل صعودي|ميل هبوطي|لم يُختبر|قيد الاختبار|ليست ميزة مختبرة/;
+const GONE = /Aligned positive|Rented calm|Whip inside positive|Aligned negative|تخميد|تضخيم|مخمَّد|مضخَّم|Gamma موجبة|Gamma سالبة|Call Wall مقاومة|Put Wall دعم|نظام GEX لم يُختبر|مناطق التجمّع|سلّم المراحل|وصف لا ميزة|POC الجلسة السابقة|VAH الجلسة السابقة|VAL الجلسة السابقة|POC الأسبوع السابق|Single prints|أعلى الجلسة السابقة|أدنى الجلسة السابقة|أعلى الأسبوع السابق|أدنى الأسبوع السابق|خريطة المستويات|سجل أداء الانحياز|متوسط Brier|النوافذ المستقلة|التقييم اليومي|جلسة مقيَّمة|لُمست \d+ مرة|الاحتمالات الثلاثة|السيناريوهات A وB وC|ما يقلب الانحياز|الانحياز:|ميل صعودي|ميل هبوطي|لم يُختبر|قيد الاختبار|ليست ميزة مختبرة|إشارة إيجابية تاريخيًا|إشارة تحذيرية تاريخيًا|خطر التصحيح|احتمال ارتداد|يُقرأ عكسيًا|ينعكس السعر|(^|[^A-Za-z])Z[1-6]([^0-9A-Za-z]|$)/;
 const ORDER = ['ai-status', 'ai-line', 'ai-changed', 'ai-audit', 'ai-drivers', 'ai-events', 'ai-tools', 'ai-sources'];
 
 async function open(b, name, width) {
@@ -85,14 +85,10 @@ async function open(b, name, width) {
 
       // 4) mixed
       ({p, errs} = await open(b, 'mixed', width)); tag = `mixed @${width}`;
-      const first = await p.evaluate(() => !!document.querySelector('section.ai-page'));
-      const chips = await p.$$('.ai-dates [data-act="aidate"]');
-      await chips[chips.length - 1].click(); await p.waitForTimeout(150);
-      const oldv = await p.evaluate(() => ({old: !!document.querySelector('article.ai-report'), neu: !!document.querySelector('section.ai-page'),
-        left: document.querySelectorAll('section.ai-outlook, section.track, .ol-scn, .abc').length}));
-      check(errs.length === 0 && first && oldv.old && !oldv.neu, `${tag}: latest uses the new view, an older report keeps the old view`);
-      // كما في 4e88c89: لا قسم انحياز ولا احتمالات ولا سيناريوهات في عرض التقرير القديم. نص التقارير القديمة نفسه ينتظر قرار عبدو (F22)
-      check(oldv.left === 0, `${tag}: old view has no bias, probability or scenario section (${oldv.left})`);
+      const mv = await p.evaluate(() => ({neu: document.querySelectorAll('section.ai-page').length, old: document.querySelectorAll('article.ai-report').length,
+        chips: document.querySelectorAll('.ai-dates, [data-act="aidate"]').length}));
+      // من 7 ديسمبر (قرار عبدو): الأرشيف القديم لا يُعرض في الصفحة؛ يبقى في gold-data وسجل المختبر
+      check(errs.length === 0 && mv.neu === 1 && mv.old === 0 && mv.chips === 0, `${tag}: only the latest new-format report, no old report and no archive chips (${JSON.stringify(mv)})`);
       await p.close();
     }
   } finally {
