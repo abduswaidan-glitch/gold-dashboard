@@ -52,7 +52,7 @@ async def run(key, path):
                 return
             log("connection closed:", code)
         except Exception as e:
-            log("connection error:", repr(e)[:160])
+            log("connection error:", type(e).__name__)            # نوع الخطأ فقط: سجل Actions عام (F27)
         attempt += 1
         await asyncio.sleep(min(30, 2 ** min(attempt, 5)) + random.random())
 

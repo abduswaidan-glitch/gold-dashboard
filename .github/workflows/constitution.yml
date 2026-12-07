@@ -36,9 +36,11 @@ jobs:
         run: python constitution_guard.py --ci
 
       - name: اختبارات سجل الأداء وفشل التقرير
+        if: always()                    # تعمل ولو فشل فحص الدستور: مخالفة بيانات لا تُخفي نتيجة الاختبارات (F31)
         run: |
           pip install requests          # fetch_gold.py يستوردها في أعلاه؛ الاختبار نفسه لا يتصل بالشبكة
           python tests/test_track.py
           python tests/test_report.py
           node tests/middleware_test.mjs      # تسجيل الدخول (Node المثبت في ubuntu-latest)
+          python tests/test_logs.py            # سجل Actions العام بلا أرقام بيانات ولا كلفة (F27)
           bash tests/test_data_sync.sh         # البيانات في gold-data: سحب ودفع وتشغيلان متداخلان، بمستودعات محلية
