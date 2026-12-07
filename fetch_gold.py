@@ -4096,6 +4096,9 @@ def ai_report(data, prev, new_major, releases):
     if not key:
         log("AI report skipped: no ANTHROPIC_API_KEY secret")
         return prev_ai or None, False
+    if os.environ.get("AI_REPORT") != "on":          # F33: مفتاح Haiku يصل دائمًا، والتقرير لا يُكتب إلا بـ AI_MODE=on أو تشغيل يدوي واحد
+        log("AI report skipped: AI_MODE is not on")
+        return prev_ai or None, False
     now = dt.datetime.now(dt.timezone.utc)
     today = now.date().isoformat()
     force = os.environ.get("AI_FORCE", "").strip().lower() in ("1", "true", "yes")
