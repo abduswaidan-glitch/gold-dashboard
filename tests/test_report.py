@@ -547,8 +547,8 @@ def main():
             ai, st, n = run(F, at(16, 14, 7), None)
         finally:
             os.environ["ANTHROPIC_API_KEY"] = key
-        check(n == 0 and ai.get("ok") is False and (st.get("ai_fail") or {}).get("since") == old["since"],
-              f"F34: with AI_REPORT=on but no key, the old failure stays visible (requests {n}, ok {ai.get('ok')})")
+        check(n == 0 and ai.get("ok") is False and ai.get("state") == "no_key" and (st.get("ai_fail") or {}).get("since") == old["since"],
+              f"F34: with AI_REPORT=on but no key, the cause shown is the missing key and the old failure is kept (requests {n}, status {ai})")
         key = os.environ.pop("ANTHROPIC_API_KEY")
         try:
             fresh(tmp)
