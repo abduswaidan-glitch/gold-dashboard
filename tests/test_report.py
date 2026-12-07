@@ -489,6 +489,12 @@ def main():
         test_gex_stale(tmp, F)
         test_guard(tmp, F, G)
         test_schema(tmp, F)
+        wf = open(os.path.join(ROOT, ".github/workflows/update.yml"), encoding="utf-8").read()
+        keys = [l.strip() for l in wf.splitlines() if l.strip().startswith("ANTHROPIC_API_KEY:")]
+        check(keys == ["ANTHROPIC_API_KEY: ${{ github.event.inputs.dry_run != 'true' && (vars.AI_MODE == 'on' || "
+                       "(github.event_name == 'workflow_dispatch' && github.event.inputs.ai_force == 'true' && "
+                       "github.event.inputs.loop_minutes == '0')) && secrets.ANTHROPIC_API_KEY || '' }}"],
+              f"F32: update.yml passes the Anthropic key only with AI_MODE=on or one manual ai_force run ({keys})")
         check(NET == [], f"network: no HTTP request left the test ({len(NET)} attempted: {NET[:3]})")
     finally:
         os.chdir(ROOT)
