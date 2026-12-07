@@ -217,7 +217,8 @@ def faults():
     rows, hard = [], []
     for name, v in sorted((S.get("sources") or {}).items()):
         if v.get("state") == "off":      # مغلق بقرار المالك: يُذكر في الدستور ولا يُعدّ مخالفة
-            rows.append(f"- `{name}`: مغلق بقرار مالك المنصة" + (f"، آخر تقرير {day_ar(v['last_ok'])}." if v.get("last_ok") else "."))
+            rows.append(f"- `{name}`: مغلق بقرار مالك المنصة" + (f"، آخر تقرير {day_ar(v['last_ok'])}" if v.get("last_ok") else "")
+                        + (f"، آخر محاولة فشلت {day_ar(v['last_fail_at'])}" if v.get("last_fail_at") else "") + ".")
             continue
         if v.get("ok", True):            # من 4 ديسمبر: المصدر الفاشل يُحسب ولو تخطاه التشغيل (skipped = غير مستحق، يحمل آخر حالة)
             continue

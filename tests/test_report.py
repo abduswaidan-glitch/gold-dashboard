@@ -421,10 +421,11 @@ def test_guard(tmp, F, G):
     json.dump(S, open("status.json", "w", encoding="utf-8"), ensure_ascii=False)
     rows, hard = G.faults()
     check("gex" in hard, f"guard: a source failing for days counts even when this run skipped it (hard: {hard})")
-    S["sources"]["ai"] = {"ok": True, "state": "off", "checked": "2026-11-17T14:30:00+00:00", "last_ok": "2026-11-13T14:07:02+00:00"}
+    S["sources"]["ai"] = {"ok": True, "state": "off", "checked": "2026-11-17T14:30:00+00:00", "last_ok": "2026-11-13T14:07:02+00:00",
+                          "last_fail_at": "2026-11-16T15:07:01+00:00"}
     json.dump(S, open("status.json", "w", encoding="utf-8"), ensure_ascii=False)
     rows, hard = G.faults()
-    check("`ai`: مغلق بقرار مالك المنصة، آخر تقرير 13 نوفمبر." in rows and "ai" not in hard,
+    check("`ai`: مغلق بقرار مالك المنصة، آخر تقرير 13 نوفمبر، آخر محاولة فشلت 16 نوفمبر." in rows and "ai" not in hard,
           f"guard: a report off by decision stays listed in the constitution, not as a violation (hard: {hard}): {rows[:160]!r}")
     C = G.code_consts()
     lock = G.LOCK.search(G.rd(G.CONST, ""))
@@ -517,12 +518,25 @@ def main():
                     os.environ["EXPERIMENT_MODEL"] = "claude-haiku-5-5"
                 ai, st, n = run(F, at(16, 14, 7), None, force=force)
                 os.environ.pop("EXPERIMENT_MODEL", None)
-                check(n == 0 and ai.get("ok") is True and ai.get("state") == "off" and "ai_fail" not in st
-                      and (st.get("ai_pending") or {}).get("cot") == "2026-11-14",
-                      f"F33: report off (force={force}): no request, status says off by decision, old failure cleared, "
+                check(n == 0 and ai.get("ok") is True and ai.get("state") == "off" and ai.get("last_fail_at") == old["at"]
+                      and (st.get("ai_fail") or {}).get("paused") is True and (st.get("ai_pending") or {}).get("cot") == "2026-11-14",
+                      f"F33: report off (force={force}): no request, status says off by decision, last failure kept as info, "
                       f"pending triggers kept (requests {n}, status {ai}, pending {st.get('ai_pending')})")
         finally:
             os.environ["AI_REPORT"] = "on"
+        # أُعيد فتح التقرير بعد إغلاق: فشل جديد يُقاس من الآن، لا يرث since من قبل الإغلاق
+        ai, st, n = run(F, at(16, 14, 37), msg(BROKEN))
+        check(n > 0 and ai.get("ok") is False and (st.get("ai_fail") or {}).get("since", "")[:16] == "2026-11-16T14:37"
+              and "paused" not in (st.get("ai_fail") or {}),
+              f"F33: reopened after off, a new failure counts from now, not from before the pause (since {(st.get('ai_fail') or {}).get('since')})")
+        # فشل تشغيل يدوي ثم تشغيل مغلق: أثر الفشل يبقى في الحالة (ملاحظة المبرمج 1)
+        os.environ.pop("AI_REPORT")
+        try:
+            ai, st, n = run(F, at(16, 15, 7), None)
+        finally:
+            os.environ["AI_REPORT"] = "on"
+        check(n == 0 and ai.get("state") == "off" and (ai.get("last_fail_at") or "")[:16] == "2026-11-16T14:37",
+              f"F33: a failed manual run stays visible after the next closed run ({ai})")
         key = os.environ.pop("ANTHROPIC_API_KEY")
         try:
             fresh(tmp, old)
@@ -531,6 +545,14 @@ def main():
             os.environ["ANTHROPIC_API_KEY"] = key
         check(n == 0 and ai.get("ok") is False and (st.get("ai_fail") or {}).get("since") == old["since"],
               f"F34: with AI_REPORT=on but no key, the old failure stays visible (requests {n}, ok {ai.get('ok')})")
+        key = os.environ.pop("ANTHROPIC_API_KEY")
+        try:
+            fresh(tmp)
+            ai, st, n = run(F, at(16, 14, 7), None)
+        finally:
+            os.environ["ANTHROPIC_API_KEY"] = key
+        check(n == 0 and ai.get("ok") is False and ai.get("state") == "no_key",
+              f"F34: with AI_REPORT=on, no key and no earlier failure, the failure is still visible (requests {n}, status {ai})")
         check(NET == [], f"network: no HTTP request left the test ({len(NET)} attempted: {NET[:3]})")
     finally:
         os.chdir(ROOT)

@@ -593,7 +593,7 @@ const WINDOW = 20;
 
 function sourceWarn(src){
   const s = STATUS && STATUS.sources && STATUS.sources[src];
-  if (s && s.state === 'off') return `<p class="warn">${'التقرير الذكي مغلق بقرار من مالك المنصة'}${s.last_ok ? `. ${'آخر تقرير'}: ${fDay.format(new Date(s.last_ok))}` : ''}.</p>`;
+  if (s && s.state === 'off') return `<p class="warn">${'التقرير الذكي مغلق بقرار من مالك المنصة'}${s.last_ok ? `. ${'آخر تقرير'}: ${fDay.format(new Date(s.last_ok))}` : ''}${s.last_fail_at ? `. ${'آخر محاولة فشلت'}: ${fDay.format(new Date(s.last_fail_at))}، <bdi dir="ltr">${esc((s.error || '').slice(0, 140))}</bdi>` : ''}.</p>`;
   if (!s || s.ok) return '';
   const when = s.last_ok ? ` ${'بتاريخ'} ${fDay.format(new Date(s.last_ok))}` : '';
   return `<p class="warn">${'تعذّر جلب هذا المصدر في آخر تشغيل'}: <bdi dir="ltr">${esc((s.error || '').slice(0, 140))}</bdi>. ${'المعروض هو آخر بيانات ناجحة'}${when}.</p>`;
