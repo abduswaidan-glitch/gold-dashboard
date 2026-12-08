@@ -64,12 +64,14 @@ Rules:
   source URL, source grade (1 = official or primary source, 2 = major wire or established outlet, 3 = other) and the fact
   in one sentence.
 - Refer to platform numbers only by their id from the data table. Write free-text fields in Arabic (Modern Standard).
-  Free-text fields other than news facts contain no digits and no number words.
+  Free-text fields other than news facts contain no digits and no number words in any language (not even واحد,
+  واحدة, اثنان, ثلاثة, نصف, ربع, one, half); write "a single session" as "جلسة منفردة", not "جلسة واحدة".
 - data_audit: add what you find beyond the code's audit (an input you doubt, and why), each tied to an id.
 - drivers: rank the drivers by the weight you give them for the next 14 calendar days. Name each by its section key from
   the data table, tie it to the ids of its evidence (a table id, or news[i] for your i-th news item), and mark whether it
   rests on an official number or an early estimate. An evidence id is a full id copied exactly from the data table, a
-  section key followed by its field (us_10y_real_yield_tips_pct.value, central_banks.change_1m_t); a bare section key
+  section key followed by its field (us_10y_real_yield_tips_pct.value, central_banks.change_1m_t) or by a group inside it
+  (fed_and_inflation.cpi, futures_positioning.oi_1w); a bare section key
   such as us_10y_real_yield_tips_pct is not an id and fails the check. A grade-3 news item may not be the top driver's only evidence.
 - probabilities: your reading of up / flat / down for the close 14 calendar days after today's close (flat = within
   ±2%). Integers that sum to exactly 100. In one sentence, say why they differ from the base rate, or that they equal it.
@@ -147,6 +149,16 @@ def _leaves(o, path, date):
             yield from _leaves(v, f"{path}[{i}]", date)
     else:
         yield path, o, date
+
+
+def _nodes(o, path):
+    """كل مسار مجموعة (قاموس أو قائمة) تحت القسم، لا القسم نفسه: fed_and_inflation.cpi وfutures_positioning.oi_1w."""
+    items = o.items() if isinstance(o, dict) else enumerate(o) if isinstance(o, list) else ()
+    for k, v in items:
+        p = f"{path}.{k}" if isinstance(o, dict) else f"{path}[{k}]"
+        if isinstance(v, (dict, list)):
+            yield p
+            yield from _nodes(v, p)
 
 
 def number_table(digest):
@@ -668,6 +680,9 @@ def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searc
     # الحكم يرى الملخص لا الجدول: دليل السبب أي مسار موجود في قسم عام، رقمًا أو نصًّا (قراءة oi_daily_reads[i].read مثلًا)؛
     # المعرّفات لا تُعرض في الصفحة، والحزمة المخفية خارج الأقسام (8 ديسمبر)
     leaves = {p: {} for sec in sections for p, _, _ in _leaves(digest[sec], sec, None)}
+    # 8 ديسمبر: Kimi استشهد بمجموعات حقيقية (fed_and_inflation.cpi، oi_daily_reads، top_buyers) فرُفض التقريران أول مرة.
+    # المجموعة في قسم عام دليل قائم يمكن التحقق منه؛ القسم وحده يبقى مرفوضًا، والحزمة المخفية خارج الأقسام
+    leaves.update({p: {} for sec in sections for p in _nodes(digest[sec], sec)})
     judge, errs, calls = run_judge(call, system, user, {**leaves, **table}, sections, rejected)
     stamp = (now_utc or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
     lab = {"date": today.isoformat(), "generated_utc": stamp, "model": model, "fingerprint": fp, "writer": AI_WRITER,
