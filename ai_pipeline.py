@@ -24,7 +24,7 @@ HIDDEN = ("hidden_correlations", "hidden_nowcasts")
 JUDGE_ONLY = ("your_track_record",)    # يراه الحكم، ولا يدخل جدول الصفحة
 NOWCAST_SECTIONS = {"cot_contracts": "cot_managed_money", "central_banks": "central_banks",
                     "global_gold_etfs_wgc_latest_month": "wgc_global_etf_flows", "fed_and_inflation": "cpi"}
-EARLY_PENDING = "بانتظار قرار إظهار الحزمة"   # البند 9 مؤجل بقرار عبدو: لا رقم من الحزمة قبل موافقته
+EARLY_NONE = "لا تقدير مبكر بالأرقام"         # قسم بلا تقدير رقمي في الحزمة (البنوك المركزية والتضخم: بحث فقط)
 AI_WRITER = os.environ.get("AI_WRITER", "template")
 WRITER_MODEL = "claude-sonnet-5-5"
 MAX_TEXT_CHARS = 8000
@@ -433,6 +433,44 @@ def extend_table(table, audit, base):
     return t
 
 
+def early_table(digest):
+    """التقدير المبكر (البند 9، قرار Abdu في 8 ديسمبر: الحزمة ظاهرة): أرقام nowcast للتقارير المتأخرة، يكتبها الكود
+    برموز مع خطئها ودقتها التاريخية. الحكم لا يكتب منها رقمًا؛ وارتباطات الحزمة تبقى خارج الصفحة."""
+    nc = (digest or {}).get("hidden_nowcasts") or {}
+    t = {}
+    c = nc.get("cot_managed_money") or {}
+    n, tr = c.get("nowcast") or {}, c.get("track_record_104w") or {}
+    if isinstance(n.get("net_estimate"), (int, float)) and tr.get("n") and n.get("error_1sd_contracts") is not None:
+        wk = c.get("next_cot_week_ending")
+        t["early.cot.net"] = {"v": round(n["net_estimate"]), "date": wk, "kind": "num"}
+        t["early.cot.change"] = {"v": f"{round(n.get('net_change_contracts') or 0):+,}", "date": wk, "kind": "text"}
+        t["early.cot.err"] = {"v": round(n["error_1sd_contracts"]), "date": wk, "kind": "num"}
+        t["early.cot.hit"] = {"v": round(100 * (tr.get("direction_hit_rate") or 0)), "date": None, "kind": "num"}
+        t["early.cot.n"] = {"v": tr["n"], "date": None, "kind": "num"}
+    w = nc.get("wgc_global_etf_flows") or {}
+    e = next((x for x in w.get("estimates") or [] if isinstance(x.get("global_flow_usd_bn_estimate"), (int, float))), None)
+    g = ((w.get("track_record") or {}).get("global") or {})
+    if e and e.get("global_error_1sd_usd_bn") is not None and g.get("direction_agreement"):
+        t["early.wgc.month"] = {"v": str(e.get("month") or ""), "date": None, "kind": "text"}
+        bn = lambda x: _fmt({"v": float(x), "kind": "num"}) + " مليار دولار"   # الوحدة داخل الرمز: «مليار» كلمة عدد في البوابة
+        t["early.wgc.flow"] = {"v": bn(e["global_flow_usd_bn_estimate"]), "date": e.get("us_funds_through"), "kind": "text"}
+        t["early.wgc.err"] = {"v": bn(e["global_error_1sd_usd_bn"]), "date": None, "kind": "text"}
+        t["early.wgc.agree"] = {"v": str(g["direction_agreement"]), "date": None, "kind": "text"}
+        t["early.wgc.partial"] = {"v": "، والشهر لم يكتمل" if e.get("month_complete") is False else "", "date": None, "kind": "text"}
+    return t
+
+
+def _early(sec, table):
+    """نص خانة التقدير المبكر لقسم، برموز فقط."""
+    if sec == "cot_contracts" and "early.cot.net" in table:
+        return ("صافي Managed Money المقدَّر للأسبوع المنتهي {date:early.cot.net}: {early.cot.net} عقدًا (التغيّر {early.cot.change}، "
+                "الخطأ المعتاد ± {early.cot.err}، أصاب اتجاه التغيّر في {early.cot.hit}٪ من {early.cot.n} أسبوعًا)")
+    if sec == "global_gold_etfs_wgc_latest_month" and "early.wgc.flow" in table:
+        return ("تدفق صناديق الذهب العالمية المقدَّر لشهر {early.wgc.month} حتى {date:early.wgc.flow}: {early.wgc.flow} "
+                "(الخطأ المعتاد ± {early.wgc.err}، وافق الاتجاه في {early.wgc.agree} شهرًا{early.wgc.partial})")
+    return EARLY_NONE
+
+
 def _first(table, prefix):
     """أول معرّف رقمي في قسم، لربط تاريخ القسم برمز."""
     return next((k for k, e in table.items() if k.startswith(prefix + ".") and e.get("date")), None)
@@ -457,7 +495,7 @@ def writer_template(judge, table, audit, base, prev=None):
             when += f"، العمر بالأيام: {{audit.{sec}.age_days}}"
             if r["status"] == "older_than_horizon":
                 when += "، أقدم من أفق التوقع (سياق)"
-        early = EARLY_PENDING if sec in NOWCAST_SECTIONS else "لا تقدير مبكر"
+        early = _early(sec, table) if sec in NOWCAST_SECTIONS else "لا تقدير مبكر"
         basis = "رقم رسمي" if d.get("basis") == "official" else "تقدير"
         lines.append(f"{L(sec)} ({basis}؛ {when}؛ التقدير المبكر: {early}): {d.get('why') or ''}".strip())
     audit_lines = []
@@ -636,7 +674,7 @@ def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searc
            "judge_calls": calls, "baseline": base, "gate_judge": errs, "judge": judge, "rejected": rejected}
     if judge is None:
         return None, lab, {"ok": False, "stage": "gate_judge", "errors": errs, "calls": calls}
-    ext = extend_table(table, audit, base)
+    ext = {**extend_table(table, audit, base), **early_table(digest)}
     sig = (digest.get("statistical_direction_filter") or {}).get("signal")
     if sig:
         ext["statistical_direction_filter.signal"] = {"v": sig, "date": None, "kind": "text"}
