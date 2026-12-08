@@ -1187,7 +1187,6 @@ def fetch_vp(now=None):
                    "bars_stored": len(stored), "first_bar": min(stored), "method": "approx-5m"}}
 
 
-
 def _weekend(day):
     """جلسة GC التي تفتح مساء الأحد تخص الاثنين؛ Yahoo يؤرّخها أحيانًا بالأحد فتظهر جلسة وهمية قصيرة."""
     return dt.date.fromisoformat(day).weekday() >= 5
@@ -1838,35 +1837,6 @@ def backfill_event_dates(ai, today, limit=10):
         save(SOURCE_DATES, dict(list(cache.items())[-800:]))
         log(f"event dates: {filled} events dated (from the source URL or the page's own publish date); {fetched} pages opened")
     return filled
-
-
-def _event_dates(rep, sources, today):
-    """لكل حدث تاريخ: ما كتبه النموذج إن كان صالحًا ولم يتجاوز اليوم، وإلا عمر الصفحة من نتائج البحث، وإلا التاريخ في الرابط."""
-    age = {x["url"]: x.get("age") for x in sources or []}
-    for lang in AI_LANGS:
-        for e in (rep.get(lang) or {}).get("events") or []:
-            d = str(e.get("date") or "")[:10]
-            ok = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)) and d <= today
-            if not ok:
-                d = _date_from(age.get(e.get("source")), today) or _date_from(e.get("source"), today)
-            if d and d <= today:
-                e["date"] = d
-            else:
-                e.pop("date", None)
-
-
-def _focus_zones(raw, df):
-    """مناطق Fable: يختار من مناطق التجمّع بمعرّفاتها (Z1، Z2…) ولا يكتب أسعارًا."""
-    if not isinstance(raw, list) or not df or not df.get("zones"):
-        return None
-    zs = {z["id"]: z for z in df["zones"]}
-    picked, seen = [], set()
-    for x in raw[:4]:
-        zid = isinstance(x, dict) and x.get("zone")
-        if zid in zs and zid not in seen:
-            seen.add(zid)
-            picked.append({"zone": zid, "why": str(x.get("why") or "")[:200]})
-    return {"asof": df.get("asof"), "zones": picked} if picked else None
 
 
 def _utc_stamp(iso):
@@ -3062,7 +3032,6 @@ def classify_f13(out):
 AI_HIST = os.path.join("data", "ai_history.json")
 AI_MODEL = os.environ.get("AI_MODEL", "moonshotai/kimi-k3.1-pro")   # 8 ديسمبر، اختيار عبدو: معرّف فيه / = OpenRouter
 AI_EFFORT = os.environ.get("AI_EFFORT", "medium")       # OpenRouter: نصيب التفكير من max_tokens (medium نحو النصف)؛ xhigh يأخذ 95% فيُقطع الـ JSON
-AI_RESEARCH_LOG = os.path.join("data", "ai_research_log.json")
 OWNER_PROMPT = os.path.join("prompts", "fable.md")        # تعليمات صاحب المنصة، يعدّلها من GitHub مباشرة
 # مرحلة الاكتشاف: Fable يبحث وحده (تقرير يوميًا بعد الإغلاق الأمريكي) ونسجّل كل بحث، لنعرف ما يحتاجه كل قسم
 # قبل نقل البحث إلى نموذج أرخص. تنتهي بعد أول تقرير يطلقه COT جديد من DISCOVERY_COT_FROM فصاعدًا
@@ -3075,14 +3044,8 @@ AI_SEARCHES = 0                          # عمليات البحث في التق
 AI_KEEP = 14                             # التقارير المحفوظة في الصفحة
 AI_RETRY_MINUTES = 25                    # بعد فشل التقرير: المحاولة في التحديث التالي (كل 30 دقيقة). 25 لا 30: بدء التحديث يتقدم أو يتأخر ثواني
 AI_RETRY_MAX = 2                         # محاولتان إضافيتان على الأكثر في يوم نيويورك؛ بعدهما يتوقف المجدول حتى ينجح تقرير (8 ديسمبر)، واليدوي يبقى متاحًا
-# بصمة الإعداد: ما يغيّر مدخل التقرير أو طريقة كتابته دون أن يغيّر نص التعليمات (فلا تلتقطه بصمة prompt). كل تعديل من هذا
-# النوع يضيف اسمه هنا، فيُحفظ مع كل توقع ويُقسَّم سجل الأداء حسبه (by_config) بدل فصل التعديلات بالأيام.
-AI_INPUT_FEATURES = ()
 
 
-def report_config(structured):
-    """وصف قصير للإعداد الذي كُتب به التقرير، مثل «schema» أو «schema+oil» أو «text»."""
-    return "+".join(("schema" if structured else "text",) + tuple(AI_INPUT_FEATURES))
 # التقرير اليومي: أيام العمل الساعة 9:00 نيويورك، أي قبل نصف ساعة من الافتتاح، بعد أن تكون بيانات الأمس كلها قد وصلت
 # (OI، ETF، COMEX...) وبعد إصدارات 8:30 نيويورك (NFP وCPI وغيرها). التوقيت بنيويورك لا بفيينا، لأن فارق الساعات بين
 # المدينتين يتغير مع توقيت الصيف في كل منهما؛ فيينا تبقى 15:00 في معظم السنة، لكنها 14:00 في فترة بين مارس وأبريل.
@@ -3109,12 +3072,6 @@ class AIReportError(RuntimeError):
     def __init__(self, kind, detail):
         super().__init__(detail)
         self.kind = kind
-
-
-def _reply_meta(text, resp):
-    """وصف ردّ النموذج دون محتواه: الطول، وسبب التوقف (قيمة من الـ API)، وبصمة تميّز ردًّا عن آخر."""
-    stop = re.sub(r"[^a-z_]", "", str((resp or {}).get("stop_reason")))[:20]
-    return f"len {len(text)}, stop {stop}, sha {hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]}"
 
 
 def _ai_failure(e):
@@ -3906,29 +3863,6 @@ summary: 4 to 6 short points. sections: 4 to 6 (central banks and countries, ban
 physical market and vaults, and anything else notable). events: 2 to 5. watch: 2 to 4 things to watch next."""
 
 
-def _obj(props):
-    """كائن في مخطط التقرير: كل حقوله مطلوبة ولا حقل زائدًا (شرط المخرجات المقيّدة بمخطط)."""
-    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
-
-
-_STR = {"type": "string"}
-_ARR = lambda items: {"type": "array", "items": items}
-# شكل التقرير نفسه المكتوب في AI_SYSTEM، مخططًا يفرضه الـ API: الرد يخرج JSON صالحًا ومطابقًا، فلا يسقط التقرير بفاصلة
-# ناقصة كما حدث في 10 نوفمبر. المخطط لا يغيّر التعليمات ولا بصمتها؛ الأعداد (3 سيناريوهات، 4 إلى 6 نقاط) تبقى في النص.
-AI_REPORT_SCHEMA = _obj({
-    "outlook": _obj({"bias": {"type": "string", "enum": ["bullish", "bearish", "neutral"]},
-                     "scenarios": _ARR(_obj({"dir": {"type": "string", "enum": ["up", "flat", "down"]}, "p": {"type": "integer"}}))}),
-    "ar": _obj({"headline": _STR, "tone": {"type": "string", "enum": ["إيجابي", "سلبي", "محايد", "متباين"]},
-                "summary": _ARR(_STR), "sections": _ARR(_obj({"title": _STR, "body": _STR})),
-                "events": _ARR(_obj({"title": _STR, "impact": _STR, "source": _STR, "date": _STR})),
-                "watch": _ARR(_STR), "risks": _STR,
-                "outlook": _obj({"bias_note": _STR, "scenarios": _ARR(_obj({"title": _STR, "why": _STR, "trigger": _STR})),
-                                 "flip": _STR})}),
-    "focus_zones": _ARR(_obj({"zone": _STR, "why": _STR})),
-    "research_map": _ARR(_obj({"section": _STR, "need": _STR, "queries": _ARR(_STR), "sources": _ARR(_STR), "found": _STR})),
-})
-
-
 class ClaudeHTTPError(RuntimeError):
     def __init__(self, status, text):
         self.status = status
@@ -4097,13 +4031,6 @@ def _outlook(rep):
     return {"bias": o["bias"], "p": p, **({"dirs": dirs} if dirs else {})}
 
 
-def prompt_fingerprint():
-    """بصمة التعليمات المرسلة إلى النموذج: قالب AI_SYSTEM (قبل وضع عدد البحث) ونص prompts/fable.md كما يُرسل.
-    تُحفظ مع كل توقع في سجل الانحياز، فيُقسَّم الأداء حسب نسخة التعليمات ويُعرف أي تعديل أثّر. لا تلتقط تغيّر
-    ملاحظات البيانات داخل الملخص (digest) ولا تغيّر النموذج (يُحفظ في model)."""
-    return hashlib.sha256((AI_SYSTEM + "\n--owner--\n" + _owner_prompt()).encode("utf-8")).hexdigest()[:10]
-
-
 def _owner_prompt():
     """نص prompts/fable.md بدون تعليقات HTML، أو فارغ إن لم يوجد الملف."""
     try:
@@ -4112,208 +4039,6 @@ def _owner_prompt():
     except OSError:
         return ""
     return txt[:8000]
-
-
-def research_memory(prev_ai, releases, now):
-    """ما يعرفه النموذج من التقرير السابق، حتى لا يصرف البحث على إعادة اكتشافه: ما جدّ في بيانات المنصة منذ آخر
-    تقرير، وما وجده بالبحث آخر مرة، ومواعيد الإصدارات القادمة. توجيه لا منع: يبقى له أن يبحث إن كان لديه سبب."""
-    last = (prev_ai or {}).get("latest") or {}
-    since = last.get("generated_utc")
-    if not since:
-        return None
-    new_data = sorted({k for k, rel in (releases or {}).items() for d, seen in (rel or {}).items() if seen and seen > since})
-    rlog = load(AI_RESEARCH_LOG, [])
-    found = []
-    if rlog and rlog[-1].get("generated_utc") == since:
-        found = [{k: m.get(k) for k in ("section", "need", "found", "sources")} for m in rlog[-1].get("research_map") or []]
-    events = [{"title": e.get("title"), "source": e.get("source")} for e in (last.get("ar") or last.get("en") or {}).get("events") or []]
-    nm = (now.replace(day=1) + dt.timedelta(days=32)).replace(day=1)
-    fri = now.date() + dt.timedelta(days=(4 - now.weekday()) % 7)
-    return {"previous_report_utc": since,
-            "platform_data_new_since_then": new_data,
-            "found_by_search_last_time": found,
-            "events_in_last_report": events,
-            "next_releases": {
-                "COT": f"Friday {fri.isoformat()}, 15:30 New York time",
-                "PBoC monthly reserves": f"around {nm.date().replace(day=7).isoformat()}",
-                "WGC monthly ETF flows": f"around {nm.date().replace(day=5).isoformat()} to {nm.date().replace(day=8).isoformat()}",
-                "US data": "see economic_calendar (exact times from ForexFactory)",
-                "IMF central-bank data": "monthly, two to three months behind"},
-            "rule": ("These facts were already found or are already in the platform data. Do not spend searches finding them "
-                     "again unless a newer release is due, the release date has passed, or you have a concrete reason to doubt "
-                     "them; you may still cite them with their date and source. Spend searches on what is new since the "
-                     "previous report.")}
-
-
-def ai_report(data, prev, new_major, releases):
-    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    prev_ai = prev.get("ai") or {}
-    if not key:
-        log("AI report skipped: no ANTHROPIC_API_KEY secret")
-        return prev_ai or None, False
-    now = dt.datetime.now(dt.timezone.utc)
-    today = now.date().isoformat()
-    force = os.environ.get("AI_FORCE", "").strip().lower() in ("1", "true", "yes")
-    if not force and not new_major:
-        log("AI report: no new major report (COT, IMF, 13F, WGC) since the last one; no tokens used")
-        return prev_ai or None, False
-    log("AI report triggered by:", ", ".join(new_major) if new_major else "manual request")
-    digest_obj = ai_digest(data)
-    digest_obj["new_reports_triggering_this_update"] = {k: {"data_date": v, "first_seen_utc": (releases.get(k) or {}).get(v)}
-                                                        for k, v in (new_major or {}).items() if k not in ("discovery", "daily")}
-    try:
-        mem = research_memory(prev_ai, releases, now)
-        if mem:
-            digest_obj["research_memory"] = mem
-    except Exception as e:
-        log("research memory FAILED:", _err(e))
-    digest = json.dumps(digest_obj, ensure_ascii=False, separators=(",", ":"))
-    user = (f"Date (UTC): {today}.\nPlatform data (JSON; t = tonnes, contracts = COMEX GC 100-oz contracts):\n{digest}\n\n"
-            "Search for today's key gold-related events, then return the JSON report.")
-    messages = [{"role": "user", "content": user}]
-    sources, text, resp, spent, turns = [], "", None, [], []
-    discovery = "discovery" in (new_major or {})
-    n_search = DISCOVERY_SEARCHES if discovery else AI_SEARCHES
-    ws_new = [{"type": "web_search_20260209", "name": "web_search", "max_uses": n_search}]
-    ws_old = [{"type": "web_search_20250305", "name": "web_search", "max_uses": n_search}]
-    system = AI_SYSTEM.replace("{max_searches}", str(n_search))
-    owner = _owner_prompt()
-    if owner:
-        system += ("\n\nStanding instructions from the platform owner (written in Arabic). Follow them within the rules and "
-                   "the JSON shape above; if they ever conflict, the rules above win:\n" + owner)
-    # fallbacks "default": إن رفض النموذج الطلب يُعاد تشغيله على نموذج بديل من Anthropic تلقائيًا (ويُعرض اسمه الحقيقي)
-    use_cache = use_schema = True
-    rejected = {}                                    # «الحالة النوع/الرمز» لكل رفض ← عدده: يبقى في رسالة الفشل لتشخيص السبب
-    attempts = [(ws_new, True), (ws_old, True), (ws_new, False), (None, False)]
-    while attempts:
-        tools, fallback = attempts[0]
-        try:
-            # Opus 5.5: التفكير دائمًا مفعّل (لا يُعطَّل) ويُحسب من max_tokens؛ العمق يُضبط بـ effort فقط
-            # التخزين المؤقت (5 دقائق): كل دورة داخلية يعيد فيها النموذج قراءة السياق تُحسب قراءةً من الذاكرة
-            # بجزء صغير من السعر بدل السعر الكامل؛ المحتوى الذي يراه النموذج لا يتغير
-            payload = {"model": AI_MODEL, "max_tokens": 64000, "messages": list(messages), "output_config": {"effort": AI_EFFORT}}
-            if use_cache:
-                payload["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
-                payload["cache_control"] = {"type": "ephemeral"}
-            else:
-                payload["system"] = system
-            if use_schema:                           # الـ API يضمن JSON صالحًا ومطابقًا لشكل التقرير
-                payload["output_config"]["format"] = {"type": "json_schema", "schema": AI_REPORT_SCHEMA}
-            if tools:
-                payload["tools"] = tools
-            if fallback:
-                payload["fallbacks"] = "default"
-            beta = "server-side-fallback-2026-07-01" if fallback else None
-            resp = _claude_stream(payload, key, beta)
-            spent.append(resp.get("usage") or {})
-            turns = [resp]
-            for _ in range(3):                       # البحث الطويل قد يتوقف مؤقتًا (pause_turn) فنكمله
-                if resp.get("stop_reason") != "pause_turn":
-                    break
-                payload["messages"] = payload["messages"] + [{"role": "assistant", "content": resp["content"]}]
-                resp = _claude_stream(payload, key, beta)
-                spent.append(resp.get("usage") or {})
-                turns.append(resp)
-            break
-        except ClaudeHTTPError as e:
-            if not 400 <= e.status < 500 or e.status == 429:
-                raise                                # خطأ خادم أو ضغط: نعيد المحاولة في التشغيل التالي بدل تكرار طلب مكلف
-            resp = None
-            rejected[e.tag()] = rejected.get(e.tag(), 0) + 1
-            if use_cache and "cach" in e.body.lower():
-                use_cache = False                    # التخزين المؤقت مرفوض: نعيد نفس المحاولة بدونه
-                log("AI request: caching rejected, retrying without it:", _ai_failure(e)[1])
-                continue
-            if use_schema:
-                use_schema = False                   # المخطط مرفوض مع هذا الطلب: نعيد المحاولة نفسها بدونه (نص حر كما كان)
-                log("AI request: structured output rejected, retrying without it:", _ai_failure(e)[1])
-                continue
-            log("AI request rejected" + (" (with web search)" if tools else "") + (" (with fallbacks)" if fallback else "") + ":", _ai_failure(e)[1])
-            attempts.pop(0)
-            use_schema = True                        # الصيغة التالية تُجرَّب بالمخطط أولًا: الرفض قد يكون من الصيغة لا منه
-    if not resp:
-        seen = ", ".join(f"{t} x{n}" for t, n in list(rejected.items())[:3])
-        raise AIReportError("http", "http: every request variant was rejected" + (f": {seen}" if seen else " (4xx)"))
-    log("AI report: structured output", "on" if use_schema else "off (free text)")
-    if resp.get("stop_reason") == "refusal":
-        cat = re.sub(r"[^a-z_]", "", str((resp.get("stop_details") or {}).get("category")))[:40]
-        raise AIReportError("refusal", f"refusal: request declined ({cat})")
-    queries = []
-    for t in turns:                                  # كل الاستدعاءات، لا الأخير فقط: البحث قد يقع قبل pause_turn
-        for b in t.get("content", []):
-            if b.get("type") == "server_tool_use" and b.get("name") == "web_search":
-                queries.append((b.get("input") or {}).get("query", ""))
-            elif b.get("type") == "web_search_tool_result" and isinstance(b.get("content"), list):
-                for it in b["content"]:
-                    u = it.get("url", "")
-                    if u.startswith("https://") and u not in [x["url"] for x in sources]:
-                        sources.append({"url": u, "title": (it.get("title") or "")[:140],
-                                        **({"age": str(it["page_age"])[:40]} if it.get("page_age") else {})})
-    for b in resp.get("content", []):
-        if b.get("type") == "text":
-            text += b.get("text", "")
-    i, j = text.find("{"), text.rfind("}")
-    meta = _reply_meta(text, resp)                   # الردّ نفسه لا يُكتب في أي سجل: موضع الخطأ وطول الرد وبصمته فقط
-    try:
-        rep = json.loads(text[i:j + 1])
-    except ValueError as e:
-        pos = f"@{e.pos + max(i, 0)}" if isinstance(e, json.JSONDecodeError) else ""
-        raise AIReportError("parse", f"parse: JSONDecodeError{pos}, {meta}") from None
-    if not isinstance(rep, dict) or not isinstance(rep.get("ar"), dict):
-        raise AIReportError("shape", f"shape: no ar object, {meta}")
-    outlook = _outlook(rep)
-    if not outlook:
-        log("AI report: bias/scenarios missing or malformed; report kept without them")
-    u = _usage_sum(spent)
-    model = resp.get("model", AI_MODEL)
-    # من كتب التقرير فعلًا: كتلة fallback تحدد نقطة التحويل، وusage.iterations يذكر كل محاولة ونموذجها
-    for t in turns:
-        for b in t.get("content", []):
-            if b.get("type") == "fallback":
-                model = ((b.get("to") or {}).get("model")) or model
-                log(f"AI fallback: {(b.get('from') or {}).get('model')} -> {(b.get('to') or {}).get('model')}")
-        its = (t.get("usage") or {}).get("iterations") or []
-        if its:
-            log("AI served-by:", ", ".join(f"{i.get('type')}:{i.get('model', '?')}" for i in its))
-    langs = {k: rep[k] for k in AI_LANGS if isinstance(rep.get(k), dict)}  # it/es اختياريتان: الواجهة تعرض الإنجليزية إن غابتا
-    latest = {"date": today, "generated_utc": now.replace(microsecond=0).isoformat(), "model": model,
-              **langs, "outlook": outlook, "sources": sources[:10]}
-    _event_dates(rep, sources, today)
-    for lang in AI_LANGS:
-        for e in (rep.get(lang) or {}).get("events") or []:
-            e["tier"] = source_tier(e.get("source"))
-    fz = _focus_zones(rep.get("focus_zones"), digest_obj.get("statistical_direction_filter"))
-    if fz:
-        latest["focus"] = fz  # الكلفة تُكتب في سجل Actions فقط، لا في الملفات المنشورة
-    latest["config"] = report_config(use_schema)
-    latest["structured"] = use_schema                # هل فرض الـ API شكل التقرير (true) أم كُتب نصًّا حرًّا (false)
-    last_price = load(PRICES_OUT, {}).get("last") or {}
-    if outlook and outlook.get("dirs") and last_price.get("price"):
-        olog = load(OUTLOOK_LOG, [])
-        br = (digest_obj.get("gold_trend_and_base_rates") or {}).get("base_rates_10_sessions") or {}
-        br = br.get("same_week_bucket_and_ma200_side") or next(iter(br.values()), None)
-        olog.append({"id": latest["generated_utc"], "date": today, "model": model, "prompt": prompt_fingerprint(), "config": latest["config"],
-                     "bias": outlook["bias"], "p": outlook["p"],
-                     "dirs": outlook["dirs"], "base": {"date": str(last_price.get("time") or today)[:10], "price": last_price["price"]},
-                     **({"base_rates": {k: br[k] for k in ("up", "flat", "down")}} if br else {})})
-        save(OUTLOOK_LOG, olog[-300:])
-    hist = load(AI_HIST, [])
-    hist = [h for h in hist if h.get("generated_utc") != latest["generated_utc"]] + [latest]
-    hist = hist[-30:]
-    save(AI_HIST, hist)
-    rlog = load(AI_RESEARCH_LOG, [])
-    rlog.append({"generated_utc": latest["generated_utc"], "model": model, "trigger": list((new_major or {}).keys()) or ["manual"],
-                 "queries": queries, "results": sources[:40], "research_map": rep.get("research_map") or []})
-    save(AI_RESEARCH_LOG, rlog[-30:])
-    log(f"AI report ok: {today}, model {latest['model']}, {u['calls']} calls{'' if use_cache else ' (caching off)'}")
-    latest["trigger"] = list((new_major or {}).keys()) or ["manual"]
-    hist[-1]["trigger"] = latest["trigger"]
-    save(AI_HIST, hist)
-    return {"latest": latest,
-            "history": [{"date": h["date"], **{k: h[k] for k in AI_LANGS if k in h}, "outlook": h.get("outlook"),
-                                           "sources": h.get("sources", []),
-                                           "model": h.get("model"), "generated_utc": h.get("generated_utc"),
-                                           "trigger": h.get("trigger", [])} for h in hist[-AI_KEEP:]]}, True
 
 
 AI_LAB_LOG = os.path.join("data", "ai_lab_log.json")
