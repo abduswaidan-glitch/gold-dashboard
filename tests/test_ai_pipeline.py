@@ -229,7 +229,10 @@ calls.clear()
 out, e, n = ap.run_judge(fake([resp(judge_obj())]), "sys", "U", table, sections)
 check(out is not None and n == 1, "run_judge: no retry when the first output passes")
 # الحكم يرى الملخص: مسار نصي في قسم عام دليل مقبول، ومسار في الحزمة المخفية مرفوض (8 ديسمبر)
-for ev, ok in (("futures_positioning.oi_daily_reads[1].read", True), ("hidden_nowcasts.cot_managed_money.est", False)):
+# 8 ديسمبر: مجموعة حقيقية في قسم عام دليل مقبول (رفضها كلّف تقريري اليوم طلبًا ثانيًا)؛ القسم وحده ومجموعة مخفية مرفوضان
+for ev, ok in (("futures_positioning.oi_daily_reads[1].read", True), ("hidden_nowcasts.cot_managed_money.est", False),
+               ("futures_positioning.oi_daily_reads", True), ("futures_positioning.oi_daily_reads[1]", True),
+               ("futures_positioning", False), ("hidden_nowcasts.cot_managed_money", False), ("futures_positioning.no_such", False)):
     calls.clear()
     jo = judge_obj()
     jo["drivers"][1]["evidence_ids"] = ["cot_contracts.managed_money.net", ev]
