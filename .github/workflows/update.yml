@@ -56,11 +56,12 @@ jobs:
         env:
           SEC_CONTACT: ${{ secrets.SEC_CONTACT }}
           FJ_API_KEY: ${{ secrets.FJ_API_KEY }}
-          # F32/F33: المفتاح يصل لمهام Haiku (WGC و13F والمراكز وترجمة الأخبار)، والتقرير الذكي لا يُكتب إلا بـ AI_MODE=on أو بتشغيل يدوي واحد (ai_force=true وloop_minutes=0)
+          # F32/F33: المفتاح يصل لمهام Haiku (WGC و13F والمراكز وترجمة الأخبار). 8 ديسمبر (قرار Abdu): التقرير الذكي مجدول، يُكتب كل يوم عمل
+          # بعد 9:00 نيويورك مرة واحدة (fetch_gold.py يقرر الموعد والعطل)، ويدويًا بـ ai_force=true. مفتاح الإيقاف: متغير المستودع AI_MODE=off
           ANTHROPIC_API_KEY: ${{ github.event.inputs.dry_run != 'true' && secrets.ANTHROPIC_API_KEY || '' }}
           # 8 ديسمبر: التقرير الذكي على OpenRouter (النموذج في AI_MODEL)، والمهام الصغيرة تبقى على مفتاح Anthropic
           OPENROUTER_API_KEY: ${{ github.event.inputs.dry_run != 'true' && secrets.OPENROUTER_API_KEY || '' }}
-          AI_REPORT: ${{ (vars.AI_MODE == 'on' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ai_force == 'true' && github.event.inputs.loop_minutes == '0')) && 'on' || '' }}
+          AI_REPORT: ${{ vars.AI_MODE != 'off' && github.event.inputs.dry_run != 'true' && 'on' || '' }}
           AI_FORCE: ${{ github.event.inputs.ai_force }}
           FULL_REFRESH: ${{ github.event.inputs.full_refresh }}
           LOOP_MINUTES: ${{ github.event_name == 'schedule' && '325' || github.event.inputs.loop_minutes || '325' }}

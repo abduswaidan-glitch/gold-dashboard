@@ -238,23 +238,24 @@ def test_cycle(tmp, F, G):
 
     ai, st, n = run(F, at(16, 15, 7), msg(BROKEN))
     check(n == 2 and ai.get("attempts") == 3, f"cap: the second extra attempt is made (requests: {n}, attempts: {ai.get('attempts')})")
-    check(ai.get("state") == "report_failed" and not ai.get("retry_after"),
-          f"cap: after two extra failures the state is report_failed with no retry time (got {ai.get('state')}, {ai.get('retry_after')})")
+    # 8 ديسمبر (قرار Abdu): بعد 3 محاولات مجدولة فاشلة يتوقف المجدول حتى ينجح تقرير، ويظهر خطأ، واليدوي متاح
+    check(ai.get("state") == "scheduled_stopped" and ai.get("attempts") == 3 and st.get("ai_stopped"),
+          f"stop: after three failed scheduled attempts the schedule is stopped and shown as an error (got {ai.get('state')})")
 
     ai, st, n = run(F, at(16, 15, 37))
-    check(n == 0 and ai.get("state") == "report_failed", f"cap: no fourth request the same day, and the failure stays visible (requests: {n}, state: {ai.get('state')})")
-    ai, st, n = run(F, at(16, 16, 7), msg(good_text()), force=True)
-    check(n == 0 and ai.get("state") == "report_failed", f"cap: AI_FORCE does not override the daily cap (requests: {n})")
-    ai, st, n = run(F, at(17, 3, 7))
-    check(n == 0 and ai.get("state") == "report_failed", f"cap: the day is New York's: 03:07 UTC next day is still the same day (requests: {n})")
-
+    check(n == 0 and ai.get("state") == "scheduled_stopped", f"stop: no fourth scheduled request, and the error stays visible (requests: {n}, state: {ai.get('state')})")
     ai, st, n = run(F, at(17, 14, 7), msg(good_text()))
-    check(n == 1, f"next day: the daily report is requested again (requests: {n})")
-    check(ai.get("ok") is True and "ai_fail" not in st, f"next day: a success clears the failure (ok={ai.get('ok')}, ai_fail in state: {'ai_fail' in st})")
+    check(n == 0 and ai.get("state") == "scheduled_stopped", f"stop: the next day's scheduled report does not run while stopped (requests: {n})")
+
+    ai, st, n = run(F, at(17, 14, 20), msg(good_text()), force=True)
+    check(n == 1 and ai.get("ok") is True and "ai_stopped" not in st and "ai_fail" not in st,
+          f"stop: a manual run is still available, and its success resumes the schedule (requests: {n}, ok={ai.get('ok')})")
     latest = json.load(open("data.json", encoding="utf-8"))["ai"]["latest"]
-    check(latest.get("date") == "2026-11-17", f"next day: the new report is published (date {latest.get('date')})")
-    ai, st, n = run(F, at(17, 14, 37))
-    check(n == 0 and ai.get("ok", True), "next day: nothing more after the success")
+    check(latest.get("date") == "2026-11-17", f"stop: the manual report is published (date {latest.get('date')})")
+    ai, st, n = run(F, at(18, 14, 7), msg(good_text()))
+    check(n == 1 and ai.get("ok") is True, f"resume: the scheduled report runs again the next day (requests: {n})")
+    ai, st, n = run(F, at(18, 14, 37))
+    check(n == 0 and ai.get("ok", True), "resume: nothing more after the success")
 
 
 def test_recover_same_day(tmp, F):
@@ -267,7 +268,7 @@ def test_recover_same_day(tmp, F):
 
 
 def test_force(tmp, F):
-    """التشغيل اليدوي: يتجاوز مهلة الانتظار، ولا يتجاوز السقف، وفشله يُحسب."""
+    """التشغيل اليدوي: يتجاوز مهلة الانتظار، وفشله يُحسب في عدّاد منفصل، ويبقى متاحًا بعد الفشل (8 ديسمبر)."""
     fresh(tmp)
     run(F, at(16, 14, 7), msg(BROKEN))
     ai, st, n = run(F, at(16, 14, 12), msg(good_text()), force=True)
@@ -280,9 +281,30 @@ def test_force(tmp, F):
           f"force: a manual failure after today's report is recorded with no retry, last_ok = today's report (state {ai.get('state')})")
     run(F, at(16, 15, 10), msg(BROKEN), force=True)
     ai, st, n = run(F, at(16, 15, 20), msg(BROKEN), force=True)
-    check(n == 2 and ai.get("attempts") == 3, f"force: manual failures count toward the daily cap (attempts {ai.get('attempts')})")
+    check(n == 2 and ai.get("attempts") == 3, f"force: manual failures count toward their own daily cap (attempts {ai.get('attempts')})")
     ai, st, n = run(F, at(16, 15, 30), msg(good_text()), force=True)
-    check(n == 0, f"force: no manual request beyond the cap (requests: {n})")
+    check(n == 1 and ai.get("ok") is True, f"force: manual requests stay available after failures (requests: {n})")
+
+
+def test_manual_independent(tmp, F):
+    """8 ديسمبر (قرار Abdu): التشغيل اليدوي لا يلغي التقرير المجدول ولا يستهلك محاولاته."""
+    fresh(tmp)
+    ai, st, n = run(F, at(16, 13, 0), msg(good_text()), force=True)          # 8:00 نيويورك: يدوي قبل الموعد
+    check(n == 1 and ai.get("ok") is True, f"independent: the manual report before 9:00 New York is written (requests: {n})")
+    ai, st, n = run(F, at(16, 14, 7), msg(good_text()))
+    check(n == 1 and ai.get("ok") is True, f"independent: the scheduled report still runs after a manual one the same day (requests: {n})")
+    ai, st, n = run(F, at(16, 14, 37), msg(good_text()))
+    check(n == 0, f"independent: one scheduled report a day (requests: {n})")
+    ai, st, n = run(F, at(16, 15, 0), msg(good_text()), force=True)
+    check(n == 1 and ai.get("ok") is True, f"independent: a manual report after the scheduled one is still written (requests: {n})")
+    ai, st, n = run(F, at(17, 14, 7), msg(good_text()))
+    check(n == 1, f"independent: the next day's scheduled report runs after a manual one (requests: {n})")
+    fresh(tmp)
+    for m in (0, 10, 20):
+        run(F, at(16, 13, m), msg(BROKEN), force=True)
+    ai, st, n = run(F, at(16, 14, 7), msg(good_text()))
+    check(n == 1 and ai.get("ok") is True and "ai_fail" not in st,
+          f"independent: three failed manual requests do not use up the scheduled attempts (requests: {n}, ok: {ai.get('ok')})")
 
 
 def test_legacy_state(tmp, F):
@@ -380,6 +402,7 @@ def test_gex_stale(tmp, F):
     fresh(tmp)
     d = json.load(open("data.json", encoding="utf-8"))
     gx = d.get("gex") or {}
+    has_zero = gx.get("zero_all") is not None or gx.get("zero_near") is not None   # Tradytics يعطيه قرب السعر فقط
     ses = (gx.get("market") or F.gex_market(gx) or {}).get("session")
     if not ses:
         check(False, "gex stale: the repository copy of data.json has a GEX snapshot with a session")
@@ -399,7 +422,8 @@ def test_gex_stale(tmp, F):
     check(not ids & GX, f"gex stale: no GEX level in the shown levels or zones ({sorted(ids & GX)})")
     check("ZG=" not in str(df.get("tv_code")) and "CW=" not in str(df.get("tv_code")), "gex stale: the TradingView line carries no GEX level")
     rec = {e["date"]: e for e in json.load(open(os.path.join("data", "filter_log.json"), encoding="utf-8"))}.get(df.get("asof")) or {}
-    check(any(lid == "zero_gamma" for lid, _ in rec.get("levels") or []),
+    # 8 ديسمبر: لقطة Tradytics لـ GLD بلا Zero Gamma غالبًا، فالفحص على أي مستوى GEX لا على zero_gamma وحده
+    check(any(lid in GX for lid, _ in rec.get("levels") or []),
           "gex stale: the scoring record keeps its levels unchanged (excluding them from scoring is the owner's decision)")
     dg = (F.ai_digest(d).get("gld_options_gamma") or {}).get("stale") or {}
     check(dg.get("session") == ses and "STOPPED" in dg.get("note", ""), "gex stale: the report digest tells the model the GEX is from an old session")
@@ -413,7 +437,8 @@ def test_gex_stale(tmp, F):
     d = json.load(open("data.json", encoding="utf-8"))
     check("stale" not in (d.get("gex") or {}), "gex stale: a snapshot from the previous session is not marked, and an old mark is removed")
     ids = {x["id"] for x in (d.get("direction_filter") or {}).get("levels") or []}
-    check("zero_gamma" in ids, f"gex stale: a fresh snapshot still gives Zero Gamma and the walls ({sorted(ids & set(F.LV_GROUPS['gex']))})")
+    check("call_wall" in ids and ("zero_gamma" in ids or not has_zero),
+          f"gex stale: a fresh snapshot still gives the walls, and Zero Gamma when the snapshot has it ({sorted(ids & set(F.LV_GROUPS['gex']))})")
     # Tradytics لا يعطي Zero Gamma بعيدًا عن السعر: الجداران يبقيان والنظام من إشارة Net GEX (من 8 ديسمبر)
     fresh(tmp)
     d = json.load(open("data.json", encoding="utf-8"))
@@ -559,6 +584,7 @@ def main():
         test_cycle(tmp, F, G)
         test_recover_same_day(tmp, F)
         test_force(tmp, F)
+        test_manual_independent(tmp, F)
         test_legacy_state(tmp, F)
         test_kinds_and_leaks(tmp, F)
         test_http_detail(tmp, F)
@@ -570,9 +596,8 @@ def main():
         keys = [l.strip() for l in wf.splitlines() if l.strip().startswith(("ANTHROPIC_API_KEY:", "OPENROUTER_API_KEY:", "AI_REPORT:"))]
         check(keys == ["ANTHROPIC_API_KEY: ${{ github.event.inputs.dry_run != 'true' && secrets.ANTHROPIC_API_KEY || '' }}",
                        "OPENROUTER_API_KEY: ${{ github.event.inputs.dry_run != 'true' && secrets.OPENROUTER_API_KEY || '' }}",
-                       "AI_REPORT: ${{ (vars.AI_MODE == 'on' || (github.event_name == 'workflow_dispatch' && "
-                       "github.event.inputs.ai_force == 'true' && github.event.inputs.loop_minutes == '0')) && 'on' || '' }}"],
-              f"F33: the key reaches Haiku tasks; the AI report needs AI_MODE=on or one manual ai_force run ({keys})")
+                       "AI_REPORT: ${{ vars.AI_MODE != 'off' && github.event.inputs.dry_run != 'true' && 'on' || '' }}"],
+              f"8 Dec: the daily report is scheduled (off only with AI_MODE=off or a dry run) ({keys})")
         os.environ.pop("AI_REPORT")
         old = {"day": "2026-11-15", "at": "2026-11-15T14:07:01+00:00", "since": "2026-11-15T14:07:01+00:00", "kind": "parse",
                "attempts": 3, "error": "parse; attempt 3/3; no more attempts today", "retry_after": None}

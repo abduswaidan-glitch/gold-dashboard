@@ -3074,7 +3074,7 @@ DISCOVERY_SEARCHES = 8
 AI_SEARCHES = 0                          # عمليات البحث في التقرير اليومي بعد انتهاء مرحلة الاكتشاف
 AI_KEEP = 14                             # التقارير المحفوظة في الصفحة
 AI_RETRY_MINUTES = 25                    # بعد فشل التقرير: المحاولة في التحديث التالي (كل 30 دقيقة). 25 لا 30: بدء التحديث يتقدم أو يتأخر ثواني
-AI_RETRY_MAX = 2                         # محاولتان إضافيتان على الأكثر في يوم نيويورك؛ بعدهما لا طلب آخر في اليوم، ولا بـ AI_FORCE
+AI_RETRY_MAX = 2                         # محاولتان إضافيتان على الأكثر في يوم نيويورك؛ بعدهما يتوقف المجدول حتى ينجح تقرير (8 ديسمبر)، واليدوي يبقى متاحًا
 # بصمة الإعداد: ما يغيّر مدخل التقرير أو طريقة كتابته دون أن يغيّر نص التعليمات (فلا تلتقطه بصمة prompt). كل تعديل من هذا
 # النوع يضيف اسمه هنا، فيُحفظ مع كل توقع ويُقسَّم سجل الأداء حسبه (by_config) بدل فصل التعديلات بالأيام.
 AI_INPUT_FEATURES = ()
@@ -5095,7 +5095,12 @@ def main():
     holiday = ny.date().isoformat() in REPORT_HOLIDAYS
     if ny.year > int(max(REPORT_HOLIDAYS)[:4]):
         log("AI report: REPORT_HOLIDAYS ends", max(REPORT_HOLIDAYS), "- extend it with this year's holidays")
-    due_daily = ny.weekday() < 5 and not holiday and (ny.hour, ny.minute) >= DAILY_REPORT_NY and last_ny != ny.date()
+    # 8 ديسمبر (قرار Abdu): التقرير المجدول مستقل عن اليدوي. يُعدّ «تم اليوم» بتاريخ آخر تقرير مجدول وحده (ai_daily_ny)،
+    # فتقرير يدوي قبل 9:00 نيويورك لا يلغي تقرير اليوم المجدول. الحالة القديمة بلا هذا المفتاح تبدأ من تاريخ آخر تقرير منشور.
+    if "ai_daily_ny" not in state:
+        state["ai_daily_ny"] = last_ny.isoformat() if last_ny else None
+    due_daily = (ny.weekday() < 5 and not holiday and (ny.hour, ny.minute) >= DAILY_REPORT_NY
+                 and state.get("ai_daily_ny") != ny.date().isoformat())
     if due_daily and not active:
         new_major = {**new_major, "daily": vn.date().isoformat()}
     # فشل التقرير: يُعاد في التحديث التالي، بسقف AI_RETRY_MAX محاولة إضافية في يوم نيويورك. الحالة تبقى في
@@ -5104,8 +5109,17 @@ def main():
     ny_day = ny.date().isoformat()
     tries = state.get("ai_tries") or {}
     failed_today = tries.get("failed", 0) if tries.get("day") == ny_day else 0
+    mtries = state.get("ai_tries_manual") or {}                 # 8 ديسمبر: فشل الطلب اليدوي يُعدّ وحده، لا من محاولات المجدول
+    manual_failed = mtries.get("failed", 0) if mtries.get("day") == ny_day else 0
+    # 8 ديسمبر (قرار Abdu): بعد 3 محاولات مجدولة فاشلة يتوقف المجدول كليًا، لا يومه فقط، وتظهر رسالة خطأ في الصفحة،
+    # والطلب اليدوي (ai_force) يبقى متاحًا بلا سقف. أول تقرير ناجح، يدوي أو مجدول، يعيد الجدولة.
+    stopped = state.get("ai_stopped") or {}
+    if stopped and due_daily and not forced:
+        due_daily = False
+        log(f"AI report: the scheduled report is stopped since {stopped.get('since', '')[:16]} UTC after "
+            f"{stopped.get('attempts')} failed attempts; a manual run (ai_force=true) is still available, and a successful report resumes it")
     wait_until = fail.get("retry_after") if fail.get("day") == ny_day else None
-    off = os.environ.get("AI_REPORT") != "on"       # مغلق بقرار المالك (AI_MODE)، لا عطل
+    off = os.environ.get("AI_REPORT") != "on"       # مغلق بقرار المالك (AI_MODE=off) أو اختبار جاف، لا عطل
     key = _report_key()
     if not off and fail.get("paused"):              # أُعيد فتح التقرير: عمر الفشل القديم يُقاس من الآن، لا من قبل الإغلاق
         fail["since"] = now_d.isoformat()
@@ -5113,7 +5127,7 @@ def main():
     try:
         # F33/F34: التقرير مغلق أو بلا مفتاح؛ _AIWait يحفظ المعلّق. الإغلاق يُعلَن «off»، وغياب المفتاح فشل ظاهر
         if off or not key:
-            log(f"AI report: off (needs the {_report_key_name()} secret and AI_MODE=on, or one manual run with ai_force=true and loop_minutes=0)")
+            log(f"AI report: off (needs the {_report_key_name()} secret; the repository variable AI_MODE=off or a dry run turns it off)")
             raise _AIWait()
         if not active and not forced and not due_daily:
             if holiday:
@@ -5121,8 +5135,8 @@ def main():
             elif new_major:
                 log("AI report: held for the next daily report (9:00 New York):", ", ".join(new_major))
             raise _AIWait()
-        if failed_today > AI_RETRY_MAX:
-            log(f"AI report: {failed_today} failed attempts today (New York); no more requests today, AI_FORCE included")
+        if failed_today > AI_RETRY_MAX and not forced:
+            log(f"AI report: {failed_today} failed scheduled attempts today (New York); no more scheduled requests")
             raise _AIWait()
         if new_major and not forced and wait_until and now_d.isoformat() < wait_until:
             log(f"AI report: last attempt failed; next try after {wait_until}")
@@ -5130,6 +5144,9 @@ def main():
         ai, wrote = ai_pipeline_report(data, prev, new_major)
         if wrote:
             state.pop("ai_fail", None)
+            state.pop("ai_stopped", None)
+            if due_daily and not forced:
+                state["ai_daily_ny"] = ny_day
         if wrote and active:
             disc["reports"] = disc.get("reports", 0) + 1
             if ("cot" in new_major or "cot_legacy" in new_major) and today_s >= DISCOVERY_COT_FROM:
@@ -5159,19 +5176,34 @@ def main():
             data["ai"] = _no_cost(prev["ai"])
     except Exception as e:
         kind, detail = _ai_failure(e)
-        failed_today += 1
-        state["ai_tries"] = {"day": ny_day, "failed": failed_today}
-        retry_at = now_d + dt.timedelta(minutes=AI_RETRY_MINUTES) if due_daily and failed_today <= AI_RETRY_MAX else None
+        if forced:
+            manual_failed += 1
+            state["ai_tries_manual"] = {"day": ny_day, "failed": manual_failed}
+        else:
+            failed_today += 1
+            state["ai_tries"] = {"day": ny_day, "failed": failed_today}
+            if failed_today > AI_RETRY_MAX:
+                state["ai_stopped"] = {"since": now_d.isoformat(), "day": ny_day, "attempts": failed_today, "error": detail,
+                                       "failed_since": fail.get("since") or fail.get("at") or now_d.isoformat()}
+        n_att = manual_failed if forced else failed_today
+        retry_at = (now_d + dt.timedelta(minutes=AI_RETRY_MINUTES)
+                    if due_daily and not forced and failed_today <= AI_RETRY_MAX else None)
         state["ai_pending"] = new_major
         state["ai_fail"] = {"day": ny_day, "at": now_d.isoformat(), "since": fail.get("since") or fail.get("at") or now_d.isoformat(),
-                            "kind": kind, "attempts": failed_today,
-                            "error": f"{detail}; attempt {failed_today}/{1 + AI_RETRY_MAX}; "
+                            "kind": kind, "attempts": n_att, **({"manual": True} if forced else {}),
+                            "error": f"{detail}; {'manual request ' if forced else ''}attempt {n_att}/{1 + AI_RETRY_MAX}; "
                                      + (f"retry after {retry_at:%H:%M} UTC" if retry_at else "no more attempts today"),
                             "retry_after": retry_at.isoformat() if retry_at else None}
         log("ai FAILED:", state["ai_fail"]["error"])
         status["sources"]["ai"] = _ai_fail_status(state["ai_fail"], last_utc)
         if prev.get("ai"):
             data["ai"] = _no_cost(prev["ai"])
+    stopped = state.get("ai_stopped")
+    if stopped and not off:                                         # المجدول متوقف: خطأ ظاهر في الصفحة حتى ينجح تقرير
+        status["sources"]["ai"] = {"ok": False, "state": "scheduled_stopped", "checked": now,
+                                   "stopped_since": stopped.get("since"), "failed_since": stopped.get("failed_since") or stopped.get("since"),
+                                   "attempts": stopped.get("attempts"),
+                                   "error": stopped.get("error"), **({"last_ok": last_utc} if last_utc else {})}
     try:
         backfill_event_dates(data.get("ai"), dt.datetime.now(VIENNA).date().isoformat())
     except Exception as e:
