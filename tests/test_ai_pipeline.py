@@ -197,6 +197,17 @@ calls.clear()
 out, e, n = ap.run_judge(fake([resp(bad["sum"])]), "sys", "U", table, sections)
 check(out is None and n == 2 and len(calls) == 2 and e, "run_judge: never more than two paid calls in one run")
 calls.clear()
+rej = []
+out, e, n = ap.run_judge(fake([resp(bad["sum"]), resp(judge_obj())]), "sys", "U", table, sections, rej)
+check(out is not None and len(rej) == 1 and rej[0]["attempt"] == 1 and "probabilities:sum=102" in rej[0]["errors"]
+      and rej[0]["output"]["probabilities"] == bad["sum"]["probabilities"],
+      "run_judge: a rejected attempt keeps its failed checks and the judge's output (lab only)")
+calls.clear()
+_, lab_bad, st_bad = ap.run(g, rows, TODAY, fake([resp(bad["sum"])]), "claude-opus-5-5", owner_prompt="OWNER",
+                            now_utc=dt.datetime(2026, 12, 5, 14, tzinfo=dt.timezone.utc))
+check(st_bad["stage"] == "gate_judge" and lab_bad["judge"] is None and [r["attempt"] for r in lab_bad["rejected"]] == [1, 2],
+      "lab: both rejected attempts are logged when the judge gate fails")
+calls.clear()
 out, e, n = ap.run_judge(fake([resp(judge_obj())]), "sys", "U", table, sections)
 check(out is not None and n == 1, "run_judge: no retry when the first output passes")
 

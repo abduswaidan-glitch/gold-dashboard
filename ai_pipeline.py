@@ -352,9 +352,10 @@ def gate_judge(resp, table, sections):
     return (out if not errs else None), errs
 
 
-def run_judge(call, system, user, table, sections):
+def run_judge(call, system, user, table, sections, rejected=None):
     """طلب الحكم، وإعادة واحدة فقط إن فشلت البوابة (طلب جديد بالإعداد نفسه وسطر يسمّي الفحص الفاشل، لا إعادة لرد
-    النموذج، فلا تُمرَّر كتل thinking). كل طلب يُحسب من سقف AI_RETRY_MAX اليومي عند المستدعي: يعيد عدد الطلبات."""
+    النموذج، فلا تُمرَّر كتل thinking). كل طلب يُحسب من سقف AI_RETRY_MAX اليومي عند المستدعي: يعيد عدد الطلبات.
+    rejected (قائمة اختيارية): يُضاف إليها لكل محاولة مرفوضة فحوصها الفاشلة ومخرج الحكم، لسجل المختبر وحده."""
     errs, calls = [], 0
     for attempt in range(2):
         note = "" if attempt == 0 else ("\n\nYour previous output failed these checks: " + ", ".join(errs)
@@ -364,6 +365,14 @@ def run_judge(call, system, user, table, sections):
         out, errs = gate_judge(resp, table, sections)
         if out is not None:
             return out, [], calls
+        if rejected is not None:     # مدفوع ومرفوض: يُحفظ ليُفحص التزامه بالتعليمات بعد التشغيل
+            text = "".join(b.get("text", "") for b in (resp or {}).get("content") or [] if b.get("type") == "text")
+            try:
+                output = json.loads(text)
+            except ValueError:
+                output = text[:20000]   # نص مقطوع أو غير صالح: حدّ حتى لا يتضخم السجل (60 تشغيلًا، يُرفع مع كل تحديث)
+            rejected.append({"attempt": attempt + 1, "stop_reason": (resp or {}).get("stop_reason"),
+                             "errors": errs, "output": output})
     return None, errs, calls
 
 
@@ -574,10 +583,11 @@ def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searc
     system = JUDGE_SYSTEM.replace("{max_searches}", str(max_searches)) + "\n\n--- owner's standing instructions ---\n" + owner_prompt
     user = json.dumps({"today": today.isoformat(), "data": digest, "code_audit": audit, "base_rate_14d": base},
                       ensure_ascii=False)
-    judge, errs, calls = run_judge(call, system, user, table, sections)
+    rejected = []
+    judge, errs, calls = run_judge(call, system, user, table, sections, rejected)
     stamp = (now_utc or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
     lab = {"date": today.isoformat(), "generated_utc": stamp, "model": model, "fingerprint": fp, "writer": AI_WRITER,
-           "judge_calls": calls, "baseline": base, "gate_judge": errs, "judge": judge}
+           "judge_calls": calls, "baseline": base, "gate_judge": errs, "judge": judge, "rejected": rejected}
     if judge is None:
         return None, lab, {"ok": False, "stage": "gate_judge", "errors": errs, "calls": calls}
     ext = extend_table(table, audit, base)
