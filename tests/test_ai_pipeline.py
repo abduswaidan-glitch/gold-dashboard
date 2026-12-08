@@ -173,6 +173,12 @@ for name, obj in bad.items():
 for stop in ("refusal", "max_tokens", "pause_turn"):
     o, e = ap.gate_judge(resp(judge_obj(), stop=stop), table, sections)
     check(o is None and e == [f"stop_reason={stop}"], f"gate_judge: stop_reason {stop} is rejected before parsing")
+for aid in ("gld_options_gamma.as_of", "cot_contracts", "news[0]"):    # تاريخ أو قسم أو خبر: ليست أرقامًا في الجدول
+    o, e = ap.gate_judge(resp(judge_obj(data_audit=[{"id": aid, "note": "ملاحظة"}])), table, sections)
+    check(o is not None and not e, f"gate_judge: data_audit id {aid} under a public section passes {e}")
+for aid in ("hidden_nowcasts.cot_managed_money.est", "your_track_record.avg_brier"):
+    o, e = ap.gate_judge(resp(judge_obj(data_audit=[{"id": aid, "note": "ملاحظة"}])), table, sections)
+    check(o is None and e == ["data_audit[0]:id"], f"gate_judge: data_audit id {aid} outside public sections rejected {e}")
 o, e = ap.gate_judge(resp('{"probabilities": '), table, sections)
 check(o is None and e == ["json"], "gate_judge: broken JSON rejected")
 check(ap.gate_judge(resp(judge_obj(prob_reason="خبر NFP يدعم الدولار")), table, sections)[0] is not None,

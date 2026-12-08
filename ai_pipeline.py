@@ -321,7 +321,8 @@ def gate_judge(resp, table, sections):
         if urlparse(n.get("url") or "").scheme not in ("http", "https"):
             errs.append(f"news[{i}]:url")
     for i, a in enumerate(out.get("data_audit") or []):
-        if a.get("id") not in table:
+        aid = str(a.get("id") or "")                   # الحكم يرى الملخص لا الجدول: قد يدقق تاريخًا أو قسمًا كاملًا
+        if aid not in ok_ids and re.split(r"[.\[]", aid)[0] not in sections:
             errs.append(f"data_audit[{i}]:id")
     drivers = out.get("drivers") or []
     if not drivers:
