@@ -3120,7 +3120,7 @@ DISCOVERY_COT_FROM = "2026-10-30"
 DISCOVERY_END = "2026-11-03"
 DISCOVERY_HOUR_UTC = 21
 DISCOVERY_SEARCHES = 8
-AI_SEARCHES = 4                          # عمليات البحث في التقرير اليومي بعد انتهاء مرحلة الاكتشاف
+AI_SEARCHES = 0                          # عمليات البحث في التقرير اليومي بعد انتهاء مرحلة الاكتشاف
 AI_KEEP = 14                             # التقارير المحفوظة في الصفحة
 AI_RETRY_MINUTES = 25                    # بعد فشل التقرير: المحاولة في التحديث التالي (كل 30 دقيقة). 25 لا 30: بدء التحديث يتقدم أو يتأخر ثواني
 AI_RETRY_MAX = 2                         # محاولتان إضافيتان على الأكثر في يوم نيويورك؛ بعدهما لا طلب آخر في اليوم، ولا بـ AI_FORCE
@@ -3138,6 +3138,15 @@ def report_config(structured):
 # وقبل افتتاح نيويورك بساعتين. التقارير الكبرى (COT وغيرها) لا تطلق تقريرًا فوريًا: تُجمع وتظهر في التقرير التالي.
 VIENNA = ZoneInfo("Europe/Vienna")
 DAILY_REPORT_NY = (9, 0)
+# أيام لا يُكتب فيها التقرير الذكي اليومي (بقرار عبدو، 8 ديسمبر)، فوق السبت والأحد: عطل بورصة نيويورك (nyse.com)،
+# وعطل بنوك الاحتياطي الفيدرالي (federalreserve.gov، K.8)، وعطل بنوك إنجلترا وويلز حيث سوق لندن للذهب (gov.uk).
+# shortcut: قائمة ثابتة حتى نهاية 2027؛ تُمدَّد كل سنة، ويحذّر السجل حين تنتهي.
+REPORT_HOLIDAYS = {
+    "2026-12-25", "2026-12-28",
+    "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-03-29", "2027-05-03", "2027-05-31",
+    "2027-06-18", "2027-07-05", "2027-08-30", "2027-09-06", "2027-10-11", "2027-11-11", "2027-11-25",
+    "2027-12-24", "2027-12-27", "2027-12-28",
+}
 
 
 class _AIWait(Exception):
@@ -5102,7 +5111,10 @@ def main():
     last_vn = dt.datetime.fromisoformat(last_utc).astimezone(VIENNA).date() if last_utc else None
     ny = now_d.astimezone(NEW_YORK)
     last_ny = dt.datetime.fromisoformat(last_utc).astimezone(NEW_YORK).date() if last_utc else None
-    due_daily = ny.weekday() < 5 and (ny.hour, ny.minute) >= DAILY_REPORT_NY and last_ny != ny.date()
+    holiday = ny.date().isoformat() in REPORT_HOLIDAYS
+    if ny.year > int(max(REPORT_HOLIDAYS)[:4]):
+        log("AI report: REPORT_HOLIDAYS ends", max(REPORT_HOLIDAYS), "- extend it with this year's holidays")
+    due_daily = ny.weekday() < 5 and not holiday and (ny.hour, ny.minute) >= DAILY_REPORT_NY and last_ny != ny.date()
     if due_daily and not active:
         new_major = {**new_major, "daily": vn.date().isoformat()}
     # فشل التقرير: يُعاد في التحديث التالي، بسقف AI_RETRY_MAX محاولة إضافية في يوم نيويورك. الحالة تبقى في
@@ -5123,7 +5135,9 @@ def main():
             log("AI report: off (needs the ANTHROPIC_API_KEY secret and AI_MODE=on, or one manual run with ai_force=true and loop_minutes=0)")
             raise _AIWait()
         if not active and not forced and not due_daily:
-            if new_major:
+            if holiday:
+                log("AI report: market or bank holiday (REPORT_HOLIDAYS); no daily report today")
+            elif new_major:
                 log("AI report: held for the next daily report (9:00 New York):", ", ".join(new_major))
             raise _AIWait()
         if failed_today > AI_RETRY_MAX:

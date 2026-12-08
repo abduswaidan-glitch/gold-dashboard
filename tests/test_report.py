@@ -195,6 +195,19 @@ def leaked(text, raw):
 
 
 # ---------------------------------------------------------------- السيناريوهات
+def test_holiday(tmp, F, G):
+    """يوم عطلة في REPORT_HOLIDAYS: لا طلب للتقرير اليومي في موعده، ويوم العمل التالي يطلبه."""
+    fresh(tmp)
+    F.REPORT_HOLIDAYS.add("2026-11-16")
+    try:
+        ai, st, n = run(F, at(16, 14, 7))
+        check(n == 0 and any("holiday" in l for l in LOGS), f"holiday: no daily report request on a listed holiday (requests {n})")
+    finally:
+        F.REPORT_HOLIDAYS.discard("2026-11-16")
+    ai, st, n = run(F, at(17, 14, 7), msg(BROKEN))
+    check(n >= 1, f"holiday: the next working day asks for the report again (requests {n})")
+
+
 def test_cycle(tmp, F, G):
     """دورة الحالات كاملة: فشل، انتظار، محاولتان إضافيتان، بلوغ السقف، ثم نجاح في اليوم التالي."""
     fresh(tmp)
@@ -467,7 +480,8 @@ def test_schema(tmp, F):
     check(fmt.get("type") == "json_schema" and fmt.get("schema") == AP.JUDGE_SCHEMA, "S8: the request carries the judge schema")
     check(payload.get("fallbacks") == "default" and beta == "server-side-fallback-2026-07-01",
           f"S8: fallbacks default with its beta header (beta {beta!r})")
-    check([t.get("name") for t in payload.get("tools") or []] == ["web_search"], "S8: the judge has web search and no other tool")
+    check("tools" not in payload and payload.get("cache_control") == {"type": "ephemeral"},
+          "S8: the judge has no web search (AI_SEARCHES=0) and caches the data block")
     d = json.load(open("data.json", encoding="utf-8"))
     latest = d["ai"]["latest"]
     page = latest.get("page") or {}
@@ -525,6 +539,7 @@ def test_pause_fallback(tmp, F):
 def main():
     tmp, F, G = setup()
     try:
+        test_holiday(tmp, F, G)
         test_cycle(tmp, F, G)
         test_recover_same_day(tmp, F)
         test_force(tmp, F)

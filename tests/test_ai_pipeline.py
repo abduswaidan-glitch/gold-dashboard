@@ -283,6 +283,10 @@ jp = ap.judge_payload("s", "u", "claude-opus-5-5", "xhigh", 5)
 check("thinking" not in jp and "tool_choice" not in jp and "budget_tokens" not in json.dumps(jp),
       "judge payload: no thinking switch, budget or forced tool (Opus 5.5 rejects them)")
 check(jp["output_config"]["format"]["schema"] is ap.JUDGE_SCHEMA and jp["output_config"]["effort"] == "xhigh", "judge payload: schema and effort")
+check([t["name"] for t in jp["tools"]] == ["web_search"] and jp["cache_control"] == {"type": "ephemeral"},
+      "judge payload: search only when searches > 0, and the data block is cached")
+jp0 = ap.judge_payload("s", "u", "claude-opus-5-5", "xhigh", 0)
+check("tools" not in jp0 and jp0["cache_control"] == {"type": "ephemeral"}, "judge payload: zero searches sends no search tool")
 wp = ap.writer_model_payload(judge_obj(), ext)
 check(wp["model"] == "claude-sonnet-5-5" and wp["output_config"]["effort"] == "low" and "tools" not in wp
       and "thinking" not in wp, "writer payload: Sonnet 5.5, adaptive at low effort, no tools")

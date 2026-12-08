@@ -60,7 +60,7 @@ filter, and the hidden sections.
 Rules:
 - The owner's standing instructions follow this text and apply in full to your analysis; where they refer to the
   report text, apply them to the matching JSON fields (data_audit, drivers).
-- Use web search (up to {max_searches} searches) only for today's gold-relevant events. Record each item with its date,
+- {search_rule} Record each item with its date,
   source URL, source grade (1 = official or primary source, 2 = major wire or established outlet, 3 = other) and the fact
   in one sentence.
 - Refer to platform numbers only by their id from the data table. Write free-text fields in Arabic (Modern Standard).
@@ -552,12 +552,15 @@ def judge_payload(system, user, model, effort, max_searches, max_tokens=64000):
     """شكل طلب الحكم كما يرسله fetch_gold.ai_pipeline_report (مهارة claude-api: Opus 5.5 تفكيره دائم ولا يقبل disabled ولا
     budget_tokens، والعمق بـ effort؛ structured outputs عبر output_config.format؛ البث عبر _claude_stream لأن max_tokens
     كبير). نسخة البحث هي نسخة الإنتاج اليوم؛ الانتقال إلى web_search_20260318 قرار لعبدو."""
-    return {"model": model, "max_tokens": max_tokens,
-            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-            "messages": [{"role": "user", "content": user}],
-            "output_config": {"effort": effort, "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
-            "tools": [{"type": "web_search_20260209", "name": "web_search", "max_uses": max_searches}],
-            "fallbacks": "default"}
+    p = {"model": model, "max_tokens": max_tokens,
+         "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+         "messages": [{"role": "user", "content": user}],
+         "cache_control": {"type": "ephemeral"},         # التخزين التلقائي: الملخص يُقرأ من الذاكرة في محاولة الإعادة
+         "output_config": {"effort": effort, "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
+         "fallbacks": "default"}
+    if max_searches:                                     # صفر بقرار عبدو (8 ديسمبر): لا بحث ولا كلفته
+        p["tools"] = [{"type": "web_search_20260209", "name": "web_search", "max_uses": max_searches}]
+    return p
 
 
 def writer_model_payload(judge, table, max_tokens=16000):
@@ -581,7 +584,9 @@ def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searc
     audit = data_audit(digest, today)
     base = baseline_rate(daily)
     fp = pipeline_fingerprint(model, owner_prompt)
-    system = JUDGE_SYSTEM.replace("{max_searches}", str(max_searches)) + "\n\n--- owner's standing instructions ---\n" + owner_prompt
+    system = JUDGE_SYSTEM.replace("{search_rule}", (
+        f"Use web search (up to {max_searches} searches) only for today's gold-relevant events." if max_searches else
+        "Web search is off today: return news as an empty array and rest every driver on table ids.")) + "\n\n--- owner's standing instructions ---\n" + owner_prompt
     user = json.dumps({"today": today.isoformat(), "data": digest, "code_audit": audit, "base_rate_14d": base},
                       ensure_ascii=False)
     rejected = []
