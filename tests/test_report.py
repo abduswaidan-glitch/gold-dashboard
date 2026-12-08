@@ -238,23 +238,24 @@ def test_cycle(tmp, F, G):
 
     ai, st, n = run(F, at(16, 15, 7), msg(BROKEN))
     check(n == 2 and ai.get("attempts") == 3, f"cap: the second extra attempt is made (requests: {n}, attempts: {ai.get('attempts')})")
-    check(ai.get("state") == "report_failed" and not ai.get("retry_after"),
-          f"cap: after two extra failures the state is report_failed with no retry time (got {ai.get('state')}, {ai.get('retry_after')})")
+    # 8 ديسمبر (قرار Abdu): بعد 3 محاولات مجدولة فاشلة يتوقف المجدول حتى ينجح تقرير، ويظهر خطأ، واليدوي متاح
+    check(ai.get("state") == "scheduled_stopped" and ai.get("attempts") == 3 and st.get("ai_stopped"),
+          f"stop: after three failed scheduled attempts the schedule is stopped and shown as an error (got {ai.get('state')})")
 
     ai, st, n = run(F, at(16, 15, 37))
-    check(n == 0 and ai.get("state") == "report_failed", f"cap: no fourth request the same day, and the failure stays visible (requests: {n}, state: {ai.get('state')})")
-    ai, st, n = run(F, at(16, 16, 7), msg(good_text()), force=True)
-    check(n == 0 and ai.get("state") == "report_failed", f"cap: AI_FORCE does not override the daily cap (requests: {n})")
-    ai, st, n = run(F, at(17, 3, 7))
-    check(n == 0 and ai.get("state") == "report_failed", f"cap: the day is New York's: 03:07 UTC next day is still the same day (requests: {n})")
-
+    check(n == 0 and ai.get("state") == "scheduled_stopped", f"stop: no fourth scheduled request, and the error stays visible (requests: {n}, state: {ai.get('state')})")
     ai, st, n = run(F, at(17, 14, 7), msg(good_text()))
-    check(n == 1, f"next day: the daily report is requested again (requests: {n})")
-    check(ai.get("ok") is True and "ai_fail" not in st, f"next day: a success clears the failure (ok={ai.get('ok')}, ai_fail in state: {'ai_fail' in st})")
+    check(n == 0 and ai.get("state") == "scheduled_stopped", f"stop: the next day's scheduled report does not run while stopped (requests: {n})")
+
+    ai, st, n = run(F, at(17, 14, 20), msg(good_text()), force=True)
+    check(n == 1 and ai.get("ok") is True and "ai_stopped" not in st and "ai_fail" not in st,
+          f"stop: a manual run is still available, and its success resumes the schedule (requests: {n}, ok={ai.get('ok')})")
     latest = json.load(open("data.json", encoding="utf-8"))["ai"]["latest"]
-    check(latest.get("date") == "2026-11-17", f"next day: the new report is published (date {latest.get('date')})")
-    ai, st, n = run(F, at(17, 14, 37))
-    check(n == 0 and ai.get("ok", True), "next day: nothing more after the success")
+    check(latest.get("date") == "2026-11-17", f"stop: the manual report is published (date {latest.get('date')})")
+    ai, st, n = run(F, at(18, 14, 7), msg(good_text()))
+    check(n == 1 and ai.get("ok") is True, f"resume: the scheduled report runs again the next day (requests: {n})")
+    ai, st, n = run(F, at(18, 14, 37))
+    check(n == 0 and ai.get("ok", True), "resume: nothing more after the success")
 
 
 def test_recover_same_day(tmp, F):
@@ -267,7 +268,7 @@ def test_recover_same_day(tmp, F):
 
 
 def test_force(tmp, F):
-    """التشغيل اليدوي: يتجاوز مهلة الانتظار، ولا يتجاوز السقف، وفشله يُحسب."""
+    """التشغيل اليدوي: يتجاوز مهلة الانتظار، وفشله يُحسب في عدّاد منفصل، ويبقى متاحًا بعد الفشل (8 ديسمبر)."""
     fresh(tmp)
     run(F, at(16, 14, 7), msg(BROKEN))
     ai, st, n = run(F, at(16, 14, 12), msg(good_text()), force=True)
@@ -282,7 +283,7 @@ def test_force(tmp, F):
     ai, st, n = run(F, at(16, 15, 20), msg(BROKEN), force=True)
     check(n == 2 and ai.get("attempts") == 3, f"force: manual failures count toward their own daily cap (attempts {ai.get('attempts')})")
     ai, st, n = run(F, at(16, 15, 30), msg(good_text()), force=True)
-    check(n == 0, f"force: no manual request beyond the cap (requests: {n})")
+    check(n == 1 and ai.get("ok") is True, f"force: manual requests stay available after failures (requests: {n})")
 
 
 def test_manual_independent(tmp, F):

@@ -227,11 +227,15 @@ def faults():
             continue
         last = v.get("last_ok")
         # التقرير اليومي يحمل failed_since: مدة فشله تُقاس من أول فشل، لأن آخر نجاح له عمره يوم كامل بطبيعته
-        began = v.get("failed_since") or last
+        began = v.get("failed_since") or v.get("stopped_since") or last
         hrs = (now - dt.datetime.fromisoformat(began)).total_seconds() / 3600 if began else None
         since = f"آخر نجاح {day_ar(last)} {last[11:16]} UTC" if last else "لم ينجح قط"
         err = re.sub(r"https?://\S+", "", str(v.get("error") or ""))[:90].strip()
-        if v.get("state") in ("retry_pending", "report_failed"):
+        if v.get("state") == "scheduled_stopped":       # 8 ديسمبر: المجدول متوقف بعد 3 محاولات حتى ينجح تقرير؛ اليدوي متاح
+            st_at = v.get("stopped_since") or began
+            rows.append(f"- `{name}`: التقرير المجدول متوقف منذ {day_ar(st_at)} {st_at[11:16]} UTC بعد {v.get('attempts')} محاولات فاشلة، "
+                        f"والتشغيل اليدوي متاح. المعروض: {since}. الخطأ: {err}")
+        elif v.get("state") in ("retry_pending", "report_failed"):
             nxt = (f"ينتظر إعادة المحاولة بعد {v['retry_after'][11:16]} UTC" if v.get("state") == "retry_pending" and v.get("retry_after")
                    else "لا محاولة أخرى اليوم")
             rows.append(f"- `{name}`: فشل التقرير منذ {day_ar(began)} {began[11:16]} UTC (المحاولة {v.get('attempts')} من "
