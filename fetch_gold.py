@@ -5095,7 +5095,12 @@ def main():
     holiday = ny.date().isoformat() in REPORT_HOLIDAYS
     if ny.year > int(max(REPORT_HOLIDAYS)[:4]):
         log("AI report: REPORT_HOLIDAYS ends", max(REPORT_HOLIDAYS), "- extend it with this year's holidays")
-    due_daily = ny.weekday() < 5 and not holiday and (ny.hour, ny.minute) >= DAILY_REPORT_NY and last_ny != ny.date()
+    # 8 ديسمبر (قرار Abdu): التقرير المجدول مستقل عن اليدوي. يُعدّ «تم اليوم» بتاريخ آخر تقرير مجدول وحده (ai_daily_ny)،
+    # فتقرير يدوي قبل 9:00 نيويورك لا يلغي تقرير اليوم المجدول. الحالة القديمة بلا هذا المفتاح تبدأ من تاريخ آخر تقرير منشور.
+    if "ai_daily_ny" not in state:
+        state["ai_daily_ny"] = last_ny.isoformat() if last_ny else None
+    due_daily = (ny.weekday() < 5 and not holiday and (ny.hour, ny.minute) >= DAILY_REPORT_NY
+                 and state.get("ai_daily_ny") != ny.date().isoformat())
     if due_daily and not active:
         new_major = {**new_major, "daily": vn.date().isoformat()}
     # فشل التقرير: يُعاد في التحديث التالي، بسقف AI_RETRY_MAX محاولة إضافية في يوم نيويورك. الحالة تبقى في
@@ -5104,6 +5109,8 @@ def main():
     ny_day = ny.date().isoformat()
     tries = state.get("ai_tries") or {}
     failed_today = tries.get("failed", 0) if tries.get("day") == ny_day else 0
+    mtries = state.get("ai_tries_manual") or {}                 # 8 ديسمبر: فشل الطلب اليدوي يُعدّ وحده، لا من محاولات المجدول
+    manual_failed = mtries.get("failed", 0) if mtries.get("day") == ny_day else 0
     wait_until = fail.get("retry_after") if fail.get("day") == ny_day else None
     off = os.environ.get("AI_REPORT") != "on"       # مغلق بقرار المالك (AI_MODE=off) أو اختبار جاف، لا عطل
     key = _report_key()
@@ -5124,12 +5131,17 @@ def main():
         if failed_today > AI_RETRY_MAX:
             log(f"AI report: {failed_today} failed attempts today (New York); no more requests today, AI_FORCE included")
             raise _AIWait()
+        if forced and manual_failed > AI_RETRY_MAX:
+            log(f"AI report: {manual_failed} failed manual requests today (New York); no more manual requests today")
+            raise _AIWait()
         if new_major and not forced and wait_until and now_d.isoformat() < wait_until:
             log(f"AI report: last attempt failed; next try after {wait_until}")
             raise _AIWait()
         ai, wrote = ai_pipeline_report(data, prev, new_major)
         if wrote:
             state.pop("ai_fail", None)
+            if due_daily and not forced:
+                state["ai_daily_ny"] = ny_day
         if wrote and active:
             disc["reports"] = disc.get("reports", 0) + 1
             if ("cot" in new_major or "cot_legacy" in new_major) and today_s >= DISCOVERY_COT_FROM:
@@ -5159,13 +5171,19 @@ def main():
             data["ai"] = _no_cost(prev["ai"])
     except Exception as e:
         kind, detail = _ai_failure(e)
-        failed_today += 1
-        state["ai_tries"] = {"day": ny_day, "failed": failed_today}
-        retry_at = now_d + dt.timedelta(minutes=AI_RETRY_MINUTES) if due_daily and failed_today <= AI_RETRY_MAX else None
+        if forced:
+            manual_failed += 1
+            state["ai_tries_manual"] = {"day": ny_day, "failed": manual_failed}
+        else:
+            failed_today += 1
+            state["ai_tries"] = {"day": ny_day, "failed": failed_today}
+        n_att = manual_failed if forced else failed_today
+        retry_at = (now_d + dt.timedelta(minutes=AI_RETRY_MINUTES)
+                    if due_daily and not forced and failed_today <= AI_RETRY_MAX else None)
         state["ai_pending"] = new_major
         state["ai_fail"] = {"day": ny_day, "at": now_d.isoformat(), "since": fail.get("since") or fail.get("at") or now_d.isoformat(),
-                            "kind": kind, "attempts": failed_today,
-                            "error": f"{detail}; attempt {failed_today}/{1 + AI_RETRY_MAX}; "
+                            "kind": kind, "attempts": n_att, **({"manual": True} if forced else {}),
+                            "error": f"{detail}; {'manual request ' if forced else ''}attempt {n_att}/{1 + AI_RETRY_MAX}; "
                                      + (f"retry after {retry_at:%H:%M} UTC" if retry_at else "no more attempts today"),
                             "retry_after": retry_at.isoformat() if retry_at else None}
         log("ai FAILED:", state["ai_fail"]["error"])

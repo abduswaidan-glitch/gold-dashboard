@@ -280,9 +280,30 @@ def test_force(tmp, F):
           f"force: a manual failure after today's report is recorded with no retry, last_ok = today's report (state {ai.get('state')})")
     run(F, at(16, 15, 10), msg(BROKEN), force=True)
     ai, st, n = run(F, at(16, 15, 20), msg(BROKEN), force=True)
-    check(n == 2 and ai.get("attempts") == 3, f"force: manual failures count toward the daily cap (attempts {ai.get('attempts')})")
+    check(n == 2 and ai.get("attempts") == 3, f"force: manual failures count toward their own daily cap (attempts {ai.get('attempts')})")
     ai, st, n = run(F, at(16, 15, 30), msg(good_text()), force=True)
     check(n == 0, f"force: no manual request beyond the cap (requests: {n})")
+
+
+def test_manual_independent(tmp, F):
+    """8 ديسمبر (قرار Abdu): التشغيل اليدوي لا يلغي التقرير المجدول ولا يستهلك محاولاته."""
+    fresh(tmp)
+    ai, st, n = run(F, at(16, 13, 0), msg(good_text()), force=True)          # 8:00 نيويورك: يدوي قبل الموعد
+    check(n == 1 and ai.get("ok") is True, f"independent: the manual report before 9:00 New York is written (requests: {n})")
+    ai, st, n = run(F, at(16, 14, 7), msg(good_text()))
+    check(n == 1 and ai.get("ok") is True, f"independent: the scheduled report still runs after a manual one the same day (requests: {n})")
+    ai, st, n = run(F, at(16, 14, 37), msg(good_text()))
+    check(n == 0, f"independent: one scheduled report a day (requests: {n})")
+    ai, st, n = run(F, at(16, 15, 0), msg(good_text()), force=True)
+    check(n == 1 and ai.get("ok") is True, f"independent: a manual report after the scheduled one is still written (requests: {n})")
+    ai, st, n = run(F, at(17, 14, 7), msg(good_text()))
+    check(n == 1, f"independent: the next day's scheduled report runs after a manual one (requests: {n})")
+    fresh(tmp)
+    for m in (0, 10, 20):
+        run(F, at(16, 13, m), msg(BROKEN), force=True)
+    ai, st, n = run(F, at(16, 14, 7), msg(good_text()))
+    check(n == 1 and ai.get("ok") is True and "ai_fail" not in st,
+          f"independent: three failed manual requests do not use up the scheduled attempts (requests: {n}, ok: {ai.get('ok')})")
 
 
 def test_legacy_state(tmp, F):
@@ -562,6 +583,7 @@ def main():
         test_cycle(tmp, F, G)
         test_recover_same_day(tmp, F)
         test_force(tmp, F)
+        test_manual_independent(tmp, F)
         test_legacy_state(tmp, F)
         test_kinds_and_leaks(tmp, F)
         test_http_detail(tmp, F)
