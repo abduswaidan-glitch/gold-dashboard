@@ -169,26 +169,33 @@ def main():
     check("fj_listen: no repr/str of an exception in a log line",
           not re.search(r"log\([^\n]*(?:repr|str)\((?:e|ex)\)", fsrc))
 
-    # وسيط GEX (7 ديسمبر): الطلب يذهب إلى الوسيط بالسر في ترويسة، والخطأ يحمل رمزي الحالة فقط، لا السر ولا جسم الرد
+    # GEX من Tradytics (8 ديسمبر): المفتاح في رابط الطلب، فلا يظهر في رسالة الخطأ، لا من رد فاشل ولا من استثناء شبكة
     import fetch_gold as F
-    sent, tok = [], "relay-secret-" + "x" * 32
+    key = "tradytics-key-" + "x" * 20
     class Resp:
-        status_code, headers, text = 503, {"X-Upstream-Status": "403"}, "<html>blocked " + tok + "</html>"
+        status_code, headers, text = 403, {}, "denied " + key
     real_get, env = F.requests.get, dict(os.environ)
-    F.requests.get = lambda url, headers=None, timeout=None: sent.append((url, headers)) or Resp()
-    os.environ.update(GEX_RELAY_URL="https://relay.example/relay/cboe-gld", GEX_RELAY_TOKEN=tok)
+    os.environ["TRADYTICS_API_KEY"] = key
+    errs = []
     try:
-        F.fetch_gex()
-        err = ""
-    except RuntimeError as e:
-        err = str(e)
+        for fake in (lambda *a, **k: Resp(),
+                     lambda url, params=None, **k: (_ for _ in ()).throw(F.requests.ConnectionError(f"{url}?apiKey={params['apiKey']}"))):
+            F.requests.get = fake
+            try:
+                F.fetch_gex()
+                errs.append("")
+            except RuntimeError as e:
+                errs.append(str(e))
+        os.environ.pop("TRADYTICS_API_KEY")
+        try:
+            F.fetch_gex()
+        except RuntimeError as e:
+            errs.append(str(e))
     finally:
         F.requests.get = real_get
         os.environ.clear(); os.environ.update(env)
-    check("gex relay: one request to the relay with the token header",
-          len(sent) == 1 and sent[0][0] == "https://relay.example/relay/cboe-gld" and sent[0][1].get("X-Relay-Token") == tok, str(sent)[:200])
-    check("gex relay: error carries both status codes, not the token or the body",
-          err == "GEX relay: HTTP 503, Cboe 403", err)
+    check("gex tradytics: errors carry the status or the error type, never the key",
+          errs == ["Tradytics GLD: HTTP 403", "Tradytics GLD: ConnectionError", "needs the TRADYTICS_API_KEY secret"], str(errs))
 
     print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'all checks passed'}")
     return 1 if FAILS else 0

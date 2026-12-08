@@ -413,6 +413,16 @@ def test_gex_stale(tmp, F):
     check("stale" not in (d.get("gex") or {}), "gex stale: a snapshot from the previous session is not marked, and an old mark is removed")
     ids = {x["id"] for x in (d.get("direction_filter") or {}).get("levels") or []}
     check("zero_gamma" in ids, f"gex stale: a fresh snapshot still gives Zero Gamma and the walls ({sorted(ids & set(F.LV_GROUPS['gex']))})")
+    # Tradytics لا يعطي Zero Gamma بعيدًا عن السعر: الجداران يبقيان والنظام من إشارة Net GEX (من 8 ديسمبر)
+    fresh(tmp)
+    d = json.load(open("data.json", encoding="utf-8"))
+    d["gex"].update(zero_all=None, total_m=-5.0, profile=None, live=None)
+    json.dump(d, open("data.json", "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
+    run(F, FakeDT(nxt.year, nxt.month, nxt.day, 22, 7, 1, tzinfo=UTC), F.ClaudeHTTPError(400, '{"error":{"type":"invalid_request_error"}}'))
+    df = json.load(open("data.json", encoding="utf-8")).get("direction_filter") or {}
+    ids = {x["id"] for x in df.get("levels") or []}
+    check("call_wall" in ids and "zero_gamma" not in ids and (df.get("gex") or {}).get("regime") == "negative",
+          f"gex no zero: walls kept, no Zero Gamma, regime from the Net GEX sign ({sorted(ids & set(F.LV_GROUPS['gex']))}, {df.get('gex')})")
 
 
 def test_guard(tmp, F, G):

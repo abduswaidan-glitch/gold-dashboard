@@ -158,31 +158,6 @@ calls = [];
 r = await onRequest(dctx('/macro-platform/news.json?t=5'));
 check('macro news relayed', r.status === 200 && calls.length === 1 && calls[0].url === 'https://abduswaidan-glitch.github.io/macro-platform/news.json');
 check('macro news: no token sent', !JSON.stringify(calls[0].headers).includes(TOKEN));
-// وسيط GEX (7 ديسمبر): بسر X-Relay-Token وحده، بلا كلمة مرور، لعنوان Cboe الثابت فقط
-const RT = 'relay-token-for-tests-0123456789abcdef';
-const gctx = (path, token, { env = { BASIC_USER: U, BASIC_PASS: P, AUTH_KV: fakeKV(), GEX_RELAY_TOKEN: RT }, method = 'GET' } = {}) => ({
-  env, request: { method, url: 'https://gold.pages.dev' + path, headers: new Headers({ ...(token !== null ? { 'X-Relay-Token': token } : {}), 'CF-Connecting-IP': '198.51.100.9' }) },
-  next: async () => { reached++; return new Response('static'); },
-});
-calls = []; ghReply = () => new Response('{"data":{}}', { status: 200 });
-r = await onRequest(gctx('/relay/cboe-gld', RT));
-check('relay: right token, no password -> 200', r.status === 200 && (await r.text()) === '{"data":{}}' && r.headers.get('Cache-Control') === 'private, no-store');
-check('relay: fixed Cboe URL', calls.length === 1 && calls[0].url === 'https://cdn.cboe.com/api/global/delayed_quotes/options/GLD.json');
-check('relay: token not forwarded', !JSON.stringify(calls[0].headers).includes(RT));
-for (const [name, path, token, opt] of [['wrong token', '/relay/cboe-gld', RT + 'x', {}], ['empty token', '/relay/cboe-gld', '', {}],
-    ['other path', '/data.json', RT, {}], ['path with query trick', '/relay/cboe-gld/../data.json', RT, {}], ['POST', '/relay/cboe-gld', RT, { method: 'POST' }],
-    ['secret missing', '/relay/cboe-gld', RT, { env: { BASIC_USER: U, BASIC_PASS: P, AUTH_KV: fakeKV() } }],
-    ['secret too short', '/relay/cboe-gld', 'short', { env: { BASIC_USER: U, BASIC_PASS: P, AUTH_KV: fakeKV(), GEX_RELAY_TOKEN: 'short' } }]]) {
-  calls = []; const n = reached;
-  r = await onRequest(gctx(path, token, opt));
-  check(`relay ${name} -> 404, nothing fetched`, r.status === 404 && calls.length === 0 && reached === n);
-}
-r = await onRequest(gctx('/relay/cboe-gld', null));
-check('relay path without token -> login challenge', r.status === 401);
-ghReply = () => new Response('<html>blocked</html>', { status: 403 });
-r = await onRequest(gctx('/relay/cboe-gld', RT));
-const gt = await r.text();
-check('relay: Cboe 403 -> 503 with status only', r.status === 503 && r.headers.get('X-Upstream-Status') === '403' && !gt.includes('blocked'));
 globalThis.fetch = realFetch;
 
 // _routes.json: تسجيل الدخول أمام كل مسار. أي exclude يفتح ملفات (مثل /data/*) بلا كلمة مرور، فيفشل الاختبار

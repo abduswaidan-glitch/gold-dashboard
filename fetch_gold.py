@@ -1566,16 +1566,18 @@ def direction_filter(d, now=None):
     if (vp.get("week") or {}).get("end") and vp["week"]["end"] <= days[i]:
         levels += [{"id": "wk_poc", "v": vp["week"]["poc"]}]
     g, gex = d.get("gex") or {}, None
-    if g.get("zero_all") and g.get("gc_ratio") and g.get("spot"):
+    if g.get("gc_ratio") and g.get("spot") and (g.get("zero_all") or g.get("total_m") is not None):
         r = g["gc_ratio"]
         lv = g.get("live") or {}
-        gex = {"regime": lv.get("regime") or ("positive" if g["spot"] >= g["zero_all"] else "negative"),
+        # Tradytics لا يعطي Zero Gamma إلا قرب السعر (±5%): بدونه يُقرأ النظام من إشارة Net GEX عند السعر
+        snap = g["spot"] >= g["zero_all"] if g.get("zero_all") else g["total_m"] >= 0
+        gex = {"regime": lv.get("regime") or ("positive" if snap else "negative"),
                "total_m": lv["total_m"] if lv.get("total_m") is not None else g.get("total_m"),
                "basis": "live" if lv.get("regime") else "snapshot", "live_utc": lv.get("utc"), "price_gc": lv.get("price_gc"),
                "asof": g.get("asof"), "market": g.get("market") or gex_market(g), "snapshot_total_m": g.get("total_m"),
-               "zero": round(g["zero_all"] * r, 1), "call_wall": round((g.get("call_wall") or 0) * r, 1) or None,
+               "zero": round(g["zero_all"] * r, 1) if g.get("zero_all") else None, "call_wall": round((g.get("call_wall") or 0) * r, 1) or None,
                "put_wall": round((g.get("put_wall") or 0) * r, 1) or None, **({"stale": g["stale"]} if g.get("stale") else {})}
-        levels += [{"id": "zero_gamma", "v": gex["zero"]}]
+        levels += [{"id": "zero_gamma", "v": gex["zero"]}] if gex["zero"] else []
         levels += [{"id": k, "v": gex[k], "k": g.get(k)} for k in ("call_wall", "put_wall") if gex[k]]
         # ثاني وثالث أكبر تركّز للـ Puts وللـ Calls (الجدار وحده يُخفي Strikes قريبة منه في الحجم)
         walls = {g.get("put_wall"), g.get("call_wall")}
@@ -2476,71 +2478,9 @@ def fj_pack(fj, unmatched, via_macro=False):
                      "when the current run started, so an empty or short list does not mean nothing happened")}
 
 
-# ---------------------------------------------------------------- GEX on GLD (Cboe delayed options, free)
-CBOE_URL = "https://cdn.cboe.com/api/global/delayed_quotes/options/{}.json"
-OCC = re.compile(r"^([A-Z.]+?)(\d{6})([CP])(\d{8})$")
-
-
-def _bs_gamma(S, K, T, iv, r=0.04):
-    v = iv * math.sqrt(T)
-    d1 = (math.log(S / K) + (r + iv * iv / 2) * T) / v
-    return math.exp(-d1 * d1 / 2) / math.sqrt(2 * math.pi) / (S * v)
-
-
-def _zero_cross(profile, S):
-    """أقرب سعر إلى السعر الحالي ينقلب عنده مجموع GEX من سالب إلى موجب."""
-    best = None
-    for (x1, y1), (x2, y2) in zip(profile, profile[1:]):
-        if y1 == 0 or (y1 < 0) != (y2 < 0):
-            z = x1 if y1 == y2 else x1 + (x2 - x1) * (-y1) / (y2 - y1)
-            if best is None or abs(z - S) < abs(best - S):
-                best = z
-    return round(best, 2) if best is not None else None
-
-
-def gex_from_chain(opts, S, now):
-    """GEX بالدولار لكل حركة 1٪: Gamma × OI × 100 × S² × 0.01، الـ Calls موجبة والـ Puts سالبة (العرف المعتاد:
-    المتعاملون Long Calls و Short Puts). Zero Gamma من إعادة حساب Gamma بنموذج Black-Scholes عند أسعار افتراضية."""
-    ivs = sorted(num(o.get("iv")) or 0 for o in opts)
-    iv_scale = 100 if ivs and ivs[len(ivs) // 2] > 3 else 1         # إن جاءت التقلبات الضمنية بالنسبة المئوية لا كسرًا عشريًا
-    rows = []
-    for o in opts:
-        m = OCC.match(str(o.get("option", "")))
-        oi, iv = num(o.get("open_interest")) or 0, (num(o.get("iv")) or 0) / iv_scale
-        if not m or oi <= 0 or iv <= 0.01:
-            continue
-        K = int(m.group(4)) / 1000
-        if not 0.6 * S <= K <= 1.4 * S:
-            continue
-        exp = dt.datetime.strptime(m.group(2), "%y%m%d").replace(hour=20, tzinfo=dt.timezone.utc)
-        T = (exp - now).total_seconds() / (365 * 86400)
-        if T <= 0:
-            continue
-        rows.append((K, exp.date().isoformat(), 1 if m.group(3) == "C" else -1, oi, iv, max(T, 1 / (365 * 24))))
-    if len(rows) < 100:
-        raise RuntimeError(f"GEX: only {len(rows)} usable options")
-    gex = lambda x, sel: sum(sg * _bs_gamma(x, K, T, iv) * oi * 100 * x * x * 0.01 for K, e, sg, oi, iv, T in sel)
-    grid = [S * (0.85 + 0.0025 * i) for i in range(121)]
-    near = min(r[1] for r in rows)
-    near_rows = [r for r in rows if r[1] == near]
-    prof_all = [(x, gex(x, rows)) for x in grid]
-    prof_near = [(x, gex(x, near_rows)) for x in grid]
-    by_k, walls = {}, {}
-    struct = [r for r in rows if r[5] > 1.5 / 365] or rows    # الجدران هيكلية: نستبعد عقود اليوم الأخير التي تتركّز عند السعر الحالي
-    for K, e, sg, oi, iv, T in rows:
-        g = _bs_gamma(S, K, T, iv) * oi * 100 * S * S * 0.01
-        by_k.setdefault(K, [0.0, 0.0])[0 if sg > 0 else 1] += g * sg
-    for K, e, sg, oi, iv, T in struct:
-        walls.setdefault(K, [0.0, 0.0])[0 if sg > 0 else 1] += _bs_gamma(S, K, T, iv) * oi * 100 * S * S * 0.01 * sg
-    above = {K: v for K, v in walls.items() if S <= K <= 1.10 * S} or walls     # جدار قريب يمكن أن يُختبر خلال أسابيع،
-    below = {K: v for K, v in walls.items() if 0.90 * S <= K <= S} or walls     # لا عقود LEAPS بعيدة بفائدة مفتوحة ضخمة
-    call_wall = max(above, key=lambda K: above[K][0])            # أكبر Gamma للـ Calls عند السعر أو فوقه
-    put_wall = min(below, key=lambda K: below[K][1])             # أكبر Gamma للـ Puts عند السعر أو تحته
-    return {"spot": round(S, 2), "total_m": round(gex(S, rows) / 1e6, 1), "near_total_m": round(gex(S, near_rows) / 1e6, 1),
-            "zero_all": _zero_cross(prof_all, S), "zero_near": _zero_cross(prof_near, S), "near_exp": near,
-            "call_wall": call_wall, "put_wall": put_wall, "n_options": len(rows),
-            "profile": [[round(x, 2), round(y / 1e6, 2)] for x, y in prof_all[::2]],
-            "strikes": [[K, round(v[0] / 1e6, 2), round(v[1] / 1e6, 2)] for K, v in sorted(by_k.items()) if 0.88 * S <= K <= 1.12 * S]}
+# ---------------------------------------------------------------- GEX on GLD (Tradytics, from 8 December)
+# Cboe أغلقت الـ API لكل من هو خارج موقعها منذ 19 نوفمبر (403)، فأُلغي جلبها والوسيط بقرار صاحب المنصة.
+TRADYTICS_URL = "https://tradytics.com/api/public/v1/options/exposure"
 
 
 def gc_gld_ratio():
@@ -2606,8 +2546,10 @@ def gex_market(g):
     في يوم عمل: phase rth بوقته. خارجها: phase close وsession آخر جلسة انتهت؛ قبل 09:30 تُقرأ الجلسة السابقة
     (الـ Open Interest من نهاية اليوم، وسعر ما قبل الافتتاح ليس جلسة). العطل الأمريكية غير محسوبة (يوم العمل السابق)."""
     g = g or {}
+    if (g.get("market") or {}).get("src") == "tradytics":
+        return g["market"]
     t, src = None, None
-    raw = g.get("cboe_last_trade")
+    raw = g.get("cboe_last_trade")      # لقطات Cboe القديمة (حتى 19 نوفمبر) ما زالت تُقرأ حتى تحل محلها لقطة جديدة
     if raw:
         try:
             t = dt.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
@@ -2641,27 +2583,36 @@ def gex_market(g):
 
 
 def fetch_gex():
-    """مستويات Gamma لصندوق GLD من بيانات Cboe المؤجلة 15 دقيقة. نحفظ المستويات المحسوبة فقط، لا الأسعار الخام."""
-    relay, token = os.environ.get("GEX_RELAY_URL"), os.environ.get("GEX_RELAY_TOKEN")
-    if relay and token:   # وسيط Cloudflare (7 ديسمبر، الخيار أ): Cboe ترفض خوادم GitHub منذ 19 نوفمبر
-        r = requests.get(relay, headers={"X-Relay-Token": token, "Accept": "application/json"}, timeout=TIMEOUT)
-        if r.status_code != 200:
-            raise RuntimeError(f"GEX relay: HTTP {r.status_code}, Cboe {r.headers.get('X-Upstream-Status', '-')}")
-        j = r.json()
-    else:
-        j = browser_get(CBOE_URL.format("GLD"), headers={"Accept": "application/json"}).json()
-    d = j.get("data") or {}
-    S = num(d.get("current_price")) or num(d.get("close"))
-    if not S:
-        raise RuntimeError("Cboe GLD: no current price")
+    """مستويات Gamma لصندوق GLD من Tradytics. نموذجهم: المتعاملون في الطرف المقابل لصفقات آخر 66 جلسة، لا الفائدة
+    المفتوحة وحدها، وGreeks بنموذج Black-Scholes-Merton. الخطة المجانية: 50 طلبًا في اليوم، وبيانات الجلسة السابقة.
+    نحفظ المستويات وتوزيع Gamma حسب سعر التنفيذ فقط. المفتاح في الرابط، فلا يُكتب رابط ولا نص استثناء في السجل."""
+    key = os.environ.get("TRADYTICS_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("needs the TRADYTICS_API_KEY secret")
+    try:
+        r = requests.get(TRADYTICS_URL, params={"symbol": "GLD", "greek": "gamma", "by": "strike", "apiKey": key},
+                         timeout=TIMEOUT)
+    except requests.RequestException as e:
+        raise RuntimeError(f"Tradytics GLD: {type(e).__name__}") from None
+    if r.status_code != 200:
+        raise RuntimeError(f"Tradytics GLD: HTTP {r.status_code}")
+    d = r.json().get("data") or {}
+    S, total, lv, rows = num(d.get("spot")), num(d.get("total")), d.get("levels") or {}, d.get("rows") or []
+    if not S or total is None or d.get("unit") != "usd_per_1pct_move" or not d.get("date") or len(rows) < 10:
+        raise RuntimeError(f"Tradytics GLD: unexpected reply (spot {S}, unit {d.get('unit')}, rows {len(rows)})")
     now = dt.datetime.now(dt.timezone.utc)
-    g = gex_from_chain(d.get("options") or [], S, now)
-    g["asof"] = now.replace(microsecond=0).isoformat()          # لحظة الجلب (UTC)؛ توقيت Cboe الخام بلا منطقة زمنية
-    g["cboe_ts"] = str(j.get("timestamp") or "")
-    g["cboe_last_trade"] = str(d.get("last_trade_time") or "")
-    g["market"] = gex_market(g)
-    log(f"GEX market time: {g['market']} (raw timestamp {g['cboe_ts'] or 'absent'}, "
-        f"last_trade_time {g['cboe_last_trade'] or 'absent'})")
+    t = dt.datetime.fromisoformat(str(d.get("time")).replace("Z", "+00:00"))
+    ny = t.astimezone(NEW_YORK)
+    rth = ny.date().isoformat() == d["date"] and (9, 30) <= (ny.hour, ny.minute) < (16, 0)
+    g = {"spot": round(S, 2), "total_m": round(total / 1e6, 1), "zero_all": lv.get("flip"), "zero_near": None, "near_exp": None,
+         "call_wall": lv.get("call_wall"), "put_wall": lv.get("put_wall"), "major_positive": lv.get("major_positive"),
+         "major_negative": lv.get("major_negative"), "max_pain": lv.get("max_pain"), "n_strikes": len(rows), "source": "tradytics",
+         "strikes": [[x["strike"], round(x["call"] / 1e6, 2), round(x["put"] / 1e6, 2)] for x in rows
+                     if 0.88 * S <= x["strike"] <= 1.12 * S],
+         "asof": now.replace(microsecond=0).isoformat(),
+         "market": {"session": d["date"], "phase": "rth" if rth else "close",
+                    "utc": t.astimezone(dt.timezone.utc).replace(microsecond=0).isoformat(), "src": "tradytics"}}
+    log(f"GEX market time: {g['market']}; Tradytics calls left today {r.headers.get('x-ratelimit-remaining-day', '-')}")
     gc = (load(PRICES_OUT, {}).get("last") or {}).get("price")
     live = round(gc / S, 4) if gc else None
     g["gc_ratio"] = gc_gld_ratio() or live                          # مستوى GLD × النسبة ≈ مستوى عقد الذهب GC
