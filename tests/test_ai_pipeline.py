@@ -250,7 +250,7 @@ check(f"{base['up']}٪" in page["summary"] and f"{base['flat']}٪" in page["summ
 check("28٪" not in blob and "22٪" not in blob, "page: the judge's probabilities are not shown (lab only)")
 check(lab["judge"]["probabilities"] == {"up": 28, "flat": 50, "down": 22}, "lab: the judge's reading is logged")
 check(lab["fingerprint"] == ap.pipeline_fingerprint("claude-opus-5-5", "OWNER"), "lab: fingerprint logged with each report")
-check(any(ap.EARLY_PENDING in t for t in page["drivers"]), "drivers: early estimate column waits for the decision (item 9)")
+check(any(ap.EARLY_NONE in t for t in page["drivers"]), "drivers: a section without a numeric early estimate says so (item 9)")
 check(any("2026-12-09 14:30" in t and "0.3%" in t and "0.4%" in t for t in page["events"]), "events: time, forecast and previous")
 check(page["sources"][0]["host"] == "www.reuters.com" and "fact" not in page["sources"][0], "sources: host and link, no fact text")
 check(any("أقدم من أفق التوقع" in t for t in page["audit"]), "audit block: stale inputs shown")
@@ -376,6 +376,32 @@ if "--fixtures" in sys.argv and not FAILS:
     with open(os.path.join(out, "page_new.json"), "w", encoding="utf-8") as f:
         json.dump(rec["page"], f, ensure_ascii=False)
     print(f"fixtures: {out}")
+
+# ---------------------------------------------------------------- التقدير المبكر من الحزمة (البند 9، قرار Abdu في 8 ديسمبر)
+g2 = json.loads(json.dumps(g))
+g2["hidden_nowcasts"] = {"note": "PRIVATE", "cot_managed_money": {
+    "next_cot_week_ending": "2026-12-08", "nowcast": {"net_change_contracts": 3177, "net_estimate": 95471, "error_1sd_contracts": 12618},
+    "track_record_104w": {"direction_hit_rate": 0.68, "n": 104}},
+    "wgc_global_etf_flows": {"estimates": [{"month": "2026-12", "us_funds_through": "2026-12-07", "month_complete": False,
+                                            "global_flow_usd_bn_estimate": 3.7, "global_error_1sd_usd_bn": 3.5}],
+                             "track_record": {"global": {"months": 14, "direction_agreement": "12/14"}}}}
+jo = judge_obj()
+secs = [d["section"] for d in jo["drivers"]]
+if "global_gold_etfs_wgc_latest_month" not in secs and "global_gold_etfs_wgc_latest_month" in g2:
+    jo["drivers"].append({**jo["drivers"][-1], "section": "global_gold_etfs_wgc_latest_month",
+                          "evidence_ids": [k for k in ap.number_table(g2) if k.startswith("global_gold_etfs_wgc_latest_month.")][:1]})
+p2, lab2, st2 = ap.run(g2, rows, TODAY, fake([resp(jo)]), "claude-opus-5-5", now_utc=dt.datetime(2026, 12, 5, 14, tzinfo=dt.timezone.utc))
+check(st2["ok"] and p2 is not None, f"early: published with the nowcast pack ({st2})")
+if p2:
+    cot = next((t for t in p2["drivers"] if "Managed Money" in t), "")
+    check("95,471" in cot and "+3,177" in cot and "12,618" in cot and "68٪" in cot and "104" in cot and "2026-12-08" in cot,
+          f"early: the COT line carries the estimate, its change, error and record ({cot[:200]})")
+    etf = next((t for t in p2["drivers"] if "صناديق الذهب العالمية" in t), None)
+    if etf is not None:
+        check("3.7 مليار دولار" in etf and "12/14" in etf and "لم يكتمل" in etf, f"early: the WGC line carries the estimate ({etf[:200]})")
+    blob2 = json.dumps(p2, ensure_ascii=False)
+    check("PRIVATE" not in blob2 and "nowcast" not in blob2.lower(), "early: no pack name or note text on the page")
+
 
 print(f"\n{len(FAILS)} failed" if FAILS else "\nall passed")
 sys.exit(1 if FAILS else 0)
