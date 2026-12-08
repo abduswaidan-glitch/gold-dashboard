@@ -108,5 +108,14 @@ check "loop: working tree reset to code" '[ -z "$(git -C "$T/pub" status --porce
 ( cd "$T/pub" && unset DATA_REMOTE DATA_DIR && LOOP_MINUTES=0 IGNORE_WEEKEND=true GITHUB_REF_NAME=main bash run_loop.sh >/dev/null 2>&1 )
 check "legacy mode: pushes to the public repo" '[ "$(git --git-dir="$T/public.git" rev-parse main)" != "$pub_before" ]'
 
+# 8 ديسمبر: التحديث اليدوي الواحد (loop_minutes=0) يطلق حلقة حية بعده، إلا في الاختبار الجاف (DRY_RUN)
+mkdir -p "$T/bin"
+printf '#!/bin/sh\necho "$*" >> "%s/gh.log"\n' "$T" > "$T/bin/gh"; chmod +x "$T/bin/gh"
+( cd "$T/pub" && unset DATA_REMOTE DATA_DIR && PATH="$T/bin:$PATH" EVENT=workflow_dispatch LOOP_MINUTES=0 IGNORE_WEEKEND=true GITHUB_REF_NAME=main bash run_loop.sh >/dev/null 2>&1 )
+check "manual single update: dispatches the live loop" 'grep -q "workflow run update.yml --ref main -f loop_minutes=325" "$T/gh.log"'
+rm -f "$T/gh.log"
+( cd "$T/pub" && unset DATA_REMOTE DATA_DIR && PATH="$T/bin:$PATH" EVENT=workflow_dispatch DRY_RUN=true LOOP_MINUTES=0 IGNORE_WEEKEND=true GITHUB_REF_NAME=main bash run_loop.sh >/dev/null 2>&1 )
+check "dry run: no dispatch" '[ ! -s "$T/gh.log" ]'
+
 echo "$FAILS failure(s)"
 exit $((FAILS > 0))

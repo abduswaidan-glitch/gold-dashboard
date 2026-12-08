@@ -5105,7 +5105,7 @@ def main():
     tries = state.get("ai_tries") or {}
     failed_today = tries.get("failed", 0) if tries.get("day") == ny_day else 0
     wait_until = fail.get("retry_after") if fail.get("day") == ny_day else None
-    off = os.environ.get("AI_REPORT") != "on"       # مغلق بقرار المالك (AI_MODE)، لا عطل
+    off = os.environ.get("AI_REPORT") != "on"       # مغلق بقرار المالك (AI_MODE=off) أو اختبار جاف، لا عطل
     key = _report_key()
     if not off and fail.get("paused"):              # أُعيد فتح التقرير: عمر الفشل القديم يُقاس من الآن، لا من قبل الإغلاق
         fail["since"] = now_d.isoformat()
@@ -5113,7 +5113,7 @@ def main():
     try:
         # F33/F34: التقرير مغلق أو بلا مفتاح؛ _AIWait يحفظ المعلّق. الإغلاق يُعلَن «off»، وغياب المفتاح فشل ظاهر
         if off or not key:
-            log(f"AI report: off (needs the {_report_key_name()} secret and AI_MODE=on, or one manual run with ai_force=true and loop_minutes=0)")
+            log(f"AI report: off (needs the {_report_key_name()} secret; the repository variable AI_MODE=off or a dry run turns it off)")
             raise _AIWait()
         if not active and not forced and not due_daily:
             if holiday:

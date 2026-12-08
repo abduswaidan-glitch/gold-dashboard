@@ -380,6 +380,7 @@ def test_gex_stale(tmp, F):
     fresh(tmp)
     d = json.load(open("data.json", encoding="utf-8"))
     gx = d.get("gex") or {}
+    has_zero = gx.get("zero_all") is not None or gx.get("zero_near") is not None   # Tradytics يعطيه قرب السعر فقط
     ses = (gx.get("market") or F.gex_market(gx) or {}).get("session")
     if not ses:
         check(False, "gex stale: the repository copy of data.json has a GEX snapshot with a session")
@@ -399,7 +400,8 @@ def test_gex_stale(tmp, F):
     check(not ids & GX, f"gex stale: no GEX level in the shown levels or zones ({sorted(ids & GX)})")
     check("ZG=" not in str(df.get("tv_code")) and "CW=" not in str(df.get("tv_code")), "gex stale: the TradingView line carries no GEX level")
     rec = {e["date"]: e for e in json.load(open(os.path.join("data", "filter_log.json"), encoding="utf-8"))}.get(df.get("asof")) or {}
-    check(any(lid == "zero_gamma" for lid, _ in rec.get("levels") or []),
+    # 8 ديسمبر: لقطة Tradytics لـ GLD بلا Zero Gamma غالبًا، فالفحص على أي مستوى GEX لا على zero_gamma وحده
+    check(any(lid in GX for lid, _ in rec.get("levels") or []),
           "gex stale: the scoring record keeps its levels unchanged (excluding them from scoring is the owner's decision)")
     dg = (F.ai_digest(d).get("gld_options_gamma") or {}).get("stale") or {}
     check(dg.get("session") == ses and "STOPPED" in dg.get("note", ""), "gex stale: the report digest tells the model the GEX is from an old session")
@@ -413,7 +415,8 @@ def test_gex_stale(tmp, F):
     d = json.load(open("data.json", encoding="utf-8"))
     check("stale" not in (d.get("gex") or {}), "gex stale: a snapshot from the previous session is not marked, and an old mark is removed")
     ids = {x["id"] for x in (d.get("direction_filter") or {}).get("levels") or []}
-    check("zero_gamma" in ids, f"gex stale: a fresh snapshot still gives Zero Gamma and the walls ({sorted(ids & set(F.LV_GROUPS['gex']))})")
+    check("call_wall" in ids and ("zero_gamma" in ids or not has_zero),
+          f"gex stale: a fresh snapshot still gives the walls, and Zero Gamma when the snapshot has it ({sorted(ids & set(F.LV_GROUPS['gex']))})")
     # Tradytics لا يعطي Zero Gamma بعيدًا عن السعر: الجداران يبقيان والنظام من إشارة Net GEX (من 8 ديسمبر)
     fresh(tmp)
     d = json.load(open("data.json", encoding="utf-8"))
@@ -570,9 +573,8 @@ def main():
         keys = [l.strip() for l in wf.splitlines() if l.strip().startswith(("ANTHROPIC_API_KEY:", "OPENROUTER_API_KEY:", "AI_REPORT:"))]
         check(keys == ["ANTHROPIC_API_KEY: ${{ github.event.inputs.dry_run != 'true' && secrets.ANTHROPIC_API_KEY || '' }}",
                        "OPENROUTER_API_KEY: ${{ github.event.inputs.dry_run != 'true' && secrets.OPENROUTER_API_KEY || '' }}",
-                       "AI_REPORT: ${{ (vars.AI_MODE == 'on' || (github.event_name == 'workflow_dispatch' && "
-                       "github.event.inputs.ai_force == 'true' && github.event.inputs.loop_minutes == '0')) && 'on' || '' }}"],
-              f"F33: the key reaches Haiku tasks; the AI report needs AI_MODE=on or one manual ai_force run ({keys})")
+                       "AI_REPORT: ${{ vars.AI_MODE != 'off' && github.event.inputs.dry_run != 'true' && 'on' || '' }}"],
+              f"8 Dec: the daily report is scheduled (off only with AI_MODE=off or a dry run) ({keys})")
         os.environ.pop("AI_REPORT")
         old = {"day": "2026-11-15", "at": "2026-11-15T14:07:01+00:00", "since": "2026-11-15T14:07:01+00:00", "kind": "parse",
                "attempts": 3, "error": "parse; attempt 3/3; no more attempts today", "retry_after": None}

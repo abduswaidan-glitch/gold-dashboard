@@ -107,7 +107,15 @@ while :; do
   iteration
   FIRST=0
   export AI_FORCE=false FULL_REFRESH=false EXPERIMENT_MODEL=    # الطلب اليدوي للتحديث الأول فقط
-  [ "$LIMIT" -le 0 ] && break
+  if [ "$LIMIT" -le 0 ]; then
+    # 8 ديسمبر: التشغيل اليدوي بتحديث واحد (loop_minutes=0) يستلم الدور من الحلقة الحية فتنتهي هي، فإن انتهى هو أيضًا
+    # بلا خلف بقيت المنصة بلا تحديث حتى تأتي جدولة GitHub (فجوة 12:47–15:25 UTC في 8 ديسمبر). فيطلق حلقة جديدة قبل أن ينتهي.
+    if [ "${EVENT:-}" = "workflow_dispatch" ] && [ "${DRY_RUN:-false}" != "true" ] && ! weekend; then
+      gh workflow run update.yml --ref "$BRANCH" -f loop_minutes=325 && echo "[loop] single manual update done: live loop dispatched" \
+        || echo "[loop] could not dispatch the live loop"
+    fi
+    break
+  fi
   NOW=$(date +%s)
   NEXT=$(( NOW / 1800 * 1800 + 420 ))            # الدقيقة 07 أو 37
   [ "$NEXT" -le $(( NOW + 60 )) ] && NEXT=$(( NEXT + 1800 ))
