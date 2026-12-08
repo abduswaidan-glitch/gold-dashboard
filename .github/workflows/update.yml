@@ -58,6 +58,8 @@ jobs:
           FJ_API_KEY: ${{ secrets.FJ_API_KEY }}
           # F32/F33: المفتاح يصل لمهام Haiku (WGC و13F والمراكز وترجمة الأخبار)، والتقرير الذكي لا يُكتب إلا بـ AI_MODE=on أو بتشغيل يدوي واحد (ai_force=true وloop_minutes=0)
           ANTHROPIC_API_KEY: ${{ github.event.inputs.dry_run != 'true' && secrets.ANTHROPIC_API_KEY || '' }}
+          # 8 ديسمبر: التقرير الذكي على OpenRouter (النموذج في AI_MODEL)، والمهام الصغيرة تبقى على مفتاح Anthropic
+          OPENROUTER_API_KEY: ${{ github.event.inputs.dry_run != 'true' && secrets.OPENROUTER_API_KEY || '' }}
           AI_REPORT: ${{ (vars.AI_MODE == 'on' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ai_force == 'true' && github.event.inputs.loop_minutes == '0')) && 'on' || '' }}
           AI_FORCE: ${{ github.event.inputs.ai_force }}
           FULL_REFRESH: ${{ github.event.inputs.full_refresh }}

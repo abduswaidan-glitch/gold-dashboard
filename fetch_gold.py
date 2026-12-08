@@ -3060,8 +3060,8 @@ def classify_f13(out):
 
 # ---------------------------------------------------------------- AI daily report (Claude API)
 AI_HIST = os.path.join("data", "ai_history.json")
-AI_MODEL = os.environ.get("AI_MODEL", "claude-opus-5-5")
-AI_EFFORT = os.environ.get("AI_EFFORT", "xhigh")        # Opus 5.5: low/medium/high/xhigh/max؛ الافتراضي في الـ API هو medium
+AI_MODEL = os.environ.get("AI_MODEL", "moonshotai/kimi-k3.1-pro")   # 8 ديسمبر، اختيار عبدو: معرّف فيه / = OpenRouter
+AI_EFFORT = os.environ.get("AI_EFFORT", "medium")       # OpenRouter: نصيب التفكير من max_tokens (medium نحو النصف)؛ xhigh يأخذ 95% فيُقطع الـ JSON
 AI_RESEARCH_LOG = os.path.join("data", "ai_research_log.json")
 OWNER_PROMPT = os.path.join("prompts", "fable.md")        # تعليمات صاحب المنصة، يعدّلها من GitHub مباشرة
 # مرحلة الاكتشاف: Fable يبحث وحده (تقرير يوميًا بعد الإغلاق الأمريكي) ونسجّل كل بحث، لنعرف ما يحتاجه كل قسم
@@ -3139,6 +3139,7 @@ def _ai_fail_status(fail, last_ok):
             "failed_since": fail.get("since") or fail.get("at"), "retry_after": fail.get("retry_after"),
             **({"last_ok": last_ok} if last_ok else {})}
 AI_URL = "https://api.anthropic.com/v1/messages"
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 AI_LANGS = ("ar",)                      # المنصة بالعربية فقط
 
 
@@ -3966,6 +3967,32 @@ def _claude(payload, key, beta=None, timeout=300):
     return r.json()
 
 
+def _report_key():
+    """مفتاح التقرير الذكي: OPENROUTER_API_KEY لنموذج من OpenRouter (معرّف فيه /)، وإلا ANTHROPIC_API_KEY. المهام الصغيرة على Claude."""
+    return os.environ.get(_report_key_name(), "").strip()
+
+
+def _report_key_name():
+    return "OPENROUTER_API_KEY" if "/" in AI_MODEL else "ANTHROPIC_API_KEY"
+
+
+def _openrouter(payload, key, beta=None, idle=900):
+    """طلب OpenRouter يُعاد بشكل رد Messages API الذي يقرؤه ai_pipeline: نص واحد، وسبب التوقف، والاستهلاك.
+    المفتاح في الترويسة وحدها، فلا يظهر في رسالة خطأ requests."""
+    r = requests.post(OPENROUTER_URL, json=payload, timeout=(30, idle),
+                      headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    if r.status_code >= 400:
+        raise ClaudeHTTPError(r.status_code, r.text)
+    j = r.json()
+    c = (j.get("choices") or [{}])[0]
+    u = j.get("usage") or {}
+    stop = {"stop": "end_turn", "length": "max_tokens"}.get(c.get("finish_reason"), c.get("finish_reason"))
+    return {"model": j.get("model"), "stop_reason": stop,
+            "content": [{"type": "text", "text": (c.get("message") or {}).get("content") or ""}],
+            "usage": {"input_tokens": u.get("prompt_tokens") or 0, "output_tokens": u.get("completion_tokens") or 0,
+                      "cache_read_input_tokens": (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0}}
+
+
 def _claude_stream(payload, key, beta=None, idle=300):
     """نفس _claude لكن بالبث (SSE): التقارير الطويلة لا تصطدم بمهلة كلية، والمهلة هنا بين دفعة وأخرى فقط.
     يعيد بناء الرسالة كاملة كما يعيدها الطلب العادي، فتُمرَّر كتلها كما هي في استكمال pause_turn."""
@@ -4297,14 +4324,17 @@ def ai_pipeline_report(data, prev, new_major):
     احتمالات الحكم وبحثه في سجل المختبر AI_LAB_LOG وحده. أي فشل يُرفع إلى main فيطبّق الإعادة والسقف اليومي،
     ويبقى آخر تقرير سليم معروضًا. لا يُكتب في OUTLOOK_LOG: التقييم المقفل يخص الصيغة القديمة."""
     import ai_pipeline as AP
-    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    key = _report_key()
+    openrouter = "/" in AI_MODEL
+    send = _openrouter if openrouter else _claude_stream
     now = dt.datetime.now(dt.timezone.utc)
     beta = "server-side-fallback-2026-07-01"          # مهارة claude-api: fallbacks "default" يحتاج هذه النسخة
     served = []
 
     def call(system, user):
-        payload = AP.judge_payload(system, user, AI_MODEL, AI_EFFORT, AI_SEARCHES)
-        resp = _claude_stream(payload, key, beta)
+        payload = (AP.openrouter_payload(system, user, AI_MODEL, AI_EFFORT) if openrouter
+                   else AP.judge_payload(system, user, AI_MODEL, AI_EFFORT, AI_SEARCHES))
+        resp = send(payload, key, beta)
         served.append(resp)
         for _ in range(3):                            # البحث قد يتوقف مؤقتًا (pause_turn): يُعاد الرد كما هو ويُكمَل
             if resp.get("stop_reason") != "pause_turn":
@@ -4312,7 +4342,7 @@ def ai_pipeline_report(data, prev, new_major):
             payload["messages"] = payload["messages"] + [{"role": "assistant", "content": resp["content"]}]
             if (resp.get("container") or {}).get("id"):   # تصفية البحث تعمل في حاوية: يُعاد معرّفها كي لا تضيع
                 payload["container"] = resp["container"]["id"]
-            resp = _claude_stream(payload, key, beta)
+            resp = send(payload, key, beta)
             served.append(resp)
         return resp
 
@@ -5076,14 +5106,14 @@ def main():
     failed_today = tries.get("failed", 0) if tries.get("day") == ny_day else 0
     wait_until = fail.get("retry_after") if fail.get("day") == ny_day else None
     off = os.environ.get("AI_REPORT") != "on"       # مغلق بقرار المالك (AI_MODE)، لا عطل
-    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    key = _report_key()
     if not off and fail.get("paused"):              # أُعيد فتح التقرير: عمر الفشل القديم يُقاس من الآن، لا من قبل الإغلاق
         fail["since"] = now_d.isoformat()
         fail.pop("paused")
     try:
         # F33/F34: التقرير مغلق أو بلا مفتاح؛ _AIWait يحفظ المعلّق. الإغلاق يُعلَن «off»، وغياب المفتاح فشل ظاهر
         if off or not key:
-            log("AI report: off (needs the ANTHROPIC_API_KEY secret and AI_MODE=on, or one manual run with ai_force=true and loop_minutes=0)")
+            log(f"AI report: off (needs the {_report_key_name()} secret and AI_MODE=on, or one manual run with ai_force=true and loop_minutes=0)")
             raise _AIWait()
         if not active and not forced and not due_daily:
             if holiday:
@@ -5121,7 +5151,7 @@ def main():
                                        **({"last_fail_at": fail.get("at"), "error": fail.get("error")} if fail else {})}
         elif not key:                                               # مفتوح بلا مفتاح: فشل ظاهر ولو لم يسبقه فشل
             status["sources"]["ai"] = {"ok": False, "state": "no_key", "checked": now,
-                                       "error": "ANTHROPIC_API_KEY missing while the AI report is on",
+                                       "error": f"{_report_key_name()} missing while the AI report is on",
                                        **({"last_ok": last_utc} if last_utc else {})}
         elif fail:                                                  # لم يُحاوَل في هذا التشغيل، والفشل السابق قائم: يبقى ظاهرًا
             status["sources"]["ai"] = _ai_fail_status(fail, last_utc)

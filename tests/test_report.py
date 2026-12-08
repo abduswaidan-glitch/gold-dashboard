@@ -81,7 +81,8 @@ def setup():
     sys.path.insert(0, tmp)
     for k in ("AI_FORCE", "FULL_REFRESH", "EXPERIMENT_MODEL", "AI_MODEL", "AI_EFFORT", "FJ_API_KEY"):
         os.environ.pop(k, None)
-    os.environ["ANTHROPIC_API_KEY"] = "test-key-not-real"      # مفتاح وهمي: لا طلب يخرج من هذا الاختبار
+    os.environ["ANTHROPIC_API_KEY"] = "test-key-not-real"
+    os.environ["OPENROUTER_API_KEY"] = "test-key-not-real"      # مفتاح وهمي: لا طلب يخرج من هذا الاختبار
     os.environ["AI_REPORT"] = "on"
     import requests
 
@@ -170,7 +171,7 @@ def run(F, t, reply=None, force=False):
         if isinstance(reply, BaseException):
             raise reply
         return copy.deepcopy(reply)
-    F._claude_stream = stream
+    F._claude_stream = F._openrouter = stream
     BASE[0] = "\n".join(open(p, encoding="utf-8").read() for p in PUBLISHED)
     F.main()
     status = json.load(open("status.json", encoding="utf-8"))
@@ -481,17 +482,18 @@ def test_schema(tmp, F):
     def stream(payload, key, beta=None, idle=300):
         seen.append((payload, beta))
         return copy.deepcopy(msg(good))
-    F._claude_stream = stream
+    F._openrouter = stream
     F.main()
     ai = (json.load(open("status.json", encoding="utf-8")).get("sources") or {}).get("ai") or {}
     check(len(seen) == 1 and ai.get("ok") is True, f"S8: one judge request and the report is written (requests {len(seen)}, status {ai})")
     payload, beta = seen[0] if seen else ({}, None)
-    fmt = (payload.get("output_config") or {}).get("format") or {}
-    check(fmt.get("type") == "json_schema" and fmt.get("schema") == AP.JUDGE_SCHEMA, "S8: the request carries the judge schema")
-    check(payload.get("fallbacks") == "default" and beta == "server-side-fallback-2026-07-01",
-          f"S8: fallbacks default with its beta header (beta {beta!r})")
-    check("tools" not in payload and payload.get("cache_control") == {"type": "ephemeral"},
-          "S8: the judge has no web search (AI_SEARCHES=0) and caches the data block")
+    fmt = payload.get("response_format") or {}
+    check(fmt.get("type") == "json_schema" and (fmt.get("json_schema") or {}).get("schema") == AP.JUDGE_SCHEMA,
+          "S8: the OpenRouter request carries the judge schema")
+    check(payload.get("model") == "moonshotai/kimi-k3.1-pro" and payload.get("provider") == {"require_parameters": True}
+          and (payload.get("reasoning") or {}).get("effort") == "medium",
+          f"S8: the owner's model on OpenRouter, only providers that keep the schema, medium reasoning ({payload.get('model')})")
+    check("tools" not in payload, "S8: the judge has no web search (AI_SEARCHES=0)")
     d = json.load(open("data.json", encoding="utf-8"))
     latest = d["ai"]["latest"]
     page = latest.get("page") or {}
@@ -514,7 +516,7 @@ def test_schema(tmp, F):
     CLOCK[0] = at(17, 14, 7)
     F.main()
     check(len(seen) == 1, f"S8: the next day's report is requested ({len(seen)})")
-    user = json.loads(seen[0][0]["messages"][0]["content"]) if seen else {}
+    user = json.loads(seen[0][0]["messages"][-1]["content"]) if seen else {}
     check(bool(user.get("data")) and "today" in user, "S8: the judge receives the platform data")
     page2 = json.load(open("data.json", encoding="utf-8"))["ai"]["latest"].get("page") or {}
     check(not any("لا تقرير سابق" in c for c in page2.get("changed") or []), "S8: the next report compares with the previous one (state carried)")
@@ -534,7 +536,11 @@ def test_pause_fallback(tmp, F):
         seen.append(copy.deepcopy(payload))
         return copy.deepcopy(paused if len(seen) == 1 else msg(good))
     F._claude_stream = stream
-    F.main()
+    model, F.AI_MODEL = F.AI_MODEL, "claude-opus-5-5"          # مسار Claude يبقى ممكنًا بـ AI_MODEL=claude-…
+    try:
+        F.main()
+    finally:
+        F.AI_MODEL = model
     check(len(seen) == 2 and seen[1]["messages"][-1] == {"role": "assistant", "content": paused["content"]}
           and seen[1].get("container") == "cntr_1" and "container" not in seen[0],
           f"pause: the paused reply is sent back unchanged with its container ({len(seen)} requests)")
@@ -561,8 +567,9 @@ def main():
         test_schema(tmp, F)
         test_pause_fallback(tmp, F)
         wf = open(os.path.join(ROOT, ".github/workflows/update.yml"), encoding="utf-8").read()
-        keys = [l.strip() for l in wf.splitlines() if l.strip().startswith(("ANTHROPIC_API_KEY:", "AI_REPORT:"))]
+        keys = [l.strip() for l in wf.splitlines() if l.strip().startswith(("ANTHROPIC_API_KEY:", "OPENROUTER_API_KEY:", "AI_REPORT:"))]
         check(keys == ["ANTHROPIC_API_KEY: ${{ github.event.inputs.dry_run != 'true' && secrets.ANTHROPIC_API_KEY || '' }}",
+                       "OPENROUTER_API_KEY: ${{ github.event.inputs.dry_run != 'true' && secrets.OPENROUTER_API_KEY || '' }}",
                        "AI_REPORT: ${{ (vars.AI_MODE == 'on' || (github.event_name == 'workflow_dispatch' && "
                        "github.event.inputs.ai_force == 'true' && github.event.inputs.loop_minutes == '0')) && 'on' || '' }}"],
               f"F33: the key reaches Haiku tasks; the AI report needs AI_MODE=on or one manual ai_force run ({keys})")
@@ -599,20 +606,20 @@ def main():
             os.environ["AI_REPORT"] = "on"
         check(n == 0 and ai.get("state") == "off" and (ai.get("last_fail_at") or "")[:16] == "2026-11-16T14:37",
               f"F33: a failed manual run stays visible after the next closed run ({ai})")
-        key = os.environ.pop("ANTHROPIC_API_KEY")
+        key = os.environ.pop("OPENROUTER_API_KEY")
         try:
             fresh(tmp, old)
             ai, st, n = run(F, at(16, 14, 7), None)
         finally:
-            os.environ["ANTHROPIC_API_KEY"] = key
+            os.environ["OPENROUTER_API_KEY"] = key
         check(n == 0 and ai.get("ok") is False and ai.get("state") == "no_key" and (st.get("ai_fail") or {}).get("since") == old["since"],
               f"F34: with AI_REPORT=on but no key, the cause shown is the missing key and the old failure is kept (requests {n}, status {ai})")
-        key = os.environ.pop("ANTHROPIC_API_KEY")
+        key = os.environ.pop("OPENROUTER_API_KEY")
         try:
             fresh(tmp)
             ai, st, n = run(F, at(16, 14, 7), None)
         finally:
-            os.environ["ANTHROPIC_API_KEY"] = key
+            os.environ["OPENROUTER_API_KEY"] = key
         check(n == 0 and ai.get("ok") is False and ai.get("state") == "no_key",
               f"F34: with AI_REPORT=on, no key and no earlier failure, the failure is still visible (requests {n}, status {ai})")
         check(NET == [], f"network: no HTTP request left the test ({len(NET)} attempted: {NET[:3]})")

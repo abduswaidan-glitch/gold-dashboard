@@ -12,6 +12,7 @@
 import ast
 import contextlib
 import io
+import json
 import os
 import re
 import sys
@@ -196,6 +197,37 @@ def main():
         os.environ.clear(); os.environ.update(env)
     check("gex tradytics: errors carry the status or the error type, never the key",
           errs == ["Tradytics GLD: HTTP 403", "Tradytics GLD: ConnectionError", "needs the TRADYTICS_API_KEY secret"], str(errs))
+
+    # OpenRouter (8 ديسمبر): ردّ Chat Completions يُقرأ بشكل Messages API، والقطع عند الحد يبقى قطعًا، والخطأ بلا المفتاح
+    okey = "sk-or-" + "y" * 30
+    class OR:
+        def __init__(self, code, body):
+            self.status_code, self._b, self.text = code, body, json.dumps(body) + " " + okey
+        def json(self):
+            return self._b
+    real_post, sent = F.requests.post, []
+    body = {"model": "moonshotai/kimi-k3.1-pro", "choices": [{"finish_reason": "stop", "message": {"content": "{\"a\":1}"}}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 3, "prompt_tokens_details": {"cached_tokens": 5}}}
+    try:
+        F.requests.post = lambda url, **k: sent.append((url, k["headers"])) or OR(200, body)
+        r = F._openrouter({"model": "x"}, okey)
+        body["choices"][0]["finish_reason"] = "length"
+        cut = F._openrouter({"model": "x"}, okey)
+        F.requests.post = lambda url, **k: OR(402, {"error": {"code": 402, "message": "Insufficient credits"}})
+        try:
+            F._openrouter({"model": "x"}, okey)
+            err = None
+        except F.ClaudeHTTPError as e:
+            err = e
+    finally:
+        F.requests.post = real_post
+    check("openrouter: reply read as a Messages API text block with usage, cache reads included",
+          r["stop_reason"] == "end_turn" and r["content"] == [{"type": "text", "text": "{\"a\":1}"}]
+          and r["usage"] == {"input_tokens": 7, "output_tokens": 3, "cache_read_input_tokens": 5}
+          and sent[0][0] == F.OPENROUTER_URL and sent[0][1]["Authorization"] == "Bearer " + okey, str(r))
+    check("openrouter: a reply cut at max_tokens is not end_turn", cut["stop_reason"] == "max_tokens", str(cut["stop_reason"]))
+    check("openrouter: an HTTP error keeps its status and never shows the key",
+          err is not None and err.status == 402 and okey not in str(err) and okey not in err.tag(), repr(err))
 
     print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'all checks passed'}")
     return 1 if FAILS else 0

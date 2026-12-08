@@ -163,6 +163,7 @@ bad = {
     "ar_word": judge_obj(flip="إن ارتفع العائد ثلاثة أسابيع"),
     "ar_word_prefixed": judge_obj(prob_reason="هبط بالمئة تقريبًا"),
     "en_word": judge_obj(prob_reason="up five percent"),
+    "ar_quarter_amount": judge_obj(prob_reason="ارتفع ربع نقطة"),
     "hidden_name": judge_obj(prob_reason="بحسب hidden_nowcasts"),
     "url": judge_obj(news=[{"date": "2026-12-04", "url": "javascript:x", "grade": 2, "fact": "x"}]),
     "no_drivers": judge_obj(drivers=[]),
@@ -173,6 +174,9 @@ for name, obj in bad.items():
 for stop in ("refusal", "max_tokens", "pause_turn"):
     o, e = ap.gate_judge(resp(judge_obj(), stop=stop), table, sections)
     check(o is None and e == [f"stop_reason={stop}"], f"gate_judge: stop_reason {stop} is rejected before parsing")
+for note in ("بيانات ربع سنوية", "تقرير ربع سنوي", "منذ الربع الماضي"):    # «ربع» اسم فترة لا عدد (8 ديسمبر)
+    o, e = ap.gate_judge(resp(judge_obj(data_audit=[{"id": "cot_contracts", "note": note}])), table, sections)
+    check(o is not None and not e, f"gate_judge: period word in «{note}» passes {e}")
 for aid in ("gld_options_gamma.as_of", "cot_contracts", "news[0]"):    # تاريخ أو قسم أو خبر: ليست أرقامًا في الجدول
     o, e = ap.gate_judge(resp(judge_obj(data_audit=[{"id": aid, "note": "ملاحظة"}])), table, sections)
     check(o is not None and not e, f"gate_judge: data_audit id {aid} under a public section passes {e}")
@@ -200,6 +204,14 @@ out, e, n = ap.run_judge(fake([resp(bad["sum"]), resp(judge_obj())]), "sys", "U"
 check(out is not None and n == 2 and "probabilities:sum=102" in calls[1] and calls[1].startswith("U"),
       "run_judge: one retry names the failed check, as a fresh request")
 calls.clear()
+sec = next(k for k in table if "." in k).split(".")[0]
+full = [k for k in table if k.startswith((sec + ".", sec + "["))][:3]
+by_sec = judge_obj()
+by_sec["drivers"][0]["evidence_ids"] = [sec]
+out, e, n = ap.run_judge(fake([resp(by_sec), resp(judge_obj())]), "sys", "U", table, sections)
+check(out is not None and n == 2 and f"{sec} -> {', '.join(full)}" in calls[1] and "a section key is not an id" in calls[1],
+      "run_judge: a bare section key in the evidence is named on retry with full ids from the table")
+calls.clear()
 out, e, n = ap.run_judge(fake([resp(bad["sum"])]), "sys", "U", table, sections)
 check(out is None and n == 2 and len(calls) == 2 and e, "run_judge: never more than two paid calls in one run")
 calls.clear()
@@ -216,6 +228,14 @@ check(st_bad["stage"] == "gate_judge" and lab_bad["judge"] is None and [r["attem
 calls.clear()
 out, e, n = ap.run_judge(fake([resp(judge_obj())]), "sys", "U", table, sections)
 check(out is not None and n == 1, "run_judge: no retry when the first output passes")
+# الحكم يرى الملخص: مسار نصي في قسم عام دليل مقبول، ومسار في الحزمة المخفية مرفوض (8 ديسمبر)
+for ev, ok in (("futures_positioning.oi_daily_reads[1].read", True), ("hidden_nowcasts.cot_managed_money.est", False)):
+    calls.clear()
+    jo = judge_obj()
+    jo["drivers"][1]["evidence_ids"] = ["cot_contracts.managed_money.net", ev]
+    _, _, st_ev = ap.run(g, rows, TODAY, fake([resp(jo)]), "claude-opus-5-5",
+                         now_utc=dt.datetime(2026, 12, 5, 14, tzinfo=dt.timezone.utc))
+    check((st_ev["stage"] != "gate_judge") == ok, f"run: evidence {ev} {'passes' if ok else 'is rejected'} ({st_ev['stage']})")
 
 # ---------------------------------------------------------------- القالب والبوابة النهائية والملء
 
@@ -287,6 +307,12 @@ check([t["name"] for t in jp["tools"]] == ["web_search"] and jp["cache_control"]
       "judge payload: search only when searches > 0, and the data block is cached")
 jp0 = ap.judge_payload("s", "u", "claude-opus-5-5", "xhigh", 0)
 check("tools" not in jp0 and jp0["cache_control"] == {"type": "ephemeral"}, "judge payload: zero searches sends no search tool")
+op = ap.openrouter_payload("s", "u", "moonshotai/kimi-k3.1-pro", "medium")
+check(op["response_format"]["json_schema"]["schema"] is ap.JUDGE_SCHEMA and op["response_format"]["json_schema"]["strict"] is True
+      and op["provider"] == {"require_parameters": True} and "tools" not in op
+      and op["messages"] == [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+      and op["reasoning"] == {"effort": "medium", "exclude": True},
+      "OpenRouter payload: same schema, strict, only providers that keep it, no tools, system then user, medium reasoning")
 wp = ap.writer_model_payload(judge_obj(), ext)
 check(wp["model"] == "claude-sonnet-5-5" and wp["output_config"]["effort"] == "low" and "tools" not in wp
       and "thinking" not in wp, "writer payload: Sonnet 5.5, adaptive at low effort, no tools")

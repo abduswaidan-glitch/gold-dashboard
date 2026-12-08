@@ -68,7 +68,9 @@ Rules:
 - data_audit: add what you find beyond the code's audit (an input you doubt, and why), each tied to an id.
 - drivers: rank the drivers by the weight you give them for the next 14 calendar days. Name each by its section key from
   the data table, tie it to the ids of its evidence (a table id, or news[i] for your i-th news item), and mark whether it
-  rests on an official number or an early estimate. A grade-3 news item may not be the top driver's only evidence.
+  rests on an official number or an early estimate. An evidence id is a full id copied exactly from the data table, a
+  section key followed by its field (us_10y_real_yield_tips_pct.value, central_banks.change_1m_t); a bare section key
+  such as us_10y_real_yield_tips_pct is not an id and fails the check. A grade-3 news item may not be the top driver's only evidence.
 - probabilities: your reading of up / flat / down for the close 14 calendar days after today's close (flat = within
   ±2%). Integers that sum to exactly 100. In one sentence, say why they differ from the base rate, or that they equal it.
 - flip: in words, the condition that would change your reading.
@@ -282,9 +284,15 @@ GONE_TEXT = re.compile(
 _HIDDEN_NAMES = re.compile(r"hidden_|nowcast|correlation pack", re.IGNORECASE)
 
 
+# «ربع» اسمَ فترة لا عددًا («ربع سنوي»، «الربع الماضي»): يُستثنى من كلمات الأعداد (8 ديسمبر)
+_PERIOD_QUARTER = re.compile(r"(?<!\w)(?:[وفبل])?(?:ال)?ربع(?=\s+(?:سنوي|سنوية|الحالي|الماضي|السابق|الأخير|المقبل|القادم|"
+                             r"الأول|الثاني|الثالث|الرابع)(?!\w))")
+
+
 def numberish(text):
     """أول رقم أو كلمة عدد في النص، أو None."""
-    m = _DIGITS.search(text or "") or NUMBER_WORDS.search(text or "")
+    text = _PERIOD_QUARTER.sub("", text or "")
+    m = _DIGITS.search(text) or NUMBER_WORDS.search(text)
     return m.group(0) if m else None
 
 
@@ -353,19 +361,38 @@ def gate_judge(resp, table, sections):
     return (out if not errs else None), errs
 
 
+def _evidence_hint(resp, table):
+    """لملاحظة الإعادة (8 ديسمبر، Kimi وضع أسماء أقسام): أدلة المحرّكات المرفوضة، ولكل منها معرّفات كاملة من الجدول.
+    معرّفات فقط، لا قيم."""
+    text, _ = judge_text(resp)
+    try:
+        out = json.loads(text or "")
+    except ValueError:
+        return ""
+    bad = []
+    for d in (out.get("drivers") or []) if isinstance(out, dict) else []:
+        bad += [e for e in d.get("evidence_ids") or []
+                if isinstance(e, str) and e not in table and not e.startswith("news[") and e not in bad]
+    ex = [f"{b} -> " + (", ".join([k for k in table if k.startswith((b + ".", b + "["))][:3]) or "not in the data table")
+          for b in bad[:6]]
+    return (" Rejected evidence ids (a section key is not an id; copy full ids from the data table): " + "; ".join(ex) + "."
+            if ex else "")
+
+
 def run_judge(call, system, user, table, sections, rejected=None):
-    """طلب الحكم، وإعادة واحدة فقط إن فشلت البوابة (طلب جديد بالإعداد نفسه وسطر يسمّي الفحص الفاشل، لا إعادة لرد
+    """طلب الحكم، وإعادة واحدة فقط إن فشلت البوابة (طلب جديد بالإعداد نفسه وسطر يسمّي الفحص الفاشل والأدلة المرفوضة، لا إعادة لرد
     النموذج، فلا تُمرَّر كتل thinking). كل طلب يُحسب من سقف AI_RETRY_MAX اليومي عند المستدعي: يعيد عدد الطلبات.
     rejected (قائمة اختيارية): يُضاف إليها لكل محاولة مرفوضة فحوصها الفاشلة ومخرج الحكم، لسجل المختبر وحده."""
     errs, calls = [], 0
     for attempt in range(2):
         note = "" if attempt == 0 else ("\n\nYour previous output failed these checks: " + ", ".join(errs)
-                                        + ". Return a corrected JSON object.")
+                                        + "." + hint + " Return a corrected JSON object.")
         resp = call(system, user + note)
         calls += 1
         out, errs = gate_judge(resp, table, sections)
         if out is not None:
             return out, [], calls
+        hint = _evidence_hint(resp, table)
         if rejected is not None:     # مدفوع ومرفوض: يُحفظ ليُفحص التزامه بالتعليمات بعد التشغيل
             text = "".join(b.get("text", "") for b in (resp or {}).get("content") or [] if b.get("type") == "text")
             try:
@@ -563,6 +590,16 @@ def judge_payload(system, user, model, effort, max_searches, max_tokens=64000):
     return p
 
 
+def openrouter_payload(system, user, model, effort, max_tokens=64000):
+    """طلب الحكم نفسه بصيغة OpenRouter (Chat Completions) لنموذج يختاره عبدو (8 ديسمبر): المخطط نفسه عبر response_format،
+    وrequire_parameters كي لا يُوجَّه الطلب إلى مزوّد يُسقط المخطط. بلا بحث. التفكير effort، ولا يُعاد نصه (exclude)."""
+    return {"model": model, "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "response_format": {"type": "json_schema", "json_schema": {"name": "judge", "strict": True, "schema": JUDGE_SCHEMA}},
+            "reasoning": {"effort": effort, "exclude": True},
+            "provider": {"require_parameters": True}}
+
+
 def writer_model_payload(judge, table, max_tokens=16000):
     """شكل طلب الكاتب إن قرر عبدو كاتبًا من نموذج (مهارة claude-api: Sonnet 5.5 يرفض thinking disabled، فـ adaptive
     عند effort=low، بلا أدوات، مع fallbacks "default"). لا يُرسل في هذا الفرع."""
@@ -590,7 +627,10 @@ def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searc
     user = json.dumps({"today": today.isoformat(), "data": digest, "code_audit": audit, "base_rate_14d": base},
                       ensure_ascii=False)
     rejected = []
-    judge, errs, calls = run_judge(call, system, user, table, sections, rejected)
+    # الحكم يرى الملخص لا الجدول: دليل السبب أي مسار موجود في قسم عام، رقمًا أو نصًّا (قراءة oi_daily_reads[i].read مثلًا)؛
+    # المعرّفات لا تُعرض في الصفحة، والحزمة المخفية خارج الأقسام (8 ديسمبر)
+    leaves = {p: {} for sec in sections for p, _, _ in _leaves(digest[sec], sec, None)}
+    judge, errs, calls = run_judge(call, system, user, {**leaves, **table}, sections, rejected)
     stamp = (now_utc or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
     lab = {"date": today.isoformat(), "generated_utc": stamp, "model": model, "fingerprint": fp, "writer": AI_WRITER,
            "judge_calls": calls, "baseline": base, "gate_judge": errs, "judge": judge, "rejected": rejected}
