@@ -547,6 +547,7 @@ def test_gex_spot(tmp, F):
         check((g["zero_note"] or {}).get("kind") == "unavailable" and g["fields"]["profile"] == "other session",
               f"gex: a profile of another session is not evidence ({g.get('zero_note')})")
         # 8) حقل أساسي مفقود: فشل بتشخيص الحالات فقط
+        state["prof"] = prof_pos
         state["body"] = copy.deepcopy(base)
         state["body"].pop("total")
         try:
@@ -569,8 +570,18 @@ def test_gex_spot(tmp, F):
         check(len(probe) == 1 and any("GEX probe session 2026-12-08" in x and "flip=null" in x for x in LOGS),
               f"gex dry run: the stored session is re-checked by date and its flip state logged ({len(probe)} probe calls)")
         del calls[:]
-        F.fetch_gex()
+        g = F.fetch_gex()["gex"]
         check(not [c for c in calls if "date" in c[1]], "gex: no probe call outside a dry run")
+        # 10) المنحنى مرة لكل جلسة: لقطة محفوظة للجلسة نفسها بمنحناها تُغني عن طلب جديد
+        shutil.copy("data.json", "data.json.bak")
+        dj = json.load(open("data.json", encoding="utf-8"))
+        dj["gex"] = g
+        json.dump(dj, open("data.json", "w", encoding="utf-8"))
+        del calls[:]
+        g2 = F.fetch_gex()["gex"]
+        shutil.move("data.json.bak", "data.json")
+        check(not [c for c in calls if c[0].endswith("/profile")] and g2["zero_note"] == g["zero_note"] and g2["fields"]["profile"] == "ok",
+              f"gex: the profile of a stored same-session snapshot is reused, no second request ({len(calls)} calls)")
     finally:
         F.requests.get = get
         os.environ.pop("DRY_RUN", None)

@@ -2722,7 +2722,14 @@ def fetch_gex():
     log(f"GEX spot: provider {provider_state}; using {spot_src} of session {spot_date}")
     rows = [x for x in d["rows"] if isinstance(x, dict) and num(x.get("strike")) and num(x.get("call")) is not None
             and num(x.get("put")) is not None]
-    prof = gex_profile(key, session, S)
+    # الخطة المجانية تعطي الجلسة السابقة: لقطتها لا تتغير خلال اليوم، فالمنحنى يُطلب مرة لكل جلسة جديدة (حد 50 طلبًا يوميًا)
+    prev = load(OUT, {}).get("gex") or {}
+    gp = prev.get("gamma_profile") if (prev.get("market") or {}).get("session") == session else None
+    if gp and gp.get("points"):
+        prof = {"state": "ok", "fields": {"reused": "ok"}, "session_match": True, "n_points": len(gp["points"]), **gp}
+        log("GEX profile: reused from the stored snapshot of the same session (no request)")
+    else:
+        prof = gex_profile(key, session, S)
     pf = prof.get("fields") or {}
     log(f"GEX profile: {prof['state']}" + (f"; fields {_fields_text(pf)}; points {prof.get('n_points')}; same session "
                                           f"{'yes' if prof.get('session_match') else 'no'}; sign {prof.get('sign')}; "
