@@ -1720,11 +1720,25 @@ const gexMk = g => { const m = (g || {}).market;
   return g && g.asof ? `${'وقت الجلب'} ${fStamp.format(new Date(g.asof))}` : ''; };
 /* gex.stale (fetch_gold.gex_stale): the snapshot missed 2+ weekdays, so every GEX number, "live" included, is from that session */
 const gexStale = g => (g || {}).stale ? `<span class="fresh stale">${'GEX متوقف: آخر لقطة من جلسة'} ${fDay.format(toDate(g.stale.session))}</span>` : '';
+/* state of each GEX indicator (fetch_gold g.fields), so a successful fetch never reads as "every level available" */
+const GEX_FIELD_AR = {total: 'Net GEX', spot: 'سعر GLD', call_wall: 'Call Wall', put_wall: 'Put Wall', zero_gamma: 'Zero Gamma',
+  max_pain: 'Max Pain', major_positive: 'أكبر Gamma موجب', major_negative: 'أكبر Gamma سالب', strikes: 'التوزيع حسب سعر التنفيذ', profile: 'منحنى Gamma'};
+const gexState = v => ({ok: ['متوفر', 'up'], missing: ['مفقود من الرد', 'down'], null: ['فارغ في الرد', 'down'], invalid: ['قيمة غير صالحة', 'down'],
+  partial: ['جزئي', 'orange'], levels: ['من مستويات Tradytics', 'up'], profile: ['من منحنى Tradytics', 'up'], profile_computed: ['محسوب من المنحنى', 'up'],
+  none_within_grid: ['لا انقلاب ضمن ±5%', 'orange'], unavailable: ['غير متاح', 'down'], 'other session': ['جلسة أخرى', 'down']}[v]
+  || (/from the GLD close/.test(v) ? ['من إغلاق GLD الرسمي', 'orange'] : [v, 'down']));
+function gexFieldsHTML(g){
+  const f = g.fields;
+  if (!f) return '';
+  return `<div class="tablebox"><table><thead><tr><th>${'المؤشر'}</th><th>${'الحالة في آخر لقطة'}</th></tr></thead><tbody>${
+    Object.entries(f).map(([k, v]) => { const [t, c] = gexState(v); return `<tr><td>${GEX_FIELD_AR[k] || esc(k)}</td><td class="${c}">${esc(t)}</td></tr>`; }).join('')
+  }</tbody></table></div>`;
+}
 R.gex = () => {
   const g = DATA.gex;
   let h = head('GEX على GLD: مستويات Gamma',
     'Net GEX وZero Gamma والـ Walls محسوبة من سلسلة خيارات GLD.',
-    ['Tradytics', g && g.asof ? `${'بيانات السوق'}: ${gexMk(g)}` : ''], 'gex', g && g.asof ? fresh((g.market || {}).session || g.asof.slice(0, 10), 4) : '');
+    ['Tradytics', g && g.asof ? `${'بيانات السوق'}: ${gexMk(g)}` : '', g && g.asof && (g.market || {}).session ? `${'وقت الجلب'}: ${fStamp.format(new Date(g.asof))}` : ''], 'gex', g && g.asof ? fresh((g.market || {}).session || g.asof.slice(0, 10), 4) : '');
   h += about('gex', ABOUT.gex());
   if (!g || !g.spot) return h + noData();
   const r = g.gc_ratio, lvl = v => v == null ? '—' : `${r ? USD(v * r) : USD(v)}`, gld = v => v == null ? '' : `GLD ${bd(nf2.format(v))}`;
@@ -1732,14 +1746,23 @@ R.gex = () => {
   const lv = g.live || {}, liveT = lv.total_m != null ? lv.total_m : null, tm = s => s ? fStamp.format(new Date(s)) : '';
   if (g.stale) h += `<p class="warn">${gexStale(g)} ${'مصدر GEX يفشل منذ تلك الجلسة. كل الأرقام هنا، ومنها Net GEX «الحي»، محسوبة من تلك اللقطة القديمة، لا من مراكز اليوم.'}</p>`;
   const fig = (label, v, sub, c = '') => `<div class="fig"><h3>${label}</h3><div class="v ${c}">${v}</div><div class="sub">${sub}</div></div>`;
+  /* price source and its date (11 Dec 2026): the provider's spot, or the official GLD close of the snapshot's own session */
+  const spotSrc = g.spot_src === 'gld_close' ? `${'السعر: إغلاق GLD الرسمي'} ${fDay.format(toDate(g.spot_date))}`
+    : g.spot_src === 'tradytics' ? `${'السعر: Tradytics'} ${g.spot_date ? fDay.format(toDate(g.spot_date)) : ''}` : `${'مصدر السعر غير مسجَّل'}`;
+  /* Zero Gamma: "no flip" only with evidence, i.e. the gamma profile keeps one sign over its whole grid */
+  const zn = g.zero_note || {}, zSrc = {levels: 'Tradytics', profile: 'منحنى Gamma من Tradytics', profile_computed: 'محسوب من منحنى Gamma'};
+  const zeroSub = g.zero_all != null ? `${gld(g.zero_all)}${zSrc[g.zero_src] ? ` · ${zSrc[g.zero_src]}` : ''}`
+    : zn.kind === 'none_within_grid' ? `${'لا انقلاب ضمن ±5%: منحنى Gamma'} ${zn.sign === 'positive' ? 'موجب' : 'سالب'} ${'في كل نقاطه'} (${bd(nf0.format(zn.points))})`
+    : `${'غير متاح'}${zn.kind === 'unavailable' ? ` · ${'المزوّد لم يرسله ولا منحنى للتحقق'}` : ''}`;
   h += `<div class="figs">
     ${liveT != null ? fig('Net GEX عند سعر GC الحي', mUSD(liveT), `GC ${bd(nf1.format(lv.price_gc))} · ${tm(lv.utc)}${g.stale ? ` · ${'من لقطة'} ${fDay.format(toDate(g.stale.session))}` : ''}`, cls(liveT)) : ''}
-    ${fig('Net GEX (لقطة GLD)', mUSD(g.total_m), `${'عند سعر GLD'} ${bd(nf2.format(g.spot))} · ${gexMk(g)}`, cls(g.total_m))}
+    ${fig('Net GEX (لقطة GLD)', mUSD(g.total_m), `${'عند سعر GLD'} ${bd(nf2.format(g.spot))} · ${spotSrc} · ${gexMk(g)}`, cls(g.total_m))}
     ${fig('السعر الحالي ≈ GC', lv.price_gc ? USD(lv.price_gc) : lvl(g.spot), lv.s_gld ? `GLD ≈ ${bd(nf2.format(lv.s_gld))}` : gld(g.spot))}
-    ${fig('Zero Gamma (كل الاستحقاقات)', lvl(g.zero_all), g.zero_all == null ? 'لا يوجد انقلاب قريب' : gld(g.zero_all))}
-    ${g.near_exp ? fig(`${'Zero Gamma (أقرب استحقاق)'}`, lvl(g.zero_near), `${g.zero_near == null ? 'لا يوجد انقلاب قريب' : gld(g.zero_near)} · ${fDay.format(toDate(g.near_exp))}`) : ''}
+    ${fig('Zero Gamma (كل الاستحقاقات)', lvl(g.zero_all), zeroSub)}
+    ${g.near_exp ? fig(`${'Zero Gamma (أقرب استحقاق)'}`, lvl(g.zero_near), `${g.zero_near == null ? 'غير متاح' : gld(g.zero_near)} · ${fDay.format(toDate(g.near_exp))}`) : ''}
     ${fig('Call Wall', lvl(g.call_wall), gld(g.call_wall))}
     ${fig('Put Wall', lvl(g.put_wall), gld(g.put_wall))}</div>`;
+  h += gexFieldsHTML(g);
   const st = g.strikes || [];
   if (st.length > 2){
     const W = 640, H = 240, T = 10, B = 10, n = st.length, cw = W / n;
@@ -1766,7 +1789,7 @@ R.gex = () => {
   if (hist.length) h += `<h3 class="rv-title">${'سجل المستويات اليومي'}</h3>
     <div class="tablebox"><table data-hm="3,7"><thead><tr><th>${'التاريخ'}</th><th class="n">${'السعر ≈ GC'}</th><th class="n">Zero Gamma</th><th class="n">${'Zero Gamma قريب'}</th><th class="n">Put Wall</th><th class="n">Call Wall</th><th class="n">Net GEX</th></tr></thead><tbody>
     ${hist.map(x => { const rr = x.gc_ratio || r, f = v => v == null ? '—' : bd(nf0.format(v * (rr || 1)));
-      return `<tr><td>${fDay.format(toDate(x.d))}</td><td class="n">${f(x.spot)}</td><td class="n">${f(x.zero_all)}</td><td class="n">${f(x.zero_near)}</td><td class="n">${f(x.put_wall)}</td><td class="n">${f(x.call_wall)}</td><td class="n ${cls(x.total_m)}">${mUSD(x.total_m)}</td></tr>`; }).join('')}</tbody></table></div>`;
+      return `<tr><td title="${x.fetched ? `${'وقت الجلب'} ${fStamp.format(new Date(x.fetched))}` : ''}">${fDay.format(toDate(x.d))}${x.fetched ? '' : ` <small class="muted">${'(تاريخ الجلب)'}</small>`}</td><td class="n">${f(x.spot)}</td><td class="n">${f(x.zero_all)}</td><td class="n">${f(x.zero_near)}</td><td class="n">${f(x.put_wall)}</td><td class="n">${f(x.call_wall)}</td><td class="n ${cls(x.total_m)}">${mUSD(x.total_m)}</td></tr>`; }).join('')}</tbody></table></div>`;
   return h;
 };
 
