@@ -937,7 +937,7 @@ def sge_series():
     for d in sorted(hist)[:-800]:
         del hist[d]
     save(SGE_HIST, hist)
-    return {d: v.get("pm") or v.get("am") for d, v in hist.items() if v.get("pm") or v.get("am")}
+    return {d: v for d, v in hist.items() if v.get("pm") or v.get("am")}
 
 
 def fx_usdcny():
@@ -958,6 +958,102 @@ def value_on_or_before(table, d, max_days=4):
     return None
 
 
+# 11 ديسمبر (قرار Abdu): المقياسان كانا يقارنان سعرين من ساعتين مختلفتين، فدخلت حركة الذهب بينهما في الفرق.
+# قياس على 2024-07..2026-12: ارتباط العلاوة القديمة بحركة GC من المزاد حتى 15:00 لندن −0.84، والمتزامنة +0.07.
+# صار كل مقياس يقارن السعرين في الدقيقة نفسها. السلسلتان القديمتان تبقيان في البيانات حتى 25 ديسمبر للمقارنة ثم تُحذفان.
+GC_60M = os.path.join("data", "gc_60m.csv")
+LONDON = ZoneInfo("Europe/London")
+SGE_AUCTION_UTC = {"pm": (6, 15), "am": (2, 15)}   # المزاد يبدأ 14:15 و10:15 بكين (بلا توقيت صيفي)؛ السعر يتحدد بعد دقائق
+BASIS_DAYS = 5                                      # الفرق بين GC والفوري: وسيط آخر 5 قراءات متزامنة سابقة (يمتص شمعة شاذة وانتقال العقد)
+OZ_G = 31.1034768
+
+
+def gc_hourly():
+    """شموع GC الساعية (Yahoo يعطي سنتين بفاصل ساعة)، تتراكم في data/gc_60m.csv. للتاريخ قبل أن تتراكم شموع 5 دقائق."""
+    stored = _load_bars(GC_60M)
+    try:
+        new = yahoo_bars("GC=F", "730d" if len(stored) < 5000 else "60d", "60m")
+        stored.update({b[0]: b for b in new})
+        _save_bars(GC_60M, stored)
+    except Exception as e:
+        log("GC hourly bars failed, using stored:", _err(e))
+    return stored
+
+
+def gc_price_at(ts, m5, h1):
+    """سعر GC عند لحظة ts (ثوانٍ UTC) ومصدره. أولًا شمعة 5 دقائق: إغلاق التي تنتهي عند ts أو افتتاح التي تبدأ عنده.
+    وإلا الشمعة الساعية التي تحويه: عند رأس الساعة إغلاق السابقة أو افتتاح التالية، وفي داخلها تقدير خطي
+    بين افتتاحها وإغلاقها (خطؤه عند 06:15 على 67 يومًا قيست بالشمعتين: وسيط 3.5 دولار، والعُشر الأعلى 9.3)."""
+    b = m5.get(ts - 300)
+    if b:
+        return b[4], "5m"
+    b = m5.get(ts)
+    if b:
+        return b[1], "5m"
+    hs = ts - ts % 3600
+    if ts == hs:
+        b = h1.get(hs - 3600)
+        if b:
+            return b[4], "1h"
+        b = h1.get(hs)
+        return (b[1], "1h") if b else (None, None)
+    b = h1.get(hs)
+    if b:
+        f = (ts - hs) / 3600
+        return b[1] + f * (b[4] - b[1]), "1h"
+    return None, None
+
+
+def _utc_ts(day, hhmm, tz):
+    return int(dt.datetime.combine(dt.date.fromisoformat(day), dt.time(*hhmm), tz).timestamp())
+
+
+def _before(table, d, max_days=6):
+    """أحدث قيمة قبل اليوم d (لا يومه)، خلال max_days."""
+    x = dt.date.fromisoformat(d)
+    for k in range(1, max_days + 1):
+        y = (x - dt.timedelta(days=k)).isoformat()
+        if y in table:
+            return table[y]
+    return None
+
+
+def synced_efp(pm, m5, h1, cut):
+    """فرق COMEX عن لندن في الدقيقة نفسها: GC عند 15:00 لندن − LBMA PM. أيام عطل لندن تُستبعد: أرشيف GLD
+    يكرر فيها سعر اليوم السابق (31 أغسطس 2026 وعيد الفصح 2025 مثلًا)، فيظهر فرق وهمي."""
+    rows, prev = [], None
+    for d in sorted(pm):
+        v, same = pm[d], prev is not None and pm[d] == prev
+        prev = v
+        if d < cut or same:
+            continue
+        g, src = gc_price_at(_utc_ts(d, (15, 0), LONDON), m5, h1)
+        if g:
+            rows.append([d, round(g - v, 2), round(g, 2), round(v, 2), src])
+    return rows
+
+
+def synced_premium(sge, fx, efp_rows, m5, h1, cut):
+    """علاوة شنغهاي في دقيقة المزاد: SHAU محوَّلًا بصرف ECB لليوم السابق − (GC عند بدء المزاد − وسيط آخر 5 فروق
+    متزامنة بين GC والفوري قبل اليوم). كل ما فيها معروف قبل المزاد. المسائي أولًا، والصباحي إن غاب."""
+    efp_days = [r[0] for r in efp_rows]
+    efp_val = {r[0]: r[1] for r in efp_rows}
+    rows = []
+    for d in sorted(sge):
+        if d < cut:
+            continue
+        kind = "pm" if sge[d].get("pm") else "am"
+        g, src = gc_price_at(_utc_ts(d, SGE_AUCTION_UTC[kind], dt.timezone.utc), m5, h1)
+        prior = [efp_val[x] for x in efp_days if x < d][-BASIS_DAYS:]
+        rate = _before(fx, d)
+        if not g or len(prior) < 3 or not rate:
+            continue
+        spot = g - statistics.median(prior)
+        usd = sge[d][kind] * OZ_G / rate
+        rows.append([d, round(usd - spot, 2), round(usd, 2), round(spot, 2), src + ("" if kind == "pm" else "-am")])
+    return rows
+
+
 def fetch_physical():
     errors, out = [], {}
     try:
@@ -974,29 +1070,43 @@ def fetch_physical():
         if not pm:
             raise RuntimeError(f"London price unavailable (LBMA: {str(e)[:120]}; GLD-derived: empty)")
     cut = (dt.date.today() - dt.timedelta(days=730)).isoformat()
+    legacy_cut = (dt.date.today() - dt.timedelta(days=60)).isoformat()
+    m5, h1 = _load_5m(), gc_hourly()
+    out["method"] = {"efp": "GC at 15:00 London − LBMA PM, same minute", "since": "2026-12-11",
+                     "sh": "SHAU (prior-day ECB USD/CNY) − (GC at auction start − median of last 5 synced EFP)"}
     try:
-        gc = yahoo_series("GC=F")
-        efp = []
-        for d in sorted(gc):
-            if d >= cut and d in pm:
-                efp.append([d, round(gc[d] - pm[d], 2), round(gc[d], 2), round(pm[d], 2)])
+        efp = synced_efp(pm, m5, h1, cut)
+        if not efp:
+            raise RuntimeError("no synchronized GC price (5m or 1h bars)")
         out["efp"] = efp
-        log(f"EFP ok: {len(efp)} days, latest {efp[-1][0] if efp else '-'}")
+        log(f"EFP (synced) ok: {len(efp)} days, latest {efp[-1][0]} via {efp[-1][4]}")
     except Exception as e:
         errors.append(f"EFP: {e}")
         log("EFP FAILED:", e)
     try:
+        gc = yahoo_series("GC=F")
+        out["efp_legacy"] = [[d, round(gc[d] - pm[d], 2)] for d in sorted(gc) if d >= legacy_cut and d in pm]
+    except Exception as e:
+        log("EFP legacy (comparison only) failed:", _err(e))
+    try:
         sge = sge_series()
         fx = fx_usdcny()
-        prem = []
+        if out.get("efp"):
+            prem = synced_premium(sge, fx, out["efp"], m5, h1, cut)
+            if prem:
+                out["sh"] = prem
+                log(f"Shanghai premium (synced) ok: {len(prem)} days, latest {prem[-1][0]} via {prem[-1][4]}")
+            else:
+                errors.append("SGE: no synchronized day")
+        else:
+            errors.append("SGE: needs the synchronized EFP for the futures-spot basis")
+        legacy = []
         for d in sorted(sge):
-            ref = am.get(d) or pm.get(d)
-            rate = value_on_or_before(fx, d)
-            if d >= cut and ref and rate:
-                usd = sge[d] * 31.1034768 / rate
-                prem.append([d, round(usd - ref, 2), round(usd, 2), round(ref, 2)])
-        out["sh"] = prem
-        log(f"Shanghai premium ok: {len(prem)} days, latest {prem[-1][0] if prem else '-'}")
+            ref, rate = am.get(d) or pm.get(d), value_on_or_before(fx, d)
+            v = sge[d].get("pm") or sge[d].get("am")
+            if d >= legacy_cut and ref and rate:
+                legacy.append([d, round(v * OZ_G / rate - ref, 2)])
+        out["sh_legacy"] = legacy
     except Exception as e:
         errors.append(f"SGE: {e}")
         log("Shanghai premium FAILED:", e)
@@ -1035,9 +1145,13 @@ RTH = ((8, 20), (13, 30))    # جلسة COMEX النهارية بتوقيت ني
 
 
 def yahoo_5m(symbol="GC=F", rng="60d"):
+    return yahoo_bars(symbol, rng, "5m")
+
+
+def yahoo_bars(symbol, rng, interval):
     errors = []
     for host in ("query1", "query2"):
-        url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{symbol}?range={rng}&interval=5m"
+        url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{symbol}?range={rng}&interval={interval}"
         try:
             res = browser_get(url, headers={"Accept": "application/json"}).json()["chart"]["result"][0]
             q = res["indicators"]["quote"][0]
@@ -1046,13 +1160,21 @@ def yahoo_5m(symbol="GC=F", rng="60d"):
                     if c and h and lo and o]
         except Exception as e:
             errors.append(f"{host}: {str(e)[:80]}")
-    raise RuntimeError(f"Yahoo {symbol} 5m: " + " | ".join(errors))
+    raise RuntimeError(f"Yahoo {symbol} {interval}: " + " | ".join(errors))
 
 
 def _load_5m():
+    return _load_bars(GC_5M)
+
+
+def _save_5m(bars):
+    _save_bars(GC_5M, bars)
+
+
+def _load_bars(path):
     out = {}
     try:
-        with open(GC_5M, encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             for row in csv.reader(f):
                 if row and row[0].isdigit():
                     out[int(row[0])] = (int(row[0]), *map(float, row[1:5]), int(float(row[5])))
@@ -1061,10 +1183,10 @@ def _load_5m():
     return out
 
 
-def _save_5m(bars):
-    folder = os.path.dirname(GC_5M)
+def _save_bars(path, bars):
+    folder = os.path.dirname(path)
     os.makedirs(folder, exist_ok=True)
-    with open(GC_5M, "w", encoding="utf-8", newline="") as f:
+    with open(path, "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
         w.writerow(["ts", "open", "high", "low", "close", "volume"])
         for b in sorted(bars.values()):
@@ -3667,7 +3789,8 @@ def ai_digest(d):
         if rows:
             vals = [r[1] for r in rows[-250:]]
             g[label] = {"date": rows[-1][0], "value": rows[-1][1], "avg_5d": round(sum(r[1] for r in rows[-5:]) / min(5, len(rows)), 2),
-                        "percentile_1y": round(sum(1 for v in vals if v <= rows[-1][1]) / len(vals) * 100)}
+                        "percentile_1y": round(sum(1 for v in vals if v <= rows[-1][1]) / len(vals) * 100),
+                        **({"method": (ph.get("method") or {})[key]} if (ph.get("method") or {}).get(key) else {})}
     pr = load(PRICES_OUT, {})
     dly = pr.get("daily") or []
     if dly:

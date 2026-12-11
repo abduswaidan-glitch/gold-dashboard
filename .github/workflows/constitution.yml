@@ -47,3 +47,4 @@ jobs:
           python tests/test_tv_code.py         # سطر TradingView بعد الدليل 2.1، ومحاكاة قراءة المؤشر القديم له
           python tests/test_ai_pipeline.py     # التقرير الذكي 3.1: خط الأساس والبوابتان وعدم تسرّب الحزمة، بردود وهمية
           python tests/test_news.py            # أخبار الصحف والقنوات (RSS): المصدر والتوقيت وفشل خلاصة واحدة، بلا شبكة
+          python tests/test_physical.py        # السوق الفعلي المتزامن: لا سعر من بعد المزاد، وعطل لندن مستبعدة، بلا شبكة
