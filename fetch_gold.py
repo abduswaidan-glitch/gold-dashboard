@@ -2598,6 +2598,14 @@ def fetch_gex():
         raise RuntimeError(f"Tradytics GLD: HTTP {r.status_code}")
     d = r.json().get("data") or {}
     S, total, lv, rows = num(d.get("spot")), num(d.get("total")), d.get("levels") or {}, d.get("rows") or []
+    spot_src = "tradytics"
+    if not S:
+        # منذ 9 ديسمبر 2026 تعطي Tradytics حقل spot للمؤشرات وحدها (SPX وNDX وRUT وVIX، كما في توثيقها)، لا لـ GLD.
+        # البديل: إغلاق GLD الرسمي لجلسة النموذج أو آخر إغلاق قبلها، ويكفي لنطاق ±12% ولنسبة GC ÷ GLD
+        cl = load(GLD_CLOSE, {})
+        ks = [k for k in sorted(cl) if k <= str(d.get("date") or "")]
+        if ks:
+            S, spot_src = num(cl[ks[-1]]), f"gld_close {ks[-1]}"
     if not S or total is None or d.get("unit") != "usd_per_1pct_move" or not d.get("date") or len(rows) < 10:
         raise RuntimeError(f"Tradytics GLD: unexpected reply (spot {S}, unit {d.get('unit')}, rows {len(rows)})")
     now = dt.datetime.now(dt.timezone.utc)
@@ -2606,7 +2614,7 @@ def fetch_gex():
     rth = ny.date().isoformat() == d["date"] and (9, 30) <= (ny.hour, ny.minute) < (16, 0)
     g = {"spot": round(S, 2), "total_m": round(total / 1e6, 1), "zero_all": lv.get("flip"), "zero_near": None, "near_exp": None,
          "call_wall": lv.get("call_wall"), "put_wall": lv.get("put_wall"), "major_positive": lv.get("major_positive"),
-         "major_negative": lv.get("major_negative"), "max_pain": lv.get("max_pain"), "n_strikes": len(rows), "source": "tradytics",
+         "major_negative": lv.get("major_negative"), "max_pain": lv.get("max_pain"), "n_strikes": len(rows), "source": "tradytics", "spot_src": spot_src,
          "strikes": [[x["strike"], round(x["call"] / 1e6, 2), round(x["put"] / 1e6, 2)] for x in rows
                      if 0.88 * S <= x["strike"] <= 1.12 * S],
          "asof": now.replace(microsecond=0).isoformat(),

@@ -451,6 +451,44 @@ def test_gex_stale(tmp, F):
           f"gex no zero: walls kept, no Zero Gamma, regime from the Net GEX sign ({sorted(ids & set(F.LV_GROUPS['gex']))}, {df.get('gex')})")
 
 
+def test_gex_spot(tmp, F):
+    """منذ 9 ديسمبر تعطي Tradytics spot للمؤشرات وحدها: بلا spot لـ GLD يُؤخذ إغلاق GLD للجلسة، ولا يفشل GEX."""
+    os.makedirs("data", exist_ok=True)
+    json.dump({"2026-12-08": 344.61, "2026-12-09": 352.71, "2026-12-10": 338.14}, open(F.GLD_CLOSE, "w"))
+    rows = [{"strike": 300 + 2 * i, "expiry": None, "call": 1e6 * i, "put": -1e6 * (40 - i), "net": 0} for i in range(40)]
+    body = {"data": {"symbol": "GLD", "time": "2026-12-09T21:05:00Z", "date": "2026-12-09", "greek": "gamma",
+                     "unit": "usd_per_1pct_move", "total": 1.5e7, "rows": rows,
+                     "levels": {"call_wall": 360, "put_wall": 330, "flip": None, "max_pain": 345}}}
+
+    class Resp:
+        status_code, headers = 200, {"x-ratelimit-remaining-day": "40"}
+
+        def json(self):
+            return copy.deepcopy(body)
+    get, key = F.requests.get, os.environ.get("TRADYTICS_API_KEY")
+    F.requests.get, os.environ["TRADYTICS_API_KEY"] = (lambda *a, **k: Resp()), "test-key-not-real"
+    try:
+        g = F.fetch_gex()["gex"]
+        check(g["spot"] == 352.71 and g["spot_src"] == "gld_close 2026-12-09" and g["call_wall"] == 360,
+              f"gex: no spot from Tradytics: the GLD close of the session is used ({g.get('spot')}, {g.get('spot_src')})")
+        body["data"]["spot"] = 351.0
+        g = F.fetch_gex()["gex"]
+        check(g["spot"] == 351.0 and g["spot_src"] == "tradytics", "gex: a spot from Tradytics is still preferred")
+        body["data"].pop("spot")
+        json.dump({}, open(F.GLD_CLOSE, "w"))
+        try:
+            F.fetch_gex()
+            check(False, "gex: no spot and no GLD close must fail visibly")
+        except RuntimeError as e:
+            check("unexpected reply" in str(e), f"gex: no spot and no GLD close fails visibly ({e})")
+    finally:
+        F.requests.get = get
+        if key is None:
+            os.environ.pop("TRADYTICS_API_KEY", None)
+        else:
+            os.environ["TRADYTICS_API_KEY"] = key
+
+
 def test_guard(tmp, F, G):
     """الحارس يعرف أن التقرير فشل وينتظر إعادة المحاولة، بلا ادعاء أنه لم ينجح قط؛ والمخالفة بعد 24 ساعة من بدء الفشل."""
     fresh(tmp)
@@ -589,6 +627,7 @@ def main():
         test_kinds_and_leaks(tmp, F)
         test_http_detail(tmp, F)
         test_gex_stale(tmp, F)
+        test_gex_spot(tmp, F)
         test_guard(tmp, F, G)
         test_schema(tmp, F)
         test_pause_fallback(tmp, F)
