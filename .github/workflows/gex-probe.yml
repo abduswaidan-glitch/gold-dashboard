@@ -9,8 +9,8 @@ jobs:
     # Bounded research reruns on this same commit through Dec 16.
     if: >-
       github.repository == 'abduswaidan-glitch/gold-dashboard' &&
-      github.event.before == '093eb4a0e873b8fca98d85d90b2c3230a49a5f10' &&
-      github.run_attempt <= 5
+      github.event.before == '5cee1bfe34c0bcc81a640e74c0f1412defc507c6' &&
+      github.run_attempt <= 10
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -25,8 +25,13 @@ jobs:
         run: python -m unittest discover -s tests -p test_oi_audit.py && python -m unittest discover -s tests -p test_alpaca_gex.py
       - run: python -m unittest discover -s tests -p test_preflight.py
       - name: Measure GLD inputs before model access (no model key)
+        if: github.run_attempt > 1
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
           TRADYTICS_API_KEY: ${{ secrets.TRADYTICS_API_KEY }}
-        run: python preflight.py
+        run: |
+          case "$(TZ=Europe/Vienna date +%F)" in
+            2026-12-14|2026-12-15|2026-12-16) python preflight.py ;;
+            *) echo "Outside measurement dates"; exit 1 ;;
+          esac
