@@ -1,16 +1,16 @@
-name: GLD OI comparison
+name: GLD pre-report audit
 on:
   push:
     branches: [codex/gex-probe-once]
 permissions:
   contents: read
 jobs:
-  oi-check:
+  preflight:
     # Bounded research reruns on this same commit through Dec 16.
     if: >-
       github.repository == 'abduswaidan-glitch/gold-dashboard' &&
-      github.event.before == '5a07b18a573d8bf1affbcbff47ec0cc35b18ec60' &&
-      github.run_attempt <= 10
+      github.event.before == '093eb4a0e873b8fca98d85d90b2c3230a49a5f10' &&
+      github.run_attempt <= 5
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -23,8 +23,10 @@ jobs:
       - run: python -m pip install requests
       - name: Offline validation
         run: python -m unittest discover -s tests -p test_oi_audit.py && python -m unittest discover -s tests -p test_alpaca_gex.py
-      - name: Compare OCC and Alpaca GLD open interest only
+      - run: python -m unittest discover -s tests -p test_preflight.py
+      - name: Measure GLD inputs before model access (no model key)
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
-        run: python oi_audit.py
+          TRADYTICS_API_KEY: ${{ secrets.TRADYTICS_API_KEY }}
+        run: python preflight.py
