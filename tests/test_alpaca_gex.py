@@ -1,0 +1,159 @@
+import datetime as dt
+import io
+import json
+import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch, Mock
+
+import alpaca_gex as a
+
+NOW = dt.datetime.fromisoformat("2026-12-14T13:00:00+00:00")
+FRI = "2026-12-11"
+
+
+def contract(i, dte=0):
+    return dict(symbol=f"GLD{i}", expiration_date=str(NOW.date()+dt.timedelta(days=dte)),
+                underlying_symbol="GLD", type="call" if i%2 else "put", strike_price="325",
+                open_interest="0", open_interest_date=FRI, size="100")
+
+
+class Probe(unittest.TestCase):
+    def setUp(self):
+        self.items = [contract(1), contract(2, 31)]
+        self.calls = []
+        self.snap = dict(latestQuote=dict(bp=2, ap=3, t=FRI+"T20:00:00Z"),
+                         latestTrade=dict(s=55, t=FRI+"T20:01:00Z"), impliedVolatility=.14,
+                         greeks=dict(gamma=.12, delta=.25, theta=-.5, vega=.1))
+
+    def get(self, endpoint, **p):
+        self.calls.append((endpoint, p))
+        if endpoint == "calendar":
+            return [{"date": FRI}]
+        if endpoint == "contracts":
+            if "page_token" not in p:
+                return dict(option_contracts=self.items[:1], next_page_token="next")
+            return dict(option_contracts=self.items[1:])
+        if endpoint == "chain":
+            if "page_token" not in p:
+                return dict(snapshots={"GLD1": self.snap}, next_page_token="again")
+            return dict(snapshots={"GLD3": {}})
+        if endpoint == "bars":
+            return dict(bars={"GLD1": [dict(t=FRI+"T05:00:00Z", v=123)]} if "GLD1" in p["symbols"].split(",") else {})
+        self.fail(endpoint)
+
+    def test_pagination(self):
+        rows, result = a.collect(self.get, NOW)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(result["unmatched_snapshots"], 1)
+        self.assertEqual(result["missing_snapshots"], 1)
+        self.assertEqual(rows["GLD1"]["oi"], 0)
+        self.assertEqual(rows["GLD1"]["gamma"], .12)
+        self.assertIsNone(rows["GLD2"]["gamma"])
+        self.assertEqual(result["volume_session"], FRI)
+        self.assertEqual(rows["GLD1"]["volume"], 123)
+        self.assertIsNone(rows["GLD2"]["volume"])
+        self.assertEqual(self.calls[3][1]["feed"], "indicative")
+        self.assertEqual(self.calls[1][1]["expiration_date_lte"], "2099-12-31")
+        self.assertFalse(result["forecast_use"])
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["oi_and_gamma_previous_oi"], 1)
+        self.assertNotIn("GLD1", json.dumps(result))
+
+    def test_joint_coverage(self):
+        self.items[0].update(open_interest="9")
+        _, summary = a.collect(self.get, NOW)
+        bucket = summary["buckets"]["0"]
+        self.assertEqual(bucket["positive_oi_with_gamma"], 1)
+        self.assertEqual(bucket["aligned_inputs"], 1)
+        self.snap["latestQuote"]["t"] = "2026-12-10T20:00:00Z"
+        _, summary = a.collect(self.get, NOW)
+        self.assertEqual(summary["buckets"]["0"]["aligned_inputs"], 0)
+
+    def test_chain_failure_keeps_independent_census(self):
+        def blocked(endpoint, **params):
+            if endpoint == "chain":
+                raise a.ProbeError("chain_http_403")
+            return self.get(endpoint, **params)
+        _, summary = a.collect(blocked, NOW)
+        self.assertEqual(summary["oi_days"], {FRI: 2})
+        self.assertEqual(summary["chain_status"], "chain_http_403")
+        self.assertEqual(summary["oi_and_gamma_previous_oi"], 0)
+
+    def test_no_contracts_or_prices_in_log(self):
+        with patch.object(a, "client", return_value=self.get), patch.object(a, "collect", return_value=a.collect(self.get, NOW)):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(a.main(), 0)
+            self.assertEqual(out.getvalue().count("GLD_COVERAGE"), 8)
+            for raw in ("GLD1", "GLD2", "0.12", "325", "latestQuote"):
+                self.assertNotIn(raw, out.getvalue())
+
+    def test_boundaries(self):
+        days = [0,1,3,4,7,8,14,15,30,31,60,61,90,91]
+        self.items = [contract(i,d) for i,d in enumerate(days)]
+        _, result = a.collect(self.get, NOW)
+        self.assertEqual([x["count"] for x in result["buckets"].values()], [1,2,2,2,2,2,2,1])
+
+    def test_batches(self):
+        self.items = [contract(i) for i in range(201)]
+        a.collect(self.get, NOW)
+        self.assertEqual([len(p["symbols"].split(",")) for name,p in self.calls if name=="bars"], [100,100,1])
+
+    def test_malformed(self):
+        self.snap["latestQuote"].update(bp=4)
+        self.snap["greeks"].update(gamma="nan", delta=3)
+        self.items[0].update(open_interest="-1", open_interest_date="2027-01-01")
+        rows, _ = a.collect(self.get, NOW)
+        for k in ("bid","ask","gamma","delta","oi","oi_date"):
+            self.assertIsNone(rows["GLD1"][k])
+
+    def test_wrong_asset_and_expired(self):
+        for changes in (dict(underlying_symbol="SPY"), dict(expiration_date=FRI), dict(strike_price=0)):
+            self.items[0] = dict(contract(1), **changes)
+            with self.assertRaises(a.ProbeError):
+                a.collect(self.get, NOW)
+
+    def test_duplicate(self):
+        self.items.append(self.items[0])
+        with self.assertRaises(a.ProbeError):
+            a.collect(self.get, NOW)
+
+    def test_repeated_token(self):
+        def bad(*args, **kwargs):
+            return dict(snapshots={}, next_page_token="x")
+        with self.assertRaises(a.ProbeError):
+            list(a.pages(bad, "chain", "snapshots", dict))
+
+    def test_partial(self):
+        def blocked(endpoint, **params):
+            if endpoint == "bars":
+                raise a.ProbeError("bars_http_403")
+            return self.get(endpoint, **params)
+        rows, summary = a.collect(blocked, NOW)
+        self.assertIsNone(rows["GLD1"]["volume"])
+        self.assertEqual(summary["volume_status"], "bars_http_403")
+
+    @patch.dict(a.os.environ, {}, clear=True)
+    @patch.object(a.requests,"get")
+    def test_no_keys(self, get):
+        with self.assertRaises(a.ProbeError):
+            a.client()
+        get.assert_not_called()
+
+    @patch.dict(a.os.environ, {"ALPACA_API_KEY":"fakeid","ALPACA_SECRET_KEY":"private_dummy"})
+    @patch.object(a.requests,"get")
+    def test_no_leak(self, get):
+        get.return_value = Mock(status_code=401, text="private_dummy")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(a.main(), 1)
+        self.assertEqual(out.getvalue().strip(), "probe_failed calendar_http_401")
+        self.assertFalse(get.call_args.kwargs["allow_redirects"])
+
+    @patch.dict(a.os.environ, {"ALPACA_API_KEY":"fakeid","ALPACA_SECRET_KEY":"private_dummy"})
+    @patch.object(a.time,"sleep")
+    @patch.object(a.requests,"get")
+    def test_throttle(self, get, sleep):
+        get.side_effect = [Mock(status_code=429), Mock(status_code=200,json=lambda: [])]
+        self.assertEqual(a.client()("calendar"), [])
+        self.assertEqual(get.call_count, 2)
