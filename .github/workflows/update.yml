@@ -74,6 +74,10 @@ jobs:
           DATA_REPO: ${{ vars.DATA_MODE == 'private' && 'abduswaidan-glitch/gold-data' || '' }}
           DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
           # GEX من Tradytics (8 ديسمبر، بدل Cboe التي أغلقت الـ API). سر يضعه صاحب المنصة؛ بلا السر يفشل GEX ظاهرًا
+          GLD_ENGINE: "on"
+          GLD_OPTIONS_FEED: ${{ vars.GLD_OPTIONS_FEED || 'indicative' }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
           TRADYTICS_API_KEY: ${{ secrets.TRADYTICS_API_KEY }}
         run: cp run_loop.sh "$RUNNER_TEMP/loop.sh" && bash "$RUNNER_TEMP/loop.sh"   # نسخة: السكربت يسحب الكود أثناء عمله
 

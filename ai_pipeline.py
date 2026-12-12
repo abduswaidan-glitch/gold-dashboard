@@ -228,7 +228,7 @@ def data_audit(digest, today):
     rows, missing, conflicts = [], [], []
     for sec in AUDIT_SECTIONS:
         body = (digest or {}).get(sec)
-        if not body:
+        if not body or (sec == "gld_options_gamma" and body.get("status") == "withheld"):
             missing.append(sec)
             continue
         d = _section_date(body, today)
