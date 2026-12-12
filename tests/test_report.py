@@ -451,6 +451,163 @@ def test_gex_stale(tmp, F):
           f"gex no zero: walls kept, no Zero Gamma, regime from the Net GEX sign ({sorted(ids & set(F.LV_GROUPS['gex']))}, {df.get('gex')})")
 
 
+def test_gex_spot(tmp, F):
+    """GEX من Tradytics (11 ديسمبر): تشخيص كل حقل بلا قيم ولا مفتاح في السجل، وإغلاق GLD لتاريخ الجلسة نفسه فقط حين يغيب
+    spot، وZero Gamma لا يُقال إنه غائب «بلا انقلاب» إلا بدليل من منحنى Gamma، والسجل اليومي حسب جلسة السوق."""
+    os.makedirs("data", exist_ok=True)
+    json.dump({"2026-12-08": 344.61, "2026-12-09": 352.71, "2026-12-10": 338.14}, open(F.GLD_CLOSE, "w"))
+    json.dump([{"d": "2026-12-09", "spot": 344.63, "total_m": 1.0, "zero_all": None, "zero_near": None, "call_wall": 350,
+                "put_wall": 330, "gc_ratio": 10.97}], open(F.GEX_HIST, "w"))
+    rows = [{"strike": 300 + 2 * i, "expiry": None, "call": 1e6 * i, "put": -1e6 * (40 - i), "net": 0} for i in range(40)]
+    KEY = "test-key-not-real-7Q9"
+    base = {"symbol": "GLD", "time": "2026-12-09T21:05:00Z", "date": "2026-12-09", "greek": "gamma",
+            "unit": "usd_per_1pct_move", "total": 1.5e7, "rows": rows,
+            "levels": {"call_wall": 360, "put_wall": 330, "flip": None, "max_pain": 345, "major_positive": 360, "major_negative": 330}}
+    prof_pos = {"symbol": "GLD", "date": "2026-12-09", "unit": "usd_per_1pct_move", "near_term_dte": 6, "flip": None,
+                "points": [{"price": round(352.71 * (1 + p / 100), 2), "pct_from_spot": p, "all_expiries_usd": 5e6 + 1e5 * i,
+                            "near_term_usd": 1e6} for i, p in enumerate(range(-5, 6))]}
+    prof_mixed = copy.deepcopy(prof_pos)
+    for i, x in enumerate(prof_mixed["points"]):
+        x["all_expiries_usd"] = (i - 3.5) * 1e6                    # الإشارة تتغير بين النقطتين 3 و4
+    state = {"body": copy.deepcopy(base), "prof": prof_pos, "prof_code": 200}
+    calls = []
+
+    class Resp:
+        def __init__(self, code, data):
+            self.status_code, self.headers, self._d = code, {"x-ratelimit-remaining-day": "40"}, data
+
+        def json(self):
+            return {"data": copy.deepcopy(self._d)}
+
+    def fake_get(url, params=None, timeout=None, **k):
+        calls.append((url, dict(params or {})))
+        if url.endswith("/profile"):
+            return Resp(state["prof_code"], state["prof"])
+        return Resp(200, state["body"])
+    get, key = F.requests.get, os.environ.get("TRADYTICS_API_KEY")
+    F.requests.get, os.environ["TRADYTICS_API_KEY"] = fake_get, KEY
+    try:
+        # 1) spot مفقود: إغلاق GLD لتاريخ الجلسة نفسه، وحالة كل حقل في السجل بلا أي قيمة ولا المفتاح
+        del LOGS[:]
+        g = F.fetch_gex()["gex"]
+        check(g["spot"] == 352.71 and g["spot_src"] == "gld_close" and g["spot_date"] == "2026-12-09",
+              f"gex: spot missing: the GLD close of the session itself is used ({g.get('spot')}, {g.get('spot_src')}, {g.get('spot_date')})")
+        pf = g["provider_fields"]
+        check(pf["spot"] == "missing" and pf["flip"] == "null" and pf["call_wall"] == "ok" and pf["date"] == "ok" and pf["total"] == "ok",
+              f"gex: provider fields tell missing from null ({pf})")
+        glog = "\n".join(x for x in LOGS if "GEX" in x)
+        leaks = [v for v in (KEY, "352", "360", "330", "345", "1500", "15.0", "5000") if v in glog]
+        check(not leaks and "spot=missing" in glog and "flip=null" in glog, f"gex: the public log has field states, no values and no key (leaks {leaks})")
+        check(g["zero_all"] is None and (g["zero_note"] or {}).get("kind") == "none_within_grid" and g["fields"]["zero_gamma"] == "none_within_grid",
+              f"gex: profile of one sign everywhere: no flip within ±5% is shown with its evidence ({g.get('zero_note')})")
+        check(any("GEX partial" in x for x in LOGS) and not any("every indicator available" in x for x in LOGS),
+              "gex: a fetch with a missing indicator logs 'partial', not 'ok'")
+        # 2) السجل حسب الجلسة، ووقت الجلب منفصل، وسطر الجلب القديم يبقى
+        h = json.load(open(F.GEX_HIST))
+        new = [x for x in h if x.get("fetched")]
+        check(len(new) == 1 and new[0]["d"] == "2026-12-09" and new[0]["fetched"] == g["asof"] and len(h) == 2,
+              f"gex history: keyed by the market session, fetch time kept apart, the old fetch-dated row kept ({h})")
+        F.fetch_gex()
+        h = json.load(open(F.GEX_HIST))
+        check(len([x for x in h if x.get("fetched")]) == 1, "gex history: a second fetch of the same session replaces its row")
+        check(F.latest_of("gex", {"gex": g}) == "2026-12-09", "gex: latest_of gives the market session, not the fetch day")
+        # 3) لا إغلاق لتاريخ الجلسة: لا رجوع إلى إغلاق أقدم، والفشل ظاهر بحالة الحقل
+        state["body"]["date"] = "2026-12-11"
+        try:
+            F.fetch_gex()
+            check(False, "gex: no GLD close for the session must fail, not use an older close")
+        except RuntimeError as e:
+            check("no GLD close for session 2026-12-11" in str(e) and "spot=missing" in str(e) and "352" not in str(e),
+                  f"gex: no close for the session itself: visible failure, no older close ({e})")
+        # 3ب) والتشغيل التجريبي يختبر المنحنى والجلسة السابقة رغم الرفض، ويكتب السبب بلا قيم
+        shutil.copy("data.json", "data.json.bak")
+        dj = json.load(open("data.json", encoding="utf-8"))
+        dj["gex"] = {"market": {"session": "2026-12-08"}}
+        json.dump(dj, open("data.json", "w", encoding="utf-8"))
+        os.environ["DRY_RUN"] = "true"
+        del calls[:], LOGS[:]
+        try:
+            F.fetch_gex()
+        except RuntimeError:
+            pass
+        os.environ.pop("DRY_RUN")
+        shutil.move("data.json.bak", "data.json")
+        check(any(c[0].endswith("/profile") for c in calls) and any(c[1].get("date") == "2026-12-08" for c in calls)
+              and any("GEX rejected" in x and "latest stored GLD close 2026-12-10" in x for x in LOGS)
+              and any("GEX reply session 2026-12-11" in x for x in LOGS),
+              f"gex dry run: a rejected snapshot still tests the profile and the stored session, and logs why ({len(calls)} calls)")
+        state["body"] = copy.deepcopy(base)
+        # 4) spot من المزوّد مفضَّل، وflip موجود من المستويات
+        state["body"]["spot"] = 351.0
+        state["body"]["levels"]["flip"] = 348.5
+        g = F.fetch_gex()["gex"]
+        check(g["spot"] == 351.0 and g["spot_src"] == "tradytics" and g["zero_all"] == 348.5 and g["zero_src"] == "levels",
+              f"gex: provider spot and flip are used as sent ({g.get('spot_src')}, {g.get('zero_src')})")
+        check(any("every indicator available" in x for x in LOGS), "gex: all indicators present logs 'ok: every indicator available'")
+        # 5) flip غير صالح، ومنحنى بإشارتين: Zero Gamma محسوب من المنحنى
+        state["body"] = copy.deepcopy(base)
+        state["body"]["levels"]["flip"] = "abc"
+        state["prof"] = prof_mixed
+        g = F.fetch_gex()["gex"]
+        pts = prof_mixed["points"]
+        want = round(pts[3]["price"] + (pts[4]["price"] - pts[3]["price"]) * 0.5, 2)
+        check(g["provider_fields"]["flip"] == "invalid" and g["zero_src"] == "profile_computed" and abs(g["zero_all"] - want) < 0.02,
+              f"gex: invalid flip: Zero Gamma is computed from the profile sign change ({g.get('zero_all')} vs {want})")
+        # 6) منحنى غير متاح: «غير متاح»، لا «لا انقلاب»
+        state["prof_code"] = 403
+        g = F.fetch_gex()["gex"]
+        check(g["zero_all"] is None and g["zero_note"] == {"kind": "unavailable", "levels_flip": "invalid", "profile": "HTTP 403"}
+              and g["fields"]["profile"] == "HTTP 403", f"gex: no flip and no profile: unavailable, never 'no flip' ({g.get('zero_note')})")
+        # 7) منحنى لجلسة أخرى لا يُستعمل دليلًا
+        state["prof_code"], state["prof"] = 200, dict(prof_pos, date="2026-12-08")
+        g = F.fetch_gex()["gex"]
+        check((g["zero_note"] or {}).get("kind") == "unavailable" and g["fields"]["profile"] == "other session",
+              f"gex: a profile of another session is not evidence ({g.get('zero_note')})")
+        # 8) حقل أساسي مفقود: فشل بتشخيص الحالات فقط
+        state["prof"] = prof_pos
+        state["body"] = copy.deepcopy(base)
+        state["body"].pop("total")
+        try:
+            F.fetch_gex()
+            check(False, "gex: a reply without total must fail")
+        except RuntimeError as e:
+            check("total=missing" in str(e) and KEY not in str(e), f"gex: missing total: failure names the field state only ({e})")
+        state["body"] = copy.deepcopy(base)
+        # 9) التشغيل التجريبي يسأل عن الجلسة المحفوظة السابقة بـ date ويكتب حالة flip فيها
+        shutil.copy("data.json", "data.json.bak")
+        dj = json.load(open("data.json", encoding="utf-8"))
+        dj["gex"] = {"market": {"session": "2026-12-08"}}
+        json.dump(dj, open("data.json", "w", encoding="utf-8"))
+        os.environ["DRY_RUN"] = "true"
+        del calls[:], LOGS[:]
+        F.fetch_gex()
+        os.environ.pop("DRY_RUN")
+        shutil.move("data.json.bak", "data.json")
+        probe = [c for c in calls if c[1].get("date") == "2026-12-08"]
+        check(len(probe) == 1 and any("GEX probe session 2026-12-08" in x and "flip=null" in x for x in LOGS),
+              f"gex dry run: the stored session is re-checked by date and its flip state logged ({len(probe)} probe calls)")
+        del calls[:]
+        g = F.fetch_gex()["gex"]
+        check(not [c for c in calls if "date" in c[1]], "gex: no probe call outside a dry run")
+        # 10) المنحنى مرة لكل جلسة: لقطة محفوظة للجلسة نفسها بمنحناها تُغني عن طلب جديد
+        shutil.copy("data.json", "data.json.bak")
+        dj = json.load(open("data.json", encoding="utf-8"))
+        dj["gex"] = g
+        json.dump(dj, open("data.json", "w", encoding="utf-8"))
+        del calls[:]
+        g2 = F.fetch_gex()["gex"]
+        shutil.move("data.json.bak", "data.json")
+        check(not [c for c in calls if c[0].endswith("/profile")] and g2["zero_note"] == g["zero_note"] and g2["fields"]["profile"] == "ok",
+              f"gex: the profile of a stored same-session snapshot is reused, no second request ({len(calls)} calls)")
+    finally:
+        F.requests.get = get
+        os.environ.pop("DRY_RUN", None)
+        if key is None:
+            os.environ.pop("TRADYTICS_API_KEY", None)
+        else:
+            os.environ["TRADYTICS_API_KEY"] = key
+
+
 def test_guard(tmp, F, G):
     """الحارس يعرف أن التقرير فشل وينتظر إعادة المحاولة، بلا ادعاء أنه لم ينجح قط؛ والمخالفة بعد 24 ساعة من بدء الفشل."""
     fresh(tmp)
@@ -589,6 +746,7 @@ def main():
         test_kinds_and_leaks(tmp, F)
         test_http_detail(tmp, F)
         test_gex_stale(tmp, F)
+        test_gex_spot(tmp, F)
         test_guard(tmp, F, G)
         test_schema(tmp, F)
         test_pause_fallback(tmp, F)

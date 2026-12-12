@@ -2582,10 +2582,108 @@ def gex_market(g):
             "src": src}
 
 
+GEX_LEVELS = ("call_wall", "put_wall", "flip", "max_pain", "major_positive", "major_negative")
+TRADYTICS_PROFILE_URL = TRADYTICS_URL + "/profile"
+
+
+def field_state(obj, key, kind="number"):
+    """حالة حقل في رد المزوّد دون قيمته، لسجل عام: missing (الحقل غير موجود)، null (موجود وفارغ)، invalid (قيمة لا تصلح)، ok."""
+    if not isinstance(obj, dict) or key not in obj:
+        return "missing"
+    v = obj[key]
+    if v is None:
+        return "null"
+    if kind == "date":
+        try:
+            dt.date.fromisoformat(str(v))
+            return "ok"
+        except ValueError:
+            return "invalid"
+    if kind == "time":
+        try:
+            dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+            return "ok"
+        except ValueError:
+            return "invalid"
+    if kind == "unit":
+        return "ok" if v == "usd_per_1pct_move" else "invalid"
+    x = None if isinstance(v, bool) else num(v)
+    if x is None or not math.isfinite(x) or (kind == "price" and x <= 0):
+        return "invalid"
+    return "ok"
+
+
+def gex_fields(d):
+    """حالة كل حقل يحتاجه GEX في رد /options/exposure. لا قيم: تُكتب في السجل العام كما هي."""
+    lv = d.get("levels") if isinstance(d, dict) else None
+    f = {"date": field_state(d, "date", "date"), "time": field_state(d, "time", "time"), "unit": field_state(d, "unit", "unit"),
+         "total": field_state(d, "total"), "spot": field_state(d, "spot", "price"),
+         "levels": "ok" if isinstance(lv, dict) else "missing" if not isinstance(d, dict) or "levels" not in d
+         else "null" if d["levels"] is None else "invalid"}
+    for k in GEX_LEVELS:
+        f[k] = field_state(lv, k, "price") if isinstance(lv, dict) else f["levels"]
+    rows = d.get("rows") if isinstance(d, dict) else None
+    if not isinstance(rows, list):
+        f["rows"] = "missing" if not isinstance(d, dict) or "rows" not in d else "null" if rows is None else "invalid"
+    else:
+        good = sum(1 for x in rows if isinstance(x, dict) and num(x.get("strike")) and num(x.get("call")) is not None
+                   and num(x.get("put")) is not None)
+        f["rows"] = "invalid" if good < 10 else "ok" if good == len(rows) else "partial"
+    return f
+
+
+def _fields_text(f):
+    return " ".join(f"{k}={v}" for k, v in f.items())
+
+
+def gex_profile(key, session, spot):
+    """منحنى Gamma من /options/exposure/profile (كل الخطط حسب توثيق Tradytics): 30 سعرًا من −5% إلى +5% حول السعر.
+    يعطي دليلًا حسابيًا على Zero Gamma: نقطة تغيّر الإشارة بين سعرين متجاورين، أو إشارة واحدة على كل الشبكة.
+    لا يُسقط فشلُه GEX. يعيد {"state", ...} والقيم للبيانات الخاصة فقط؛ السجل يأخذ الحالات."""
+    try:
+        r = requests.get(TRADYTICS_PROFILE_URL, params={"symbol": "GLD", "apiKey": key}, timeout=TIMEOUT)
+    except requests.RequestException as e:
+        return {"state": f"error {type(e).__name__}"}
+    if r.status_code != 200:
+        return {"state": f"HTTP {r.status_code}"}
+    try:
+        d = r.json().get("data") or {}
+    except ValueError:
+        return {"state": "not json"}
+    out = {"state": "ok", "fields": {"date": field_state(d, "date", "date"), "unit": field_state(d, "unit", "unit"),
+                                     "spot": field_state(d, "spot", "price"), "flip": field_state(d, "flip", "price"),
+                                     "points": "missing" if "points" not in d else "null" if d["points"] is None else "ok"}}
+    pts = sorted((num(x.get("price")), num(x.get("all_expiries_usd")), num(x.get("pct_from_spot")))
+                 for x in d.get("points") or [] if isinstance(x, dict) and num(x.get("price")) and num(x.get("all_expiries_usd")) is not None)
+    out["session_match"] = d.get("date") == session
+    out["n_points"] = len(pts)
+    if len(pts) < 5:
+        out["state"] = "too few points"
+        return out
+    out["range_pct"] = [pts[0][2], pts[-1][2]]
+    cross = []
+    for (p1, v1, _), (p2, v2, _) in zip(pts, pts[1:]):
+        if v1 == 0:
+            cross.append(p1)
+        elif v1 * v2 < 0:
+            cross.append(round(p1 + (p2 - p1) * (-v1) / (v2 - v1), 2))
+    mids = [p / (1 + c / 100) for p, _, c in pts if c is not None and c > -100]
+    out["mid"] = round(statistics.median(mids), 2) if mids else None
+    ref = spot or out["mid"]
+    out["crossings"] = len(cross)
+    out["flip_computed"] = min(cross, key=lambda x: abs(x - ref)) if cross and ref else (cross[0] if cross else None)
+    out["sign"] = "mixed" if cross else ("positive" if pts[0][1] > 0 else "negative")
+    out["flip"] = num(d.get("flip")) if out["fields"]["flip"] == "ok" else None
+    out["points"] = [[p, round(v / 1e6, 1)] for p, v, _ in pts]
+    return out
+
+
 def fetch_gex():
     """مستويات Gamma لصندوق GLD من Tradytics. نموذجهم: المتعاملون في الطرف المقابل لصفقات آخر 66 جلسة، لا الفائدة
     المفتوحة وحدها، وGreeks بنموذج Black-Scholes-Merton. الخطة المجانية: 50 طلبًا في اليوم، وبيانات الجلسة السابقة.
-    نحفظ المستويات وتوزيع Gamma حسب سعر التنفيذ فقط. المفتاح في الرابط، فلا يُكتب رابط ولا نص استثناء في السجل."""
+    نحفظ المستويات وتوزيع Gamma حسب سعر التنفيذ فقط. المفتاح في الرابط، فلا يُكتب رابط ولا نص استثناء في السجل.
+    من 11 ديسمبر 2026: تشخيص كل حقل بلا قيم في السجل العام، وحالة كل مؤشر في g["fields"]، وسعر GLD من المزوّد أو من
+    إغلاق GLD الرسمي لتاريخ جلسة اللقطة نفسه فقط، وZero Gamma لا يُعرض غيابه «لا انقلاب» إلا بدليل من منحنى Gamma."""
     key = os.environ.get("TRADYTICS_API_KEY", "").strip()
     if not key:
         raise RuntimeError("needs the TRADYTICS_API_KEY secret")
@@ -2596,34 +2694,145 @@ def fetch_gex():
         raise RuntimeError(f"Tradytics GLD: {type(e).__name__}") from None
     if r.status_code != 200:
         raise RuntimeError(f"Tradytics GLD: HTTP {r.status_code}")
-    d = r.json().get("data") or {}
-    S, total, lv, rows = num(d.get("spot")), num(d.get("total")), d.get("levels") or {}, d.get("rows") or []
-    if not S or total is None or d.get("unit") != "usd_per_1pct_move" or not d.get("date") or len(rows) < 10:
-        raise RuntimeError(f"Tradytics GLD: unexpected reply (spot {S}, unit {d.get('unit')}, rows {len(rows)})")
+    try:
+        body = r.json()
+    except ValueError:
+        raise RuntimeError("Tradytics GLD: reply is not JSON") from None
+    d = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(d, dict):
+        raise RuntimeError("Tradytics GLD: data missing")
+    f = gex_fields(d)
+    log(f"GEX fields: {_fields_text(f)}")
+    bad = [k for k in ("date", "unit", "total") if f[k] != "ok"] + (["rows"] if f["rows"] == "invalid" else [])
+    if bad:
+        raise RuntimeError(f"Tradytics GLD: unusable reply ({_fields_text(f)})")
+    session, lv = d["date"], d.get("levels") if f["levels"] == "ok" else {}
+    dry = os.environ.get("DRY_RUN", "").strip().lower() == "true"
+    log(f"GEX reply session {session}")                  # تاريخ الجلسة ليس قيمة مرخّصة
+    lvv = {k: (num(lv[k]) if f[k] == "ok" else None) for k in GEX_LEVELS}
+    t = dt.datetime.fromisoformat(str(d["time"]).replace("Z", "+00:00")) if f["time"] == "ok" else None
+    if f["spot"] == "ok":
+        S, spot_src, spot_date = num(d["spot"]), "tradytics", session
+    else:
+        # منذ 9 ديسمبر 2026 لا ترسل Tradytics حقل spot لـ GLD (توثيقها: للمؤشرات SPX وNDX وRUT وVIX). البديل إغلاق GLD
+        # الرسمي لتاريخ جلسة اللقطة نفسه فقط: إغلاق يوم آخر يُزيح نطاق ±12% والسعر المعروض، فلا يُستعمل
+        S = num(load(GLD_CLOSE, {}).get(session))
+        if not S or S <= 0:
+            latest_close, provider_state = max(load(GLD_CLOSE, {}) or [""]), f["spot"]
+            log(f"GEX rejected: provider spot {provider_state}; no GLD close for session {session} "
+                f"(latest stored GLD close {latest_close or 'none'})")
+            if dry:                                      # التشغيل التجريبي يختبر المنحنى والجلسة السابقة رغم الرفض
+                _log_profile(gex_profile(key, session, None))
+                gex_probe_session(key, (load(OUT, {}).get("gex") or {}).get("market", {}).get("session"), session)
+            raise RuntimeError(f"Tradytics GLD: spot {f['spot']} and no GLD close for session {session} ({_fields_text(f)})")
+        spot_src, spot_date = "gld_close", session
+    provider_state = f["spot"]                     # حالة الحقل لا قيمته
+    log(f"GEX spot: provider {provider_state}; using {spot_src} of session {spot_date}")
+    rows = [x for x in d["rows"] if isinstance(x, dict) and num(x.get("strike")) and num(x.get("call")) is not None
+            and num(x.get("put")) is not None]
+    # الخطة المجانية تعطي الجلسة السابقة: لقطتها لا تتغير خلال اليوم، فالمنحنى يُطلب مرة لكل جلسة جديدة (حد 50 طلبًا يوميًا)
+    prev = load(OUT, {}).get("gex") or {}
+    gp = prev.get("gamma_profile") if (prev.get("market") or {}).get("session") == session else None
+    if gp and gp.get("points"):
+        prof = {"state": "ok", "fields": {"reused": "ok"}, "session_match": True, "n_points": len(gp["points"]), **gp}
+        log("GEX profile: reused from the stored snapshot of the same session (no request)")
+    else:
+        prof = gex_profile(key, session, S)
+    pf = prof.get("fields") or {}
+    _log_profile(prof)
+    usable = prof.get("state") == "ok" and prof.get("session_match")
+    prof_state = "ok" if usable else prof["state"] if prof["state"] != "ok" else "other session"
+    if usable and prof.get("mid"):
+        near = "within" if abs(prof["mid"] / S - 1) <= 0.005 else "beyond"
+        log(f"GEX profile midpoint vs the price used: {near} 0.5%")
+    zero_note = None
+    if lvv["flip"] is not None:
+        zero, zero_src = lvv["flip"], "levels"
+        if usable:
+            agree = prof.get("flip_computed") is not None and abs(prof["flip_computed"] / zero - 1) <= 0.005
+            log(f"GEX zero gamma: levels flip ok; profile crossing {'agrees' if agree else 'does not agree'} within 0.5%")
+    elif usable and prof.get("flip") is not None:
+        zero, zero_src = prof["flip"], "profile"
+    elif usable and prof.get("flip_computed") is not None:
+        zero, zero_src = prof["flip_computed"], "profile_computed"
+    else:
+        zero, zero_src = None, None
+        if usable and prof.get("sign") in ("positive", "negative"):
+            zero_note = {"kind": "none_within_grid", "points": prof["n_points"], "sign": prof["sign"], "range_pct": prof["range_pct"]}
+        else:
+            zero_note = {"kind": "unavailable", "levels_flip": f["flip"], "profile": prof_state}
+    log(f"GEX zero gamma: {zero_src or zero_note['kind']}")
     now = dt.datetime.now(dt.timezone.utc)
-    t = dt.datetime.fromisoformat(str(d.get("time")).replace("Z", "+00:00"))
-    ny = t.astimezone(NEW_YORK)
-    rth = ny.date().isoformat() == d["date"] and (9, 30) <= (ny.hour, ny.minute) < (16, 0)
-    g = {"spot": round(S, 2), "total_m": round(total / 1e6, 1), "zero_all": lv.get("flip"), "zero_near": None, "near_exp": None,
-         "call_wall": lv.get("call_wall"), "put_wall": lv.get("put_wall"), "major_positive": lv.get("major_positive"),
-         "major_negative": lv.get("major_negative"), "max_pain": lv.get("max_pain"), "n_strikes": len(rows), "source": "tradytics",
-         "strikes": [[x["strike"], round(x["call"] / 1e6, 2), round(x["put"] / 1e6, 2)] for x in rows
-                     if 0.88 * S <= x["strike"] <= 1.12 * S],
+    ny = t.astimezone(NEW_YORK) if t else None
+    rth = bool(ny) and ny.date().isoformat() == session and (9, 30) <= (ny.hour, ny.minute) < (16, 0)
+    fields = {"total": f["total"], "spot": "ok" if spot_src == "tradytics" else f"{f['spot']}, from the GLD close",
+              "call_wall": f["call_wall"], "put_wall": f["put_wall"], "zero_gamma": zero_src or zero_note["kind"],
+              "max_pain": f["max_pain"], "major_positive": f["major_positive"], "major_negative": f["major_negative"],
+              "strikes": f["rows"], "profile": prof_state}
+    g = {"spot": round(S, 2), "spot_src": spot_src, "spot_date": spot_date, "total_m": round(num(d["total"]) / 1e6, 1),
+         "zero_all": round(zero, 2) if zero is not None else None, "zero_src": zero_src, "zero_note": zero_note,
+         "zero_near": None, "near_exp": None,
+         "call_wall": lvv["call_wall"], "put_wall": lvv["put_wall"], "major_positive": lvv["major_positive"],
+         "major_negative": lvv["major_negative"], "max_pain": lvv["max_pain"], "n_strikes": len(rows), "source": "tradytics",
+         "fields": fields, "provider_fields": f,
+         "strikes": [[num(x["strike"]), round(num(x["call"]) / 1e6, 2), round(num(x["put"]) / 1e6, 2)] for x in rows
+                     if 0.88 * S <= num(x["strike"]) <= 1.12 * S],
          "asof": now.replace(microsecond=0).isoformat(),
-         "market": {"session": d["date"], "phase": "rth" if rth else "close",
-                    "utc": t.astimezone(dt.timezone.utc).replace(microsecond=0).isoformat(), "src": "tradytics"}}
+         "market": {"session": session, "phase": "rth" if rth else "close",
+                    "utc": t.astimezone(dt.timezone.utc).replace(microsecond=0).isoformat() if t else None, "src": "tradytics"}}
+    if usable:
+        g["gamma_profile"] = {k: prof.get(k) for k in ("points", "sign", "crossings", "flip", "flip_computed", "mid", "range_pct")}
     log(f"GEX market time: {g['market']}; Tradytics calls left today {r.headers.get('x-ratelimit-remaining-day', '-')}")
     gc = (load(PRICES_OUT, {}).get("last") or {}).get("price")
     live = round(gc / S, 4) if gc else None
     g["gc_ratio"] = gc_gld_ratio() or live                          # مستوى GLD × النسبة ≈ مستوى عقد الذهب GC
     g["gc_ratio_src"] = "closes" if g["gc_ratio"] != live else "live"
     log(f"GEX ratio GC/GLD from {g['gc_ratio_src']}")
-    hist = [h for h in load(GEX_HIST, []) if h.get("d") != now.date().isoformat()]
-    hist.append({"d": now.date().isoformat(), **{k: g[k] for k in ("spot", "total_m", "zero_all", "zero_near", "call_wall", "put_wall", "gc_ratio")}})
+    if dry:
+        gex_probe_session(key, (load(OUT, {}).get("gex") or {}).get("market", {}).get("session"), session)
+    # السجل حسب جلسة السوق (d)، ووقت الجلب منفصل (fetched). أسطر ما قبل 11 ديسمبر بلا fetched: تاريخها تاريخ الجلب
+    hist = [h for h in load(GEX_HIST, []) if not (h.get("fetched") and h.get("d") == session)]
+    hist.append({"d": session, "fetched": g["asof"], "spot_src": spot_src, "zero_src": zero_src,
+                 **{k: g[k] for k in ("spot", "total_m", "zero_all", "zero_near", "call_wall", "put_wall", "gc_ratio")}})
+    hist.sort(key=lambda h: (h.get("d") or "", h.get("fetched") or ""))
     save(GEX_HIST, hist[-120:])
     g["history"] = hist[-30:]
-    log(f"GEX ok: market time {g['market']}")
+    missing = [k for k, v in fields.items() if v not in ("ok", "levels", "profile", "profile_computed")]
+    log(f"GEX {'ok: every indicator available' if not missing else 'partial: ' + ', '.join(f'{k} {fields[k]}' for k in missing)}"
+        f"; session {session}")
     return {"gex": g}
+
+
+def _log_profile(prof):
+    """حالات منحنى Gamma في السجل العام: حالة الطلب والحقول وعدد النقاط والإشارة، بلا قيم."""
+    pf = prof.get("fields") or {}
+    log(f"GEX profile: {prof['state']}" + (f"; fields {_fields_text(pf)}; points {prof.get('n_points')}; same session "
+                                          f"{'yes' if prof.get('session_match') else 'no'}; sign {prof.get('sign')}; "
+                                          f"crossings {prof.get('crossings')}" if pf else ""))
+
+
+def gex_probe_session(key, prev_session, session):
+    """تشغيل تجريبي فقط (DRY_RUN): يطلب لقطة الجلسة السابقة المحفوظة بـ date، ليُعرف من السجل هل كان flip فيها
+    مفقودًا أم فارغًا. حالات الحقول فقط، بلا قيم."""
+    if not prev_session or prev_session == session:
+        log("GEX probe: no earlier stored session to re-check")
+        return
+    try:
+        r = requests.get(TRADYTICS_URL, params={"symbol": "GLD", "greek": "gamma", "by": "strike", "date": prev_session,
+                                                "apiKey": key}, timeout=TIMEOUT)
+    except requests.RequestException as e:
+        log(f"GEX probe session {prev_session}: {type(e).__name__}")
+        return
+    if r.status_code != 200:
+        log(f"GEX probe session {prev_session}: HTTP {r.status_code}")
+        return
+    try:
+        d = r.json().get("data") or {}
+    except ValueError:
+        log(f"GEX probe session {prev_session}: not json")
+        return
+    log(f"GEX probe session {prev_session}: reply session {'same' if d.get('date') == prev_session else 'different'}; "
+        f"fields {_fields_text(gex_fields(d))}")
 
 
 # ---------------------------------------------------------------- World Gold Council: global ETF flows (monthly)
@@ -3781,8 +3990,9 @@ def ai_digest(d):
                                        "last_episodes": lq.get("episodes", [])[-5:]}
     gx = d.get("gex") or {}
     if gx.get("spot"):
-        g["gld_options_gamma"] = {k: gx.get(k) for k in ("asof", "spot", "total_m", "zero_all", "zero_near", "near_exp",
-                                                         "call_wall", "put_wall", "gc_ratio")}
+        g["gld_options_gamma"] = {k: gx.get(k) for k in ("asof", "spot", "spot_src", "spot_date", "total_m", "zero_all", "zero_src",
+                                                         "zero_note", "zero_near", "near_exp", "call_wall", "put_wall", "gc_ratio",
+                                                         "fields")}
         g["gld_options_gamma"]["live"] = gx.get("live")
         g["gld_options_gamma"]["market"] = gx.get("market")
         if gx.get("stale"):
@@ -3794,7 +4004,11 @@ def ai_digest(d):
                                           "this snapshot's profile; use live for the current regime. total_m is the GLD "
                                           "snapshot; asof is only the fetch time. market gives the GLD market time of the "
                                           "snapshot's inputs: phase rth = in session at market.utc; phase close = the close "
-                                          "of market.session (before 09:30 New York that is the previous session)")
+                                          "of market.session (before 09:30 New York that is the previous session). "
+                                          "fields = state of each indicator (ok, missing, null, invalid). zero_all null with "
+                                          "zero_note.kind none_within_grid = the gamma profile keeps one sign across +-5%; "
+                                          "kind unavailable = unknown, never say there is no flip. spot_src gld_close = the "
+                                          "official GLD close of spot_date, because the provider sent no spot.")
     # your_track_record = performance_mirror() أعلاه وحده (من التقييم العاشر). كان الملخص الخام يُكتب هنا فوقها متى وُجد
     # توقع مقيَّم واحد، فوصل النموذج «إصابة 100%» من توقع واحد ولم تصله المرآة قط (أُصلح 6 نوفمبر)
     f = d.get("f13") or {}
@@ -4891,8 +5105,8 @@ def latest_of(name, d):
             return d["wgc_etf"][-1]["data_month"]
         if name == "macro":
             return d["macro"]["real10"][-1][0]
-        if name == "gex":
-            return d["gex"]["asof"][:10]
+        if name == "gex":                                    # جلسة السوق الأصلية للقطة، لا يوم الجلب (11 ديسمبر)
+            return (d["gex"].get("market") or {}).get("session") or d["gex"]["asof"][:10]
         if name == "oi_daily":
             return d["oi_daily"][-1][0]
         if name == "vp":
