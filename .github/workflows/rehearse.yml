@@ -1,0 +1,54 @@
+name: GLD recovery rehearsal
+on:
+  push:
+    branches: [codex/gld-source-rehearsal]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event.before == '73dc32bd3773685303efcc2ff2bb479a5405acdd' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 73dc32bd3773685303efcc2ff2bb479a5405acdd
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests && python -m unittest discover -s tests -p test_gamma.py
+      - name: Read private snapshot
+        env:
+          DATA_REPO: abduswaidan-glitch/gold-data
+          DATA_REPO_TOKEN: ${{ secrets.DATA_READ_TOKEN }}
+        run: bash data_sync.sh pull
+      - name: Fetch GLD only into disposable runner
+        env:
+          TRADYTICS_API_KEY: ${{ secrets.TRADYTICS_API_KEY }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          AI_REPORT: 'off'
+        run: |
+          python - <<'PY'
+          import fetch_gold as f
+          import datetime as dt
+          f.is_due = lambda name,*args: name == 'gex'
+          f.fj_read = lambda: None
+          f.macro_wire = lambda: (_ for _ in ()).throw(RuntimeError('offline'))
+          f.publish_news = lambda *a: None
+          f.positioning = lambda *a: None
+          f.update_estimates = lambda *a: f.load(f.STATUS_OUT,{})['sources'].get('estimates',{})
+          f.main()
+          state=f.load(f.STATUS_OUT,{})['sources']['gex']
+          if not state['ok']:
+              error=state.get('error','')
+              allowed=('GLD SIP','GLD close','GLD invalid','Tradytics GLD invalid','Tradytics GLD: HTTP')
+              raise SystemExit(error[:65] if error.startswith(allowed) else 'GLD recovery failed')
+          g=f.load(f.OUT,{})['gex']
+          assert g['market']['session']=='2026-12-11' and not g.get('stale')
+          assert g['history'][-1]['d']==g['market']['session']
+          print('VERIFIED',g['market']['session'],g['spot_src'],g['n_strikes'])
+          PY
+      - name: Original guard on recovered copy
+        run: python constitution_guard.py --fix-data --status && python constitution_guard.py --ci
