@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import math
 import os
+import sys
 import time
 from zoneinfo import ZoneInfo
 
@@ -21,6 +22,75 @@ FIELDS = ("oi", "oi_date", "bid", "ask", "quote_time", "trade_time", "iv",
 
 class ProbeError(Exception):
     pass
+
+
+def check_access(endpoint, params, headers):
+    """One GET. Return only HTTP status and fixed labels, never an exception or body."""
+    try:
+        response = requests.get(URL[endpoint], headers=headers, params=params,
+                                timeout=(5, 20), allow_redirects=False)
+    except requests.RequestException:
+        return "network_error"
+    code = response.status_code
+    if code != 200:
+        return f"http_{code}"
+    try:
+        payload = response.json()
+    except ValueError:
+        return "http_200_invalid_json"
+    if endpoint == "calendar":
+        rows = payload
+        valid = isinstance(rows, list) and all(isinstance(r, dict) and day(r.get("date")) for r in rows)
+    elif endpoint == "contracts":
+        rows = payload.get("option_contracts") if isinstance(payload, dict) else None
+        valid = isinstance(rows, list) and all(isinstance(r, dict) and r.get("underlying_symbol") == "GLD"
+                                               for r in rows)
+    else:
+        rows = payload.get("snapshots") if isinstance(payload, dict) else None
+        valid = isinstance(rows, dict) and all(s.startswith("GLD") and isinstance(v, dict) and v
+                                               for s, v in rows.items())
+    if not valid:
+        return "http_200_unexpected_schema"
+    return "http_200_present" if rows else "http_200_empty"
+
+
+def diagnose():
+    """Do not modify stored secrets or attempt a different account or key pair."""
+    raw = (os.getenv("ALPACA_API_KEY", ""), os.getenv("ALPACA_SECRET_KEY", ""))
+    pair = tuple(x.strip() for x in raw)
+    if not all(pair):
+        print("GLD_FORMAT missing_or_blank")
+        return 1
+    if any(not x.isascii() or not x.isprintable() or " " in x for x in pair):
+        print("GLD_FORMAT embedded_whitespace_or_invalid_character")
+        return 1
+    if any(x[0] in ("'", '"') or x[-1] in ("'", '"') for x in pair):
+        print("GLD_FORMAT stray_quotes")
+        return 1
+    if pair[0] == pair[1]:
+        print("GLD_FORMAT duplicate_entries")
+        return 1
+    # A paper-style ID is just a hint. Only the server can authenticate the pair.
+    print("GLD_FORMAT", "outer_whitespace_trimmed" if pair != raw else "clean",
+          "paper_style" if pair[0].startswith("PK") else "unconfirmed_style")
+    headers = {"APCA-API-KEY-ID": pair[0], "APCA-API-SECRET-KEY": pair[1]}
+    today = dt.datetime.now(NY).date()
+    dates = dict(expiration_date_gte=str(today), expiration_date_lte=str(today + dt.timedelta(days=90)),
+                 limit=5)
+    queries = {
+        "calendar": dict(start=str(today - dt.timedelta(days=15)), end=str(today - dt.timedelta(days=1))),
+        "contracts": dict(underlying_symbols="GLD", status="active", **dates),
+        "chain": dict(feed="indicative", **dates),
+    }
+    results = []
+    for endpoint, params in queries.items():
+        try:
+            status = check_access(endpoint, params, headers)
+        except Exception:
+            status = "unexpected_error"
+        print("GLD_ACCESS", endpoint, status)
+        results.append(status)
+    return int(any(status != "http_200_present" for status in results))
 
 
 def client():
@@ -209,4 +279,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--diagnose"]:
+        raise SystemExit(diagnose())
+    if sys.argv[1:]:
+        raise SystemExit("unknown mode")
     raise SystemExit(main())

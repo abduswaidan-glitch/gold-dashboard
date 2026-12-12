@@ -157,3 +157,65 @@ class Probe(unittest.TestCase):
         get.side_effect = [Mock(status_code=429), Mock(status_code=200,json=lambda: [])]
         self.assertEqual(a.client()("calendar"), [])
         self.assertEqual(get.call_count, 2)
+
+
+@patch.dict(a.os.environ, {"ALPACA_API_KEY": "PKdummy", "ALPACA_SECRET_KEY": "dummy_secret"}, clear=True)
+@patch.object(a.requests, "get")
+class Diagnosis(unittest.TestCase):
+    def run_check(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = a.diagnose()
+        log = output.getvalue()
+        for item in ("PKdummy", "dummy_secret", "injected", "GLD123"):
+            self.assertNotIn(item, log)
+        return code, log
+
+    def test_denial_does_not_skip_data(self, get):
+        get.side_effect = [Mock(status_code=401, text="injected"), Mock(status_code=403),
+                           Mock(status_code=200, json=lambda: {"snapshots": {"GLD123": {"field":"injected"}}})]
+        code, log = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("calendar http_401", log)
+        self.assertIn("contracts http_403", log)
+        self.assertIn("chain http_200_present", log)
+        self.assertEqual([x.args[0] for x in get.call_args_list], [a.URL[k] for k in ("calendar","contracts","chain")])
+        for x in get.call_args_list:
+            self.assertFalse(x.kwargs["allow_redirects"])
+        self.assertEqual(get.call_args_list[-1].kwargs["params"]["feed"], "indicative")
+
+    def test_no_retry_or_error_leak(self, get):
+        get.side_effect = [a.requests.Timeout("dummy_secret injected"), Mock(status_code=302), Mock(status_code=429)]
+        code, log = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertEqual(get.call_count, 3)
+        self.assertIn("calendar network_error", log)
+        self.assertIn("contracts http_302", log)
+        self.assertIn("chain http_429", log)
+
+    def test_format_fail_closed(self, get):
+        for val in ("", "  ", "dummy_secret\nmore", "dummy_secret\u200b", '"dummy_secret"', "PKdummy"):
+            with patch.dict(a.os.environ, {"ALPACA_SECRET_KEY": val}):
+                self.assertEqual(self.run_check()[0], 1)
+        get.assert_not_called()
+
+    def test_trim_in_memory_only(self, get):
+        get.side_effect = [Mock(status_code=200, json=lambda: [{"date": FRI}]),
+                           Mock(status_code=200, json=lambda: {"option_contracts":[{"underlying_symbol":"GLD"}]}),
+                           Mock(status_code=200, json=lambda: {"snapshots":{"GLD123":{"v":1}}})]
+        with patch.dict(a.os.environ, {"ALPACA_SECRET_KEY":" dummy_secret\r\n"}):
+            code, log = self.run_check()
+            self.assertEqual(a.os.environ["ALPACA_SECRET_KEY"], " dummy_secret\r\n")
+        self.assertEqual(code, 0)
+        self.assertIn("outer_whitespace_trimmed paper_style", log)
+        self.assertEqual(get.call_args.kwargs["headers"]["APCA-API-SECRET-KEY"], "dummy_secret")
+
+    def test_200_not_proof_of_data(self, get):
+        get.side_effect = [Mock(status_code=200, json=lambda: []),
+                           Mock(status_code=200, json=lambda: {"option_contracts":[{"underlying_symbol":"SPY"}]}),
+                           Mock(status_code=200, json=Mock(side_effect=ValueError("injected")))]
+        code, log = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("calendar http_200_empty", log)
+        self.assertIn("contracts http_200_unexpected_schema", log)
+        self.assertIn("chain http_200_invalid_json", log)
