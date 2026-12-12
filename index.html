@@ -429,6 +429,28 @@ tr.base td{background:var(--surface-2);color:var(--muted)}
 .wk-top{margin-top:auto}
 @media (min-width:700px){.wk-card{padding:38px 34px 30px}.wk-card h2{font-size:25px}.wk-emoji{font-size:92px}}
 .tv-frame{display:block;width:100%;height:72vh;min-height:420px;border:0;border-radius:8px;margin-top:8px}
+.gx{border:1px solid var(--rule);background:var(--surface);border-radius:18px;margin:18px 0;padding:clamp(12px,2.4vw,28px);line-height:1.75;overflow:hidden}
+.gx .line,.gx .tags{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.gx small,.gx p{color:var(--muted);font-size:13px;margin:5px 0}
+.gx .badge{color:var(--gold-hi);background:var(--gold-soft);padding:4px 12px;border-radius:20px;font-size:13px}
+.gx .tags{justify-content:flex-start;border-block:1px solid var(--rule);margin:16px 0;padding-block:12px}
+.gx button{background:var(--surface-2);color:var(--ink);border:1px solid var(--rule);padding:6px 12px;border-radius:9px;font:inherit;cursor:pointer}
+.gx button[aria-pressed=true]{color:var(--gold-ink);background:var(--gold)}
+.gx .gridx{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px;margin:14px 0}
+.gx .tile{padding:10px 12px;background:var(--surface-2);border-radius:12px}
+.gx bdi{font-variant-numeric:tabular-nums}
+.gx .tile strong{font-size:clamp(17px,2vw,24px);display:block;direction:ltr;text-align:right}
+.gx .track{height:6px;border-radius:6px;overflow:hidden;background:var(--rule);margin:7px 0}
+.gx .track i{display:block;height:100%;background:var(--gold)}
+.gx svg{width:100%;height:185px;display:block}
+.gx input{width:100%;accent-color:var(--gold);cursor:ew-resize}
+.gx summary{cursor:pointer;padding:9px 0}
+.gx details{border-top:1px solid var(--rule);margin-top:14px}
+.gx .pair{display:flex;align-items:center;gap:8px;margin:6px 0}
+.gx .pair span{flex:1;display:flex}
+.gx .pair i{display:block;height:9px;border-radius:2px}
+.gx .pair bdi{min-width:62px;text-align:center}
+@media(prefers-reduced-motion:no-preference){.gx .tile,.gx .pair i,.gx .track i{animation:gxshow .35s ease-out both}@keyframes gxshow{from{opacity:.2;transform:translateY(4px)}}}
 </style>
 </head>
 <body>
@@ -1720,11 +1742,73 @@ const gexMk = g => { const m = (g || {}).market;
   return g && g.asof ? `${'وقت الجلب'} ${fStamp.format(new Date(g.asof))}` : ''; };
 /* gex.stale (fetch_gold.gex_stale): the snapshot missed 2+ weekdays, so every GEX number, "live" included, is from that session */
 const gexStale = g => (g || {}).stale ? `<span class="fresh stale">${'GEX متوقف: آخر لقطة من جلسة'} ${fDay.format(toDate(g.stale.session))}</span>` : '';
+let gxRange='near',gxSign=1;
+function gammaPanel(x){
+  if(!x)return '';
+  const groups=x.groups||{},group=groups[gxRange]||{},v=group.values;
+  const n=a=>a==null?'—':nf2.format(a), usd=a=>a==null?'—':'$'+n(a/1e6)+'M';
+  const pct=a=>a==null?'—':n(a*100)+'%', tile=(title,value)=>`<div class="tile"><small>${title}</small><strong>${value}</strong></div>`;
+  const status={occ_session_unverified:'تاريخ تسوية OCC غير مثبت',dealer_inventory_unknown:'تمركز صانع السوق تقديري',spot_old:'سعر GLD قديم أو السوق مغلق',indicative:'أسعار خيارات استرشادية',thin_near:'تغطية الاستحقاقات القريبة ناقصة',gc_unsynced:'تعذّر تزامن GLD وGC',tree_uncertain:'مقارنة التسعير الأمريكي غير حاسمة',sign_conflict:'تعارض الإشارة',outside_session:'خارج الجلسة',input_failure:'تعذّر جلب المدخلات',rate_unavailable:'الفائدة غير متاحة'};
+  const reasons=(x.reasons||[]).map(k=>esc(status[k]||k)).join(' · ');
+  const tabs=[['all','الكل'],['near','حتى 14 يومًا'],...['0','1–3','4–7','8–14','15–30','31–60','61–90','91+'].map(k=>[k,k+' DTE'])];
+  let h=`<section class="gx"><div class="line"><strong>خريطة تمركز الخيارات · GLD</strong><span class="badge">${x.archived?'أرشيف · ':''}للبحث فقط · محجوبة عن التوقع</span></div>
+  <p>${x.asof?fStamp.format(new Date(x.asof)):''} · OCC × Alpaca · ${esc(x.feed||'—')}</p><p>${reasons}</p>`;
+  if(!x.groups)return h+'</section>';
+  h+=`<div class="tags">${tabs.map(([k,t])=>`<button dir="ltr" data-gxr="${k}" aria-pressed="${gxRange===k}">${t}</button>`).join('')}</div>
+  <div class="line"><span>تغطية المراكز المفتوحة المتاحة</span><bdi>${pct(group.coverage)}</bdi></div>
+  <div class="track"><i style="width:${100*(group.coverage||0)}%"></i></div><small>${nf0.format(group.used||0)} من ${nf0.format(group.oi||0)} مركز · ${group.contracts||0} سلسلة صالحة</small>`;
+  if(v){
+    const net=gxSign===1?v.net:v.reverse;
+    const roots=a=>a.length?a.map(([p,d])=>n(p)+((d==='up')===(gxSign===1)?' ↑':' ↓')).join(' · '):'لا تقاطع مرصود';
+    const wall=a=>a.length?n(a[0].strike):'—';
+    h+=`<div class="line"><small>افتراض صانع السوق</small><button data-gxs>${gxSign===1?'شراء Calls وبيع Puts':'بيع Calls وشراء Puts'} ⇄</button></div>
+    <div class="gridx">${tile('سعر GLD',n(x.spot))}${tile('Gross Gamma',usd(v.gross))}${tile('Net GEX المفترض',usd(net))}${tile('Call Wall',wall(v.calls))}${tile('Put Wall',wall(v.puts))}</div>
+    <p>بالدولار لحركة 1% في GLD. الجداران أكبر تركّز مرجّح بغاما فوق السعر لخيارات الشراء وتحته لخيارات البيع، مع احتساب السعر نفسه.</p>
+    <p>المكافئ التقريبي على GC · ${x.gc_ratio ? 'Call '+n(v.calls[0]?.strike!=null?v.calls[0].strike*x.gc_ratio:null)+' · Put '+n(v.puts[0]?.strike!=null?v.puts[0].strike*x.gc_ratio:null):'محجوب لغياب التزامن'}</p>
+    <div class="line"><strong>منحنى Gamma</strong><small>Zero Gamma · <bdi>${roots(v.roots)}</bdi></small></div>`;
+    const a=v.profile, max=Math.max(1,...a.map(p=>Math.abs(p[1]))),px=p=>600*(p-a[0][0])/(a.at(-1)[0]-a[0][0]),py=g=>95-83*g*gxSign/max;
+    h+=`<div dir="ltr"><svg viewBox="0 0 600 190" preserveAspectRatio="none" role="img" aria-label="Gamma عند أسعار GLD افتراضية">
+    <rect width="600" height="95" fill="#39bc9b" opacity=".065"/><rect y="95" width="600" height="95" fill="#e07570" opacity=".06"/>
+    <path d="M0 95H600 M300 0V190" stroke="var(--muted)" stroke-dasharray="4 5"/>
+    <polyline stroke="var(--gold)" stroke-width="2.5" vector-effect="non-scaling-stroke" fill="none" points="${a.map(([p,g])=>px(p)+','+py(g)).join(' ')}"/>
+    <line id="gxCursor" x1="300" x2="300" y2="190" stroke="var(--ink)"/></svg>
+    <input id="gxSeek" aria-label="حرّك سعر GLD الافتراضي" type="range" min="0" max="${a.length-1}" value="${a.findIndex(p=>p[0]>=x.spot-.0005)}">
+    <div class="line"><small>${n(a[0][0])}</small><bdi id="gxRead">GLD ${n(x.spot)} · ${usd(net)}</bdi><small>${n(a.at(-1)[0])}</small></div></div>
+    <details><summary>حساسية نقاط الانقلاب لتغيّر IV</summary><p>خفض 10% · <bdi>${roots(v.iv_down)}</bdi></p><p>رفع 10% · <bdi>${roots(v.iv_up)}</bdi></p><p>النطاق ±10% من السعر. السهم يصف اتجاه عبور الصفر، ولا يتنبأ بحركة الذهب.</p></details>`;
+    const peak=Math.max(1,...v.strikes.flatMap(p=>p.slice(1)));
+    h+=`<details open><summary>أكبر تركّزات Gamma حول السعر</summary><div dir="ltr"><div class="line"><small>Puts</small><small>GLD</small><small>Calls</small></div>${[...v.strikes].sort((a,b)=>b[1]+b[2]-a[1]-a[2]).slice(0,10).sort((a,b)=>b[0]-a[0]).map(([k,c,p])=>`<div class="pair"><span style="justify-content:flex-end" title="${usd(p)}"><i style="background:#df897d;width:${100*p/peak}%"></i></span><bdi>${n(k)}</bdi><span title="${usd(c)}"><i style="background:#44b8a5;width:${100*c/peak}%"></i></span></div>`).join('')}</div></details>`;
+  }else h+='<p>لا تتوفر عقود صالحة لهذا النطاق. القيم المفقودة لا تعني تعرّضًا صفريًا.</p>';
+  const history=(x.history||[]).filter(row=>row[gxRange]).slice(-10).reverse();
+  if(history.length)h+=`<details><summary>انتقال الجدران · آخر لقطة متاحة من كل جلسة</summary><div class="tablebox"><table><thead><tr><th>التاريخ</th><th>GLD</th><th>Call</th><th>Put</th><th>التغطية</th></tr></thead><tbody>${history.map(row=>`<tr><td>${esc(row.date)}</td><td>${n(row.spot)}</td><td>${n(row[gxRange].call?.strike)}</td><td>${n(row[gxRange].put?.strike)}</td><td>${pct(row[gxRange].coverage)}</td></tr>`).join('')}</tbody></table></div></details>`;
+  return h+`<details><summary>مصادر اللقطة وحدودها</summary>
+  <p>جلسة OI المطلوبة ${esc(x.expected_oi)} · سعر GLD من ${esc(x.spot_time)} · GC من ${esc(x.gc_time||'—')}</p>
+  <p>مقارنة Gamma مع Alpaca · ${x.counts?.gamma_pairs||0} سلسلة، منها ${x.counts?.gamma_disagreement||0} تتجاوز فروقها 10%. هذا فحص تقريبي.</p><p>النموذج الأوروبي BSM بفائدة EFFR تقريبية من ${esc(x.rate_date)} وعائد توزيعات صفري. المقارنة بشجرة أمريكية على ${x.tree_n} سلسلة. أعلى فرق نسبي ${pct(x.tree_max_gap)}.</p>
+  <p>مقارنة الإشارة لكل الآجال مع جلسة Tradytics ${esc(x.flow_session||'—')} · ${({opposite:'متعاكسة',same:'متفقة',neutral:'صفرية'})[x.comparison]||'غير متاحة'} وفق افتراض شراء Calls وبيع Puts فقط. قد يختلف التوقيت والتعريف.</p></details></section>`;
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-gxr],[data-gxs]');
+  if(!b)return;
+  if(b.dataset.gxr)gxRange=b.dataset.gxr;else gxSign*=-1;
+  const box=b.closest('.gx');
+  box.outerHTML=gammaPanel(DATA.gamma_lab);
+  document.querySelector(b.dataset.gxr?'.gx [aria-pressed=true]':'.gx [data-gxs]')?.focus({preventScroll:true});
+});
+document.addEventListener('input',e=>{
+  if(e.target.id!=='gxSeek')return;
+  const a=DATA.gamma_lab.groups[gxRange].values.profile,[p,g]=a[+e.target.value];
+  const line=document.getElementById('gxCursor'),x=600*(p-a[0][0])/(a.at(-1)[0]-a[0][0]);
+  line.setAttribute('x1',x);line.setAttribute('x2',x);
+  document.getElementById('gxRead').textContent='GLD '+nf2.format(p)+' · $'+nf2.format(g*gxSign/1e6)+'M';
+});
 R.gex = () => {
   const g = DATA.gex;
   let h = head('GEX على GLD: مستويات Gamma',
     'Net GEX وZero Gamma والـ Walls محسوبة من سلسلة خيارات GLD.',
     ['Tradytics', g && g.asof ? `${'بيانات السوق'}: ${gexMk(g)}` : ''], 'gex', g && g.asof ? fresh((g.market || {}).session || g.asof.slice(0, 10), 4) : '');
+  h += gammaPanel(DATA.gamma_lab);
+  h += '<h3>تقدير Tradytics · لقطة مستقلة</h3>';
+  if(g?.spot_src==='alpaca_sip_close')h+='<p>مرجع GLD هو إغلاق جلسة اللقطة من Alpaca SIP.</p>';
+  if(g?.spot_src==='same_session_close')h+='<p>مرجع GLD هو إغلاق جلسة اللقطة.</p>';
   h += about('gex', ABOUT.gex());
   if (!g || !g.spot) return h + noData();
   const r = g.gc_ratio, lvl = v => v == null ? '—' : `${r ? USD(v * r) : USD(v)}`, gld = v => v == null ? '' : `GLD ${bd(nf2.format(v))}`;
