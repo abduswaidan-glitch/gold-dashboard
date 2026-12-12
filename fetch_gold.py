@@ -2707,6 +2707,8 @@ def fetch_gex():
     if bad:
         raise RuntimeError(f"Tradytics GLD: unusable reply ({_fields_text(f)})")
     session, lv = d["date"], d.get("levels") if f["levels"] == "ok" else {}
+    dry = os.environ.get("DRY_RUN", "").strip().lower() == "true"
+    log(f"GEX reply session {session}")                  # تاريخ الجلسة ليس قيمة مرخّصة
     lvv = {k: (num(lv[k]) if f[k] == "ok" else None) for k in GEX_LEVELS}
     t = dt.datetime.fromisoformat(str(d["time"]).replace("Z", "+00:00")) if f["time"] == "ok" else None
     if f["spot"] == "ok":
@@ -2716,6 +2718,12 @@ def fetch_gex():
         # الرسمي لتاريخ جلسة اللقطة نفسه فقط: إغلاق يوم آخر يُزيح نطاق ±12% والسعر المعروض، فلا يُستعمل
         S = num(load(GLD_CLOSE, {}).get(session))
         if not S or S <= 0:
+            latest_close, provider_state = max(load(GLD_CLOSE, {}) or [""]), f["spot"]
+            log(f"GEX rejected: provider spot {provider_state}; no GLD close for session {session} "
+                f"(latest stored GLD close {latest_close or 'none'})")
+            if dry:                                      # التشغيل التجريبي يختبر المنحنى والجلسة السابقة رغم الرفض
+                _log_profile(gex_profile(key, session, None))
+                gex_probe_session(key, (load(OUT, {}).get("gex") or {}).get("market", {}).get("session"), session)
             raise RuntimeError(f"Tradytics GLD: spot {f['spot']} and no GLD close for session {session} ({_fields_text(f)})")
         spot_src, spot_date = "gld_close", session
     provider_state = f["spot"]                     # حالة الحقل لا قيمته
@@ -2731,9 +2739,7 @@ def fetch_gex():
     else:
         prof = gex_profile(key, session, S)
     pf = prof.get("fields") or {}
-    log(f"GEX profile: {prof['state']}" + (f"; fields {_fields_text(pf)}; points {prof.get('n_points')}; same session "
-                                          f"{'yes' if prof.get('session_match') else 'no'}; sign {prof.get('sign')}; "
-                                          f"crossings {prof.get('crossings')}" if pf else ""))
+    _log_profile(prof)
     usable = prof.get("state") == "ok" and prof.get("session_match")
     prof_state = "ok" if usable else prof["state"] if prof["state"] != "ok" else "other session"
     if usable and prof.get("mid"):
@@ -2782,7 +2788,7 @@ def fetch_gex():
     g["gc_ratio"] = gc_gld_ratio() or live                          # مستوى GLD × النسبة ≈ مستوى عقد الذهب GC
     g["gc_ratio_src"] = "closes" if g["gc_ratio"] != live else "live"
     log(f"GEX ratio GC/GLD from {g['gc_ratio_src']}")
-    if os.environ.get("DRY_RUN", "").strip().lower() == "true":
+    if dry:
         gex_probe_session(key, (load(OUT, {}).get("gex") or {}).get("market", {}).get("session"), session)
     # السجل حسب جلسة السوق (d)، ووقت الجلب منفصل (fetched). أسطر ما قبل 11 ديسمبر بلا fetched: تاريخها تاريخ الجلب
     hist = [h for h in load(GEX_HIST, []) if not (h.get("fetched") and h.get("d") == session)]
@@ -2795,6 +2801,14 @@ def fetch_gex():
     log(f"GEX {'ok: every indicator available' if not missing else 'partial: ' + ', '.join(f'{k} {fields[k]}' for k in missing)}"
         f"; session {session}")
     return {"gex": g}
+
+
+def _log_profile(prof):
+    """حالات منحنى Gamma في السجل العام: حالة الطلب والحقول وعدد النقاط والإشارة، بلا قيم."""
+    pf = prof.get("fields") or {}
+    log(f"GEX profile: {prof['state']}" + (f"; fields {_fields_text(pf)}; points {prof.get('n_points')}; same session "
+                                          f"{'yes' if prof.get('session_match') else 'no'}; sign {prof.get('sign')}; "
+                                          f"crossings {prof.get('crossings')}" if pf else ""))
 
 
 def gex_probe_session(key, prev_session, session):

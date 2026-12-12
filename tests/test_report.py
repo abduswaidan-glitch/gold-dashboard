@@ -519,6 +519,23 @@ def test_gex_spot(tmp, F):
         except RuntimeError as e:
             check("no GLD close for session 2026-12-11" in str(e) and "spot=missing" in str(e) and "352" not in str(e),
                   f"gex: no close for the session itself: visible failure, no older close ({e})")
+        # 3ب) والتشغيل التجريبي يختبر المنحنى والجلسة السابقة رغم الرفض، ويكتب السبب بلا قيم
+        shutil.copy("data.json", "data.json.bak")
+        dj = json.load(open("data.json", encoding="utf-8"))
+        dj["gex"] = {"market": {"session": "2026-12-08"}}
+        json.dump(dj, open("data.json", "w", encoding="utf-8"))
+        os.environ["DRY_RUN"] = "true"
+        del calls[:], LOGS[:]
+        try:
+            F.fetch_gex()
+        except RuntimeError:
+            pass
+        os.environ.pop("DRY_RUN")
+        shutil.move("data.json.bak", "data.json")
+        check(any(c[0].endswith("/profile") for c in calls) and any(c[1].get("date") == "2026-12-08" for c in calls)
+              and any("GEX rejected" in x and "latest stored GLD close 2026-12-10" in x for x in LOGS)
+              and any("GEX reply session 2026-12-11" in x for x in LOGS),
+              f"gex dry run: a rejected snapshot still tests the profile and the stored session, and logs why ({len(calls)} calls)")
         state["body"] = copy.deepcopy(base)
         # 4) spot من المزوّد مفضَّل، وflip موجود من المستويات
         state["body"]["spot"] = 351.0
