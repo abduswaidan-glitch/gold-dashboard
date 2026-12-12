@@ -566,8 +566,9 @@ function seenAt(src, d){ const s = ((DATA.releases || {})[src] || {})[d]; return
 function untilText(t){
   const ms = t - Date.now(); if (ms <= 0) return 'متوقع الآن؛ يُفحص كل ساعة حتى يظهر';
   const h = Math.floor(ms / 36e5), d = Math.floor(h / 24);
-  return d ? `بعد ${d} يوم و${h % 24} ساعة` : `بعد ${h} ساعة`;
+  return d ? `بعد ${daysAr(d, true)}${h % 24 ? ` و${hoursAr(h % 24)}` : ''}` : `بعد ${hoursAr(h)}`;
 }
+const hoursAr = n => n <= 1 ? 'ساعة' : n === 2 ? 'ساعتين' : `${n} ${n <= 10 ? 'ساعات' : 'ساعة'}`;
 
 /* ================= math helpers ================= */
 const PERIODS = {m:{days:30, ar:'شهر', en:'Month', it:'Mese', es:'Mes'}, q:{days:91, ar:'ربع سنة', en:'Quarter', it:'Trimestre', es:'Trimestre'},
@@ -610,6 +611,8 @@ function daysAr(n, gen){
   const r = n % 100;
   return `${n} ${n >= 100 && r <= 2 ? 'يوم' : r >= 3 && r <= 10 ? 'أيام' : 'يومًا'}`;
 }
+/* شهر البيانات مؤرَّخ بأول يومه (2026-09-01 = بيانات سبتمبر)، فيُقاس عمره من آخر يوم فيه */
+const monthEnd = s => s ? new Date(Date.UTC(+s.slice(0, 4), +s.slice(5, 7), 0)).toISOString().slice(0, 10) : s;
 /* freshness: how old is the latest data point vs. what the source normally allows */
 function fresh(lastDate, maxDays){
   if (!lastDate) return '';
@@ -844,7 +847,7 @@ R.countries = () => {
   const entries = Object.entries(DATA.countries || {});
   const latest = entries.reduce((a, [, s]) => last(s)[0] > a ? last(s)[0] : a, '');
   let h = head('مشتريات الدول من الذهب', '',
-    ['شهري', 'تأخير نحو 50 يومًا', `${entries.length} ${'دولة'}`, seenChip('imf', latest), `${'التحديث القادم'}: ${'مستمر خلال الشهر، ويُفحص مرتين يوميًا'}`], 'imf', fresh(latest, 80));
+    ['شهري', 'تأخير نحو 50 يومًا', `${entries.length} ${'دولة'}`, seenChip('imf', latest), `${'التحديث القادم'}: ${'مستمر خلال الشهر، ويُفحص مرتين يوميًا'}`], 'imf', fresh(monthEnd(latest), 80));
   h += about(id, ABOUT.countries());
   if (!entries.length) return h + noData();
 
@@ -901,7 +904,7 @@ ABOUT.cb = () => [
 R.cb = () => {
   const id = 'cb', p = state.period[id], cb = DATA.central_banks || {}, s = cb.series || [];
   let h = head('البنوك المركزية: الإجمالي العالمي', '',
-    ['شهري', cb.as_of ? `${'حتى'} ${fMonth.format(toDate(cb.as_of))}` : '', cb.reporting ? `${cb.reporting} بنكًا مركزيًا أبلغ عن هذا الشهر` : ''], 'imf', fresh(cb.as_of, 80));
+    ['شهري', cb.as_of ? `${'حتى'} ${fMonth.format(toDate(cb.as_of))}` : '', cb.reporting ? `${cb.reporting} بنكًا مركزيًا أبلغ عن هذا الشهر` : ''], 'imf', fresh(monthEnd(cb.as_of), 80));
   h += about(id, ABOUT.cb());
   h += estCb();
   if (!s.length) return h + noData();
@@ -1313,7 +1316,7 @@ R.f13 = () => {
   let h = f13Intro() + sourceWarn('f13');
   if (!f || !f.periods || !f.periods.length) return h + `<p class="empty">${'يُنزَّل أرشيف SEC في أول تشغيل، وقد يستغرق عدة دقائق. أعد تحميل الصفحة بعد انتهائه.'}</p>`;
   const P = f.periods;
-  h += `<div class="meta" style="margin-bottom:10px"><span class="chip">${f13Next(last(P).p)}</span>${seenChip('f13', last(P).p) ? `<span class="chip">${seenChip('f13', last(P).p)}</span>` : ''}${fresh(last(P).p, 150)}</div>`;
+  h += `<div class="meta" style="margin-bottom:10px"><span class="chip">${f13Next(last(P).p)}</span>${seenChip('f13', last(P).p) ? `<span class="chip">${seenChip('f13', last(P).p)}</span>` : ''}${fresh(last(P).p, 185)}</div>`;   // ملف SEC للربع التالي يصل بعد نحو 167 يومًا (f13Next)، ومهلة أسبوعين
   const pts = P.map((q, i) => ({d: q.p, line: q.total, buy: q.buy, sell: q.sell, P: q, idx: i,
     delta: i ? q.total - P[i - 1].total : 0, pct: i && P[i - 1].total ? (q.total - P[i - 1].total) / P[i - 1].total * 100 : null,
     d3: i >= 3 ? q.total - P[i - 3].total : null})).slice(-WINDOW);
@@ -1724,7 +1727,7 @@ R.gex = () => {
   const g = DATA.gex;
   let h = head('GEX على GLD: مستويات Gamma',
     'Net GEX وZero Gamma والـ Walls محسوبة من سلسلة خيارات GLD.',
-    ['Tradytics', g && g.asof ? `${'بيانات السوق'}: ${gexMk(g)}` : ''], 'gex', g && g.asof ? fresh((g.market || {}).session || g.asof.slice(0, 10), 4) : '');
+    ['Tradytics', g && g.asof ? `${'بيانات السوق'}: ${gexMk(g)}` : ''], 'gex', g && g.asof && !g.stale ? fresh((g.market || {}).session || g.asof.slice(0, 10), 4) : '');
   h += about('gex', ABOUT.gex());
   if (!g || !g.spot) return h + noData();
   const r = g.gc_ratio, lvl = v => v == null ? '—' : `${r ? USD(v * r) : USD(v)}`, gld = v => v == null ? '' : `GLD ${bd(nf2.format(v))}`;
@@ -2078,9 +2081,11 @@ function liveHTML(){
   let rel;
   try { const rtf = new Intl.RelativeTimeFormat(DATE_LOCALE[state.lang], {numeric:'auto'});
     rel = mins < 60 ? rtf.format(-mins, 'minute') : rtf.format(-Math.round(mins / 60), 'hour'); } catch (e) { rel = `${mins} min`; }
-  const st = mins > 360 ? 'late' : mins > 180 ? 'slow' : 'ok';
-  return `<span class="live ${st}" dir="auto" title="${'البيانات تُحدَّث تلقائيًا'}"><i aria-hidden="true"></i><b>${'مباشر'}</b><span>· ${'آخر تحديث'} ${rel}</span></span>`;
+  const paused = weekendPause(chk), st = paused ? 'slow' : mins > 360 ? 'late' : mins > 180 ? 'slow' : 'ok';
+  return `<span class="live ${st}" dir="auto" title="${'البيانات تُحدَّث تلقائيًا'}"><i aria-hidden="true"></i><b>${paused ? 'عطلة' : 'مباشر'}</b><span>· ${'آخر تحديث'} ${rel}</span></span>`;
 }
+/* run_loop.sh يتوقف من السبت 06:00 بتوقيت فيينا حتى الإثنين: توقف مقصود إن كان آخر فحص يوم السبت نفسه (أي قبل التوقف بأقل من 6 ساعات) */
+const weekendPause = chk => isWeekend() && new Intl.DateTimeFormat('en-US', {weekday: 'short', timeZone: 'Europe/Vienna'}).format(new Date(chk)) === 'Sat';
 setInterval(() => { if (STATUS) renderMast(); }, 60000);
 
 /* حارس الدستور: شريط أحمر أعلى الصفحة عند أي مخالفة، وسطر في التذييل (المادة 24 مكرر) */
@@ -2130,8 +2135,9 @@ function renderMast(){
   if (chk){
     const g = new Date(chk), age = (Date.now() - g.getTime()) / 36e5;
     up += `<span dir="auto">${'آخر فحص تلقائي'}: ${fStamp.format(g)}</span>`;
-    up += age > 6 ? ` <span class="fresh stale">${`التحديث متوقف منذ ${Math.floor(age)} ساعة`}</span>`
-      : ` <span class="fresh ok">${'يُفحص كل ساعة ✓'}</span>`;
+    up += weekendPause(chk) ? ` <span class="muted">${'متوقف في العطلة الأسبوعية، ويعود صباح الإثنين'}</span>`
+      : age > 6 ? ` <span class="fresh stale">${`التحديث متوقف منذ ${Math.floor(age)} ساعة`}</span>`
+      : ` <span class="fresh ok">${'يُحدَّث كل 30 دقيقة ✓'}</span>`;
   }
   document.getElementById('updated').innerHTML = up;
 }
