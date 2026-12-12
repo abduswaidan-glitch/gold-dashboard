@@ -81,6 +81,25 @@ def compare(o, a, dates, session):
                 date_histogram=dated, prior_close_count=dated[str(session)])
 
 
+def oi_policy(occ_rows, previous, verified_session=None):
+    """Only independent settlement evidence can establish the OCC as-of date.
+    Alpaca never fills missing positions. Passing this check alone cannot enable forecasts.
+    """
+    if not occ_rows:
+        reason = 'missing'
+    elif verified_session is None:
+        reason = 'unverified_session'
+    elif verified_session != previous or type(previous) is not dt.date:
+        reason = 'wrong_session'
+    elif any(type(v) is not int or v < 0 for v in occ_rows.values()):
+        reason = 'invalid_oi'
+    else:
+        reason = 'verified_previous_close'
+    return dict(primary='OCC', comparison_only='Alpaca', status=reason,
+                occ_asof=str(verified_session) if verified_session else None,
+                forecast_use=False)
+
+
 def run():
     now = dt.datetime.now(dt.timezone.utc)
     today = now.astimezone(NY).date()
@@ -96,7 +115,7 @@ def run():
     o = parse_occ(res.text, today)
     a, dates = alpaca(get,today)
     print('OI_TIME', json.dumps(dict(start=now.isoformat(), end=dt.datetime.now(dt.timezone.utc).isoformat(),
-        trading_day=today in sessions, previous=str(prev), occ_asof=None, forecast_use=False,
+        trading_day=today in sessions, previous=str(prev), **oi_policy(o, prev),
         occ_fingerprint=fingerprint(o), alpaca_fingerprint=fingerprint(a))))
     for label, days in [('ALL',None),('0DTE',0),('0_14',14)]:
         def select(rows):

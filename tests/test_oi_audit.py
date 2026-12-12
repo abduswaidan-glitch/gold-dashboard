@@ -34,3 +34,21 @@ class Audit(unittest.TestCase):
         row['type']='put'
         with self.assertRaises(ProbeError):
             alpaca(get,TODAY)
+
+    def test_primary(self):
+        from oi_audit import oi_policy
+        prior = TODAY - dt.timedelta(days=1)
+        for data, stamp, status in [
+            ({}, prior, 'missing'),
+            ({C:0}, None, 'unverified_session'),
+            ({C:1}, TODAY, 'wrong_session'),
+            ({C:1}, prior-dt.timedelta(days=1), 'wrong_session'),
+            ({C:None}, prior, 'invalid_oi'),
+            ({C:0}, prior, 'verified_previous_close'),
+        ]:
+            with self.subTest(status=status):
+                policy = oi_policy(data, prior, stamp)
+                self.assertEqual(policy['primary'], 'OCC')
+                self.assertEqual(policy['comparison_only'], 'Alpaca')
+                self.assertEqual(policy['status'], status)
+                self.assertFalse(policy['forecast_use'])
