@@ -2597,7 +2597,9 @@ def fetch_gex():
     if r.status_code != 200:
         raise RuntimeError(f"Tradytics GLD: HTTP {r.status_code}")
     d = r.json().get("data") or {}
-    S, total, lv, rows = num(d.get("spot")), num(d.get("total")), d.get("levels") or {}, d.get("rows") or []
+    # ردّهم بلا spot (فحص 9 ديسمبر): سعر GLD هو آخر إغلاق محفوظ في تاريخ جلستهم أو قبله
+    past = [v for k, v in sorted(load(GLD_CLOSE, {}).items()) if k <= str(d.get("date"))]
+    S, total, lv, rows = num(d.get("spot")) or (num(past[-1]) if past else None), num(d.get("total")), d.get("levels") or {}, d.get("rows") or []
     if not S or total is None or d.get("unit") != "usd_per_1pct_move" or not d.get("date") or len(rows) < 10:
         raise RuntimeError(f"Tradytics GLD: unexpected reply (spot {S}, unit {d.get('unit')}, rows {len(rows)})")
     now = dt.datetime.now(dt.timezone.utc)

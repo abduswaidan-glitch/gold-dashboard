@@ -198,6 +198,30 @@ def main():
     check("gex tradytics: errors carry the status or the error type, never the key",
           errs == ["Tradytics GLD: HTTP 403", "Tradytics GLD: ConnectionError", "needs the TRADYTICS_API_KEY secret"], str(errs))
 
+    # ردّهم بلا spot (9 ديسمبر): السعر آخر إغلاق GLD محفوظ في تاريخ جلستهم أو قبله، لا إغلاق بعده
+    import tempfile
+    reply = {"data": {"time": "2026-12-09T19:40:21Z", "date": "2026-12-09", "unit": "usd_per_1pct_move", "total": -9.5e8,
+                      "levels": {"call_wall": 360, "put_wall": 330, "flip": None},
+                      "rows": [{"strike": k, "call": 1e6, "put": 2e6, "net": -1e6} for k in range(300, 400, 5)]}}
+    class Ok:
+        status_code, headers = 200, {}
+        def json(self): return reply
+    cwd = os.getcwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        os.chdir(tmp); os.makedirs("data")
+        F.save(F.GLD_CLOSE, {"2026-12-07": 346.38, "2026-12-09": 349.1, "2026-12-10": 999.0})
+        os.environ["TRADYTICS_API_KEY"] = key
+        F.requests.get = lambda *a, **k: Ok()
+        try:
+            g = F.fetch_gex()["gex"]
+        finally:
+            F.requests.get = real_get
+            os.environ.clear(); os.environ.update(env)
+            os.chdir(cwd)
+    check("gex tradytics: no spot in the reply -> GLD close of their session date", g["spot"] == 349.1
+          and g["total_m"] == -950.0 and g["zero_all"] is None and g["strikes"], str(g.get("spot")))
+
+
     # OpenRouter (8 ديسمبر): ردّ Chat Completions يُقرأ بشكل Messages API، والقطع عند الحد يبقى قطعًا، والخطأ بلا المفتاح
     okey = "sk-or-" + "y" * 30
     class OR:
