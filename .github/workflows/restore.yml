@@ -1,0 +1,91 @@
+name: Restore Dec 11 GLD once
+on:
+  push:
+    branches: [codex/restore-gld-dec11]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event.before == '73dc32bd3773685303efcc2ff2bb479a5405acdd' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 73dc32bd3773685303efcc2ff2bb479a5405acdd
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests && python -m unittest discover -s tests -p test_gamma.py
+      - name: Read private snapshot
+        env:
+          DATA_REPO: abduswaidan-glitch/gold-data
+          DATA_REPO_TOKEN: ${{ secrets.DATA_READ_TOKEN }}
+        run: bash data_sync.sh pull
+      - name: Collect and validate GLD snapshot
+        env:
+          TRADYTICS_API_KEY: ${{ secrets.TRADYTICS_API_KEY }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          AI_REPORT: 'off'
+        run: |
+          python - <<'PY'
+          import os
+          import fetch_gold as f
+          root=os.path.join(os.environ['RUNNER_TEMP'],'gold-data')
+          def original(path):
+              return f.load(os.path.join(root,path),None)
+          assert original(f.STATUS_OUT)['sources']['gex']['ok'] is False
+          import datetime as dt
+          f.is_due = lambda name,*args: name == 'gex'
+          f.fj_read = lambda: None
+          f.macro_wire = lambda: (_ for _ in ()).throw(RuntimeError('offline'))
+          f.publish_news = lambda *a: None
+          f.positioning = lambda *a: None
+          f.update_estimates = lambda *a: f.load(f.STATUS_OUT,{})['sources'].get('estimates',{})
+          f.main()
+          state=f.load(f.STATUS_OUT,{})['sources']['gex']
+          if not state['ok']:
+              error=state.get('error','')
+              allowed=('GLD SIP','GLD close','GLD invalid','Tradytics GLD invalid','Tradytics GLD: HTTP')
+              raise SystemExit(error[:65] if error.startswith(allowed) else 'GLD recovery failed')
+          g=f.load(f.OUT,{})['gex']
+          assert g['market']['session']=='2026-12-11' and not g.get('stale')
+          assert g['history'][-1]['d']==g['market']['session']
+          assert g['spot_src']=='alpaca_sip_close' and g['n_strikes']>=10
+          def keep(path,keys):
+              old=original(path)
+              new=f.load(path,None)
+              for k in keys:
+                  old[k]=new[k]
+              f.save(path,old)
+          keep(f.STATE,['gex','zone_ids'])
+          keep(f.RELEASES,['gex'])
+          keep(f.OUT,['gex','direction_filter','data_utc','releases'])
+          data=f.load(f.OUT,None)
+          assert data['ai']==original(f.OUT)['ai']
+          assert data['direction_filter']['gex']['market']['session']=='2026-12-11'
+          assert not data['direction_filter']['gex'].get('stale')
+          status=original(f.STATUS_OUT)
+          status['sources']['gex']=state
+          status['data_utc']=data['data_utc']
+          f.save(f.STATUS_OUT,status)
+          print('VERIFIED',g['market']['session'],g['spot_src'],g['n_strikes'])
+          PY
+      - name: Original guard on recovered copy
+        run: python constitution_guard.py --fix-data --status && python constitution_guard.py --ci
+      - name: Save only validated changes to private data at expected revision
+        env:
+          DATA_REPO: abduswaidan-glitch/gold-data
+          DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+        run: |
+          set -e
+          source data_sync.sh
+          test "$(git -C "$DATA_DIR" rev-parse HEAD)" = "c34ad08df60c03c942e18039afbc434658ce9058"
+          for path in data.json status.json data/gex_history.json data/state.json data/releases.json; do
+            cp "$path" "$DATA_DIR/$path"
+            git -C "$DATA_DIR" add -- "$path"
+          done
+          git -C "$DATA_DIR" commit -qm "Restore validated GLD snapshot for 2026-12-11"
+          dgit -C "$DATA_DIR" push -q origin HEAD:main
