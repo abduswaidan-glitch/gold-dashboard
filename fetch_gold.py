@@ -2580,6 +2580,53 @@ def gex_market(g):
             "src": src}
 
 
+def gld_reference(session, spot, now):
+    """Tradytics index spot, SPDR same-session close, or a completed GLD SIP daily bar."""
+    try:
+        date = dt.date.fromisoformat(session)
+    except (ValueError, TypeError):
+        raise RuntimeError("GLD invalid session") from None
+    local = now.astimezone(NEW_YORK)
+    if date > local.date() or date.weekday() >= 5 or session != date.isoformat():
+        raise RuntimeError("GLD invalid session")
+    if spot is not None:
+        if not 50 <= spot <= 2000:
+            raise RuntimeError("GLD invalid provider price")
+        return spot, "tradytics"
+    close = num(load(GLD_CLOSE, {}).get(session))
+    if close and 50 <= close <= 2000:
+        return close, "same_session_close"
+    # Never use today's partial candle. Leave time for the free historical SIP window.
+    end = dt.datetime.combine(date, dt.time(16, 15), NEW_YORK)
+    if local < end + dt.timedelta(minutes=20):
+        raise RuntimeError("GLD close not final")
+    headers = {"APCA-API-KEY-ID": os.getenv("ALPACA_API_KEY"),
+               "APCA-API-SECRET-KEY": os.getenv("ALPACA_SECRET_KEY")}
+    if not all(headers.values()):
+        raise RuntimeError("GLD historical key missing")
+    try:
+        res = requests.get("https://data.alpaca.markets/v2/stocks/GLD/bars",
+                           headers=headers, allow_redirects=False, timeout=TIMEOUT,
+                           params={"timeframe": "1Day", "adjustment": "raw", "feed": "sip",
+                                   "start": session, "end": end.isoformat(), "limit": 2})
+        if res.status_code != 200:
+            raise RuntimeError(f"GLD SIP HTTP {res.status_code}")
+        result = res.json()
+        bars = result.get("bars") or []
+        if result.get("symbol") != "GLD" or len(bars) != 1 or result.get("next_page_token"):
+            raise RuntimeError("GLD SIP missing or ambiguous bar")
+        bar = bars[0]
+        at = dt.datetime.fromisoformat(bar["t"].replace("Z", "+00:00"))
+        price = float(bar["c"])
+        if (not at.tzinfo or at.astimezone(NEW_YORK).date() != date or
+                not 50 <= price <= 2000 or not float(bar["l"]) <= price <= float(bar["h"])
+                or not float(bar["v"]) > 0):
+            raise RuntimeError("GLD SIP date or OHLC mismatch")
+        return price, "alpaca_sip_close"
+    except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
+        raise RuntimeError("GLD SIP response unavailable") from None
+
+
 def fetch_gex():
     """مستويات Gamma لصندوق GLD من Tradytics. نموذجهم: المتعاملون في الطرف المقابل لصفقات آخر 66 جلسة، لا الفائدة
     المفتوحة وحدها، وGreeks بنموذج Black-Scholes-Merton. الخطة المجانية: 50 طلبًا في اليوم، وبيانات الجلسة السابقة.
@@ -2596,13 +2643,10 @@ def fetch_gex():
         raise RuntimeError(f"Tradytics GLD: HTTP {r.status_code}")
     d = r.json().get("data") or {}
     S, total, lv, rows = num(d.get("spot")), num(d.get("total")), d.get("levels") or {}, d.get("rows") or []
-    spot_src = "tradytics"
-    if not S and d.get("date"):
-        S = num(load(GLD_CLOSE, {}).get(d["date"]))
-        spot_src = "same_session_close"
-    if not S or total is None or d.get("unit") != "usd_per_1pct_move" or not d.get("date") or len(rows) < 10:
-        raise RuntimeError(f"Tradytics GLD: unexpected reply (spot {S}, unit {d.get('unit')}, rows {len(rows)})")
+    if total is None or not math.isfinite(total) or d.get("unit") != "usd_per_1pct_move" or not d.get("date") or len(rows) < 10:
+        raise RuntimeError("Tradytics GLD invalid total, unit, date or rows")
     now = dt.datetime.now(dt.timezone.utc)
+    S, spot_src = gld_reference(d["date"], S, now)
     t = dt.datetime.fromisoformat(str(d.get("time")).replace("Z", "+00:00"))
     ny = t.astimezone(NEW_YORK)
     rth = ny.date().isoformat() == d["date"] and (9, 30) <= (ny.hour, ny.minute) < (16, 0)
@@ -2620,8 +2664,8 @@ def fetch_gex():
     g["gc_ratio"] = gc_gld_ratio() or live                          # مستوى GLD × النسبة ≈ مستوى عقد الذهب GC
     g["gc_ratio_src"] = "closes" if g["gc_ratio"] != live else "live"
     log(f"GEX ratio GC/GLD from {g['gc_ratio_src']}")
-    hist = [h for h in load(GEX_HIST, []) if h.get("d") != now.date().isoformat()]
-    hist.append({"d": now.date().isoformat(), **{k: g[k] for k in ("spot", "total_m", "zero_all", "zero_near", "call_wall", "put_wall", "gc_ratio")}})
+    hist = [h for h in load(GEX_HIST, []) if h.get("d") != d["date"]]
+    hist.append({"d": d["date"], "spot_src": spot_src, **{k: g[k] for k in ("spot", "total_m", "zero_all", "zero_near", "call_wall", "put_wall", "gc_ratio")}})
     save(GEX_HIST, hist[-120:])
     g["history"] = hist[-30:]
     log(f"GEX ok: market time {g['market']}")

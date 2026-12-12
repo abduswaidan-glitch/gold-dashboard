@@ -140,5 +140,25 @@ class Engine(unittest.TestCase):
             e.parse_occ(body + body, dt.date(2026, 12, 14))
 
 
+    @patch.dict("os.environ", ALPACA_API_KEY="fixture", ALPACA_SECRET_KEY="fixture")
+    @patch.object(f, "load", return_value={"2026-12-10": 310})
+    @patch.object(f.requests, "get")
+    def test_exact_session(self, get, load):
+        now = dt.datetime(2026, 12, 12, tzinfo=e.UTC)
+        self.assertEqual(f.gld_reference("2026-12-10", None, now), (310,"same_session_close"))
+        self.assertEqual(f.gld_reference("2026-12-11", 315, now), (315,"tradytics"))
+        with self.assertRaises(RuntimeError):
+            f.gld_reference("2026-12-11", None, now-dt.timedelta(hours=4))
+        get.assert_not_called()
+        get.return_value.status_code = 200
+        bar = dict(t="2026-12-11T05:00:00Z", c=320, h=330, l=310, v=12)
+        get.return_value.json.return_value = dict(symbol="GLD", bars=[bar])
+        self.assertEqual(f.gld_reference("2026-12-11",None,now), (320,"alpaca_sip_close"))
+        for bad in [dict(t="2026-12-10T05:00:00Z"),dict(v=0),dict(c=400)]:
+            get.return_value.json.return_value = dict(symbol="GLD",bars=[{**bar,**bad}])
+            with self.assertRaises(RuntimeError):
+                f.gld_reference("2026-12-11",None,now)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1807,6 +1807,7 @@ R.gex = () => {
     ['Tradytics', g && g.asof ? `${'بيانات السوق'}: ${gexMk(g)}` : ''], 'gex', g && g.asof ? fresh((g.market || {}).session || g.asof.slice(0, 10), 4) : '');
   h += gammaPanel(DATA.gamma_lab);
   h += '<h3>تقدير Tradytics · لقطة مستقلة</h3>';
+  if(g?.spot_src==='alpaca_sip_close')h+='<p>مرجع GLD هو إغلاق جلسة اللقطة من Alpaca SIP.</p>';
   if(g?.spot_src==='same_session_close')h+='<p>مرجع GLD هو إغلاق جلسة اللقطة.</p>';
   h += about('gex', ABOUT.gex());
   if (!g || !g.spot) return h + noData();
