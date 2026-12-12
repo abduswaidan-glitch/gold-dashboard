@@ -119,6 +119,10 @@ def pages(get, endpoint, key, kind, **params):
     seen = set()
     for _ in range(100):
         page = get(endpoint, **params)
+        if (endpoint == "bars" and isinstance(page, dict) and key in page
+                and page[key] is None and not page.get("next_page_token")):
+            # A batch with no bars cannot establish zero daily volume.
+            return
         if not isinstance(page, dict) or not isinstance(page.get(key), kind):
             raise ProbeError(endpoint + "_schema")
         yield page[key]
@@ -157,6 +161,40 @@ def stamp(value, now):
             return t.astimezone(NY)
     except (AttributeError, TypeError, ValueError):
         return None
+
+
+def quality_counts(rows, session):
+    """Dates refer to OI and quotes, not to an independently timestamped Greek."""
+    def quoted(r):
+        return r["quote_time"] is not None and r["quote_time"].date() == session
+
+    def two_sided(r):
+        return bool(r["bid"] and r["ask"] and r["ask"] >= r["bid"])
+
+    def dated_inputs(r):
+        return bool(r["oi_date"] == session and r["oi"] is not None and r["size"]
+                    and r["gamma"] is not None and r["iv"] and two_sided(r) and quoted(r))
+
+    aligned = [r for r in rows if dated_inputs(r)]
+    two_way = [r for r in rows if two_sided(r) and quoted(r)]
+    # 10% of the midpoint is solely a descriptive spread bin, not a trading rule.
+    return dict(expiry_count=len({r["expiry"] for r in rows}),
+                gamma_zero=sum(r["gamma"] == 0 for r in rows),
+                oi_positive_any_date=sum(bool(r["oi"]) for r in rows),
+                any_oi_gamma=sum(r["oi"] is not None and r["gamma"] is not None for r in rows),
+                two_sided=sum(two_sided(r) for r in rows),
+                two_sided_previous=len(two_way),
+                crossed=sum(r["crossed"] for r in rows),
+                spread_le_10pct=sum(20 * (r["ask"]-r["bid"]) <= r["ask"]+r["bid"] for r in two_way),
+                dated_positive_oi=sum(bool(r["oi"]) for r in aligned),
+                dated_positive_oi_gamma=sum(bool(r["oi"] and r["gamma"]) for r in aligned),
+                aligned_calls=sum(r["side"] == "call" for r in aligned),
+                aligned_puts=sum(r["side"] == "put" for r in aligned),
+                aligned_inputs=len(aligned),
+                all_fields=sum(all(r[k] is not None for k in FIELDS) for r in aligned),
+                volume_positive=sum(bool(r["volume"]) for r in rows),
+                traded_previous=sum(bool(r["trade_time"] and r["trade_time"].date() == session) for r in rows),
+                quoted_previous_session=sum(quoted(r) for r in rows))
 
 
 def collect(get, now):
@@ -199,7 +237,8 @@ def collect(get, now):
         snap = chain.get(symbol) or {}
         q, greeks = snap.get("latestQuote") or {}, snap.get("greeks") or {}
         bid, ask = number(q.get("bp"), 0), number(q.get("ap"), 0)
-        if bid is not None and ask is not None and bid > ask:
+        row["crossed"] = bid is not None and ask is not None and bid > ask
+        if row["crossed"]:
             bid = ask = None
         row.update(bid=bid, ask=ask, quote_time=stamp(q.get("t"), now),
                    trade_time=stamp((snap.get("latestTrade") or {}).get("t"), now),
@@ -218,7 +257,7 @@ def collect(get, now):
                 for symbol, bars in batch.items():
                     if symbol not in group:
                         raise ProbeError("bar_symbol")
-                    for bar in bars:
+                    for bar in bars or []:
                         t = stamp(bar.get("t"), now)
                         if t and t.date() == session:
                             if contracts[symbol]["volume"] is not None:
@@ -233,10 +272,20 @@ def collect(get, now):
                   missing_snapshots=len(contracts.keys()-chain.keys()), unmatched_snapshots=len(chain.keys()-contracts.keys()),
                   expirations=len({r["expiry"] for r in contracts.values()}), buckets={})
     report["oi_days"] = {}
+    report["quote_days"] = {}
     for row in contracts.values():
         if row["oi"] is not None:
             key = str(row["oi_date"] or "unknown")
             report["oi_days"][key] = report["oi_days"].get(key, 0) + 1
+        if row["quote_time"]:
+            key = str(row["quote_time"].date())
+            report["quote_days"][key] = report["quote_days"].get(key, 0) + 1
+    for field in ("oi_days", "quote_days"):
+        # Bound log size without suppressing the population of older observations.
+        days = report[field]
+        dates = sorted((key for key in days if key != "unknown"), reverse=True)
+        if len(dates) > 5:
+            days["older"] = sum(days.pop(key) for key in dates[5:])
     for _, label in BUCKETS:
         rows = [r for r in contracts.values() if r["bucket"] == label]
         report["buckets"][label] = dict(count=len(rows), calls=sum(r["side"] == "call" for r in rows),
@@ -248,17 +297,14 @@ def collect(get, now):
             positive_oi=sum(r["oi_date"] == session and bool(r["oi"]) for r in rows),
             positive_oi_with_gamma=sum(r["oi_date"] == session and bool(r["oi"]) and r["gamma"] is not None
                                        for r in rows),
-            aligned_inputs=sum(bool(r["oi_date"] == session and r["oi"] is not None and r["size"]
-                                    and r["gamma"] is not None and r["iv"] and r["bid"] and r["ask"]
-                                    and r["quote_time"] and r["quote_time"].date() == session) for r in rows),
-            quoted_previous_session=sum(bool(r["quote_time"] and r["quote_time"].date() == session) for r in rows))
+            **quality_counts(rows, session))
     report["oi_and_gamma_previous_oi"] = sum(
         r["oi_date"] == session and r["oi"] is not None and r["gamma"] is not None
         for r in contracts.values())
     report["status"] = "partial" if (
         volume_status != "checked" or report["missing_snapshots"] or report["unmatched_snapshots"]
         or report["oi_and_gamma_previous_oi"] != len(contracts)
-        or any(any(r[k] is None for k in FIELDS) for r in contracts.values())
+        or sum(b["all_fields"] for b in report["buckets"].values()) != len(contracts)
     ) else "fields_present"
     return contracts, report
 

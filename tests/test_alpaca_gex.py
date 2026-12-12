@@ -219,3 +219,60 @@ class Diagnosis(unittest.TestCase):
         self.assertIn("calendar http_200_empty", log)
         self.assertIn("contracts http_200_unexpected_schema", log)
         self.assertIn("chain http_200_invalid_json", log)
+
+
+class CoverageQuality(unittest.TestCase):
+    def census(self, bid=1, ask=1.05, gamma=0.25, oi_day=FRI, quote_day=FRI, bars=True, size="100"):
+        def get(endpoint, **params):
+            if endpoint == "calendar":
+                return [{"date": FRI}]
+            if endpoint == "contracts":
+                return dict(option_contracts=[dict(contract(1, 1), size=size, open_interest_date=oi_day,
+                                                   open_interest="2")])
+            if endpoint == "chain":
+                return dict(snapshots={"GLD1": dict(impliedVolatility=.4,
+                    latestQuote=dict(t=quote_day+"T18:00:00Z", bp=bid, ap=ask),
+                    latestTrade=dict(t=FRI+"T17:00:00Z"),
+                    greeks=dict(gamma=gamma, delta=.2, theta=-.5, vega=.1))})
+            if endpoint == "bars":
+                return dict(bars={"GLD1": [dict(t=FRI+"T05:00:00Z", v=1)]} if bars else None)
+            self.fail(endpoint)
+        _, summary = a.collect(get, NOW)
+        return summary["buckets"]["1-3"]
+
+    def test_quality_counts_joint(self):
+        counts = self.census()
+        self.assertEqual(counts["aligned_inputs"], 1)
+        self.assertEqual(counts["all_fields"], 1)
+        self.assertEqual(counts["dated_positive_oi_gamma"], 1)
+        self.assertEqual(counts["spread_le_10pct"], 1)
+        self.assertEqual(counts["aligned_calls"], 1)
+        self.assertEqual(counts["aligned_puts"], 0)
+
+    def test_missing_bar_is_not_zero(self):
+        counts = self.census(bars=False)
+        self.assertEqual(counts["covered"]["volume"], 0)
+        self.assertEqual(counts["aligned_inputs"], 1)
+        self.assertEqual(counts["all_fields"], 0)
+
+    def test_nonpositive_crossed_and_wide(self):
+        self.assertEqual(self.census(bid=0)["two_sided"], 0)
+        self.assertEqual(self.census(bid=2)["crossed"], 1)
+        self.assertEqual(self.census(bid=2)["aligned_inputs"], 0)
+        self.assertEqual(self.census(ask=2)["spread_le_10pct"], 0)
+        self.assertEqual(self.census(ask=2)["aligned_inputs"], 1)
+
+    def test_zero_and_missing(self):
+        counts = self.census(gamma=0)
+        self.assertEqual(counts["gamma_zero"], 1)
+        self.assertEqual(counts["aligned_inputs"], 1)
+        self.assertEqual(counts["dated_positive_oi_gamma"], 0)
+        self.assertEqual(self.census(gamma=None)["gamma_zero"], 0)
+        self.assertEqual(self.census(gamma=None)["aligned_inputs"], 0)
+
+    def test_dates_and_multiplier(self):
+        for args in (dict(oi_day="2026-12-10"), dict(quote_day="2026-12-10"), dict(size=None)):
+            with self.subTest(args=args):
+                counts = self.census(**args)
+                self.assertEqual(counts["any_oi_gamma"], 1)
+                self.assertEqual(counts["aligned_inputs"], 0)
