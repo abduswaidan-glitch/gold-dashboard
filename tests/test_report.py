@@ -75,7 +75,7 @@ def at(day, h, m, s=1, us=574608):
 
 def setup():
     tmp = tempfile.mkdtemp(prefix="gold-report-")
-    for name in ("fetch_gold.py", "ai_pipeline.py", "constitution_guard.py", "CONSTITUTION.md"):
+    for name in ("fetch_gold.py", "gamma_engine.py", "gamma_math.py", "ai_pipeline.py", "constitution_guard.py", "CONSTITUTION.md"):
         shutil.copy(os.path.join(ROOT, name), tmp)
     os.chdir(tmp)
     sys.path.insert(0, tmp)

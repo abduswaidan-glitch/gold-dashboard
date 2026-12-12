@@ -1570,8 +1570,8 @@ def direction_filter(d, now=None):
         r = g["gc_ratio"]
         lv = g.get("live") or {}
         # Tradytics لا يعطي Zero Gamma إلا قرب السعر (±5%): بدونه يُقرأ النظام من إشارة Net GEX عند السعر
-        snap = g["spot"] >= g["zero_all"] if g.get("zero_all") else g["total_m"] >= 0
-        gex = {"regime": lv.get("regime") or ("positive" if snap else "negative"),
+        snap = g.get("total_m")
+        gex = {"regime": lv.get("regime") or (None if snap is None else "positive" if snap > 0 else "negative" if snap < 0 else "neutral"),
                "total_m": lv["total_m"] if lv.get("total_m") is not None else g.get("total_m"),
                "basis": "live" if lv.get("regime") else "snapshot", "live_utc": lv.get("utc"), "price_gc": lv.get("price_gc"),
                "asof": g.get("asof"), "market": g.get("market") or gex_market(g), "snapshot_total_m": g.get("total_m"),
@@ -2496,7 +2496,7 @@ def gc_gld_ratio():
 def gex_live(g, gc_price, now=None):
     """Net GEX ونظام Gamma عند سعر GC الحي، من منحنى اللقطة نفسها (profile محسوب بإعادة Gamma عند أسعار افتراضية).
     خارج الجلسة الأمريكية لا يتداول GLD، فتتجمد total_m ونظام اللقطة عند سعر GLD القديم بينما GC يتحرك؛ هذا يقرأ
-    المنحنى عند S = سعر GC ÷ النسبة في كل تحديث، دون جلب جديد. خارج مدى المنحنى: GC ≥ Zero Gamma × النسبة."""
+    المنحنى عند S = سعر GC ÷ النسبة في كل تحديث، دون جلب جديد. خارج المنحنى لا تستنتج الإشارة من موضع السعر."""
     now = now or dt.datetime.now(dt.timezone.utc)
     r, prof = (g or {}).get("gc_ratio"), sorted((g or {}).get("profile") or [])
     if not (r and gc_price and len(prof) >= 2):
@@ -2509,9 +2509,7 @@ def gex_live(g, gc_price, now=None):
                 total = y1 if x2 == x1 else y1 + (y2 - y1) * (S - x1) / (x2 - x1)
                 break
     if total is not None:
-        regime = "positive" if total >= 0 else "negative"
-    elif g.get("zero_all"):
-        regime, basis = ("positive" if gc_price >= g["zero_all"] * r else "negative"), "zero_gamma"
+        regime = "positive" if total > 0 else "negative" if total < 0 else "neutral"
     else:
         return None
     return {"price_gc": round(gc_price, 1), "s_gld": round(S, 2), "total_m": round(total, 1) if total is not None else None,
@@ -2598,13 +2596,17 @@ def fetch_gex():
         raise RuntimeError(f"Tradytics GLD: HTTP {r.status_code}")
     d = r.json().get("data") or {}
     S, total, lv, rows = num(d.get("spot")), num(d.get("total")), d.get("levels") or {}, d.get("rows") or []
+    spot_src = "tradytics"
+    if not S and d.get("date"):
+        S = num(load(GLD_CLOSE, {}).get(d["date"]))
+        spot_src = "same_session_close"
     if not S or total is None or d.get("unit") != "usd_per_1pct_move" or not d.get("date") or len(rows) < 10:
         raise RuntimeError(f"Tradytics GLD: unexpected reply (spot {S}, unit {d.get('unit')}, rows {len(rows)})")
     now = dt.datetime.now(dt.timezone.utc)
     t = dt.datetime.fromisoformat(str(d.get("time")).replace("Z", "+00:00"))
     ny = t.astimezone(NEW_YORK)
     rth = ny.date().isoformat() == d["date"] and (9, 30) <= (ny.hour, ny.minute) < (16, 0)
-    g = {"spot": round(S, 2), "total_m": round(total / 1e6, 1), "zero_all": lv.get("flip"), "zero_near": None, "near_exp": None,
+    g = {"spot_src": spot_src, "spot": round(S, 2), "total_m": round(total / 1e6, 1), "zero_all": lv.get("flip"), "zero_near": None, "near_exp": None,
          "call_wall": lv.get("call_wall"), "put_wall": lv.get("put_wall"), "major_positive": lv.get("major_positive"),
          "major_negative": lv.get("major_negative"), "max_pain": lv.get("max_pain"), "n_strikes": len(rows), "source": "tradytics",
          "strikes": [[x["strike"], round(x["call"] / 1e6, 2), round(x["put"] / 1e6, 2)] for x in rows
@@ -3613,6 +3615,31 @@ def estimates_pack(d):
                                                                "gold_minus_metals_20d_pct", "corr_60d")}}
     return out if (out["nowcasts"] or out.get("correlations")) else None
 
+def report_digest(data):
+    # One boundary shared by all report writers. Suppress indirect legacy levels too.
+    if "gamma_lab" not in data and not (data.get("gex") or {}).get("stale"):
+        return ai_digest(data)
+    from gamma_engine import report_input
+    clean, note = report_input(data, set(LV_GROUPS["gex"]))
+    digest = ai_digest(clean)
+    digest["gld_options_gamma"] = note
+    return digest
+
+
+def refresh_gamma(data, status):
+    import gamma_engine
+    try:
+        lab = gamma_engine.build(data, (load(PRICES_OUT,{}) or {}).get("last") or {})
+        json.dumps(lab, allow_nan=False)
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, gamma_engine.ProbeError) else "input_failure"
+        lab = {"forecast_use":False, "reasons":[reason], "asof":dt.datetime.now(dt.timezone.utc).isoformat()}
+    lab["history"] = gamma_engine.history(data.get("gamma_lab"), lab)
+    data["gamma_lab"] = lab
+    status["sources"]["gamma_lab"] = {"ok":bool(lab.get("groups")), "checked":lab["asof"],
+                                      "forecast_use":False, "reasons":lab["reasons"]}
+
+
 def ai_digest(d):
     """ملخص مضغوط لكل أقسام المنصة يُرسل إلى Claude (أرقام فقط، دون بيانات شخصية)."""
     g = {}
@@ -4158,7 +4185,7 @@ def ai_report(data, prev, new_major, releases):
         log("AI report: no new major report (COT, IMF, 13F, WGC) since the last one; no tokens used")
         return prev_ai or None, False
     log("AI report triggered by:", ", ".join(new_major) if new_major else "manual request")
-    digest_obj = ai_digest(data)
+    digest_obj = report_digest(data)
     digest_obj["new_reports_triggering_this_update"] = {k: {"data_date": v, "first_seen_utc": (releases.get(k) or {}).get(v)}
                                                         for k, v in (new_major or {}).items() if k not in ("discovery", "daily")}
     try:
@@ -4347,7 +4374,7 @@ def ai_pipeline_report(data, prev, new_major):
         return resp
 
     prev_latest = (prev.get("ai") or {}).get("latest") or {}
-    page, lab, st = AP.run(ai_digest(data), load(PRICES_OUT, {}).get("daily") or [], now.date(), call, AI_MODEL,
+    page, lab, st = AP.run(report_digest(data), load(PRICES_OUT, {}).get("daily") or [], now.date(), call, AI_MODEL,
                            _owner_prompt(), prev=prev_latest.get("state") if prev_latest.get("page") else None,
                            max_searches=AI_SEARCHES, now_utc=now)
     model = AI_MODEL
@@ -4401,7 +4428,7 @@ def haiku_experiment(data, model, effort="xhigh"):
     if not isinstance(opus.get("ar"), dict):
         log("experiment: no published report to read first")
         return None
-    digest = json.dumps(ai_digest(data), ensure_ascii=False, separators=(",", ":"))
+    digest = json.dumps(report_digest(data), ensure_ascii=False, separators=(",", ":"))
     user = (f"Date (UTC): {today}.\nPlatform data (JSON; t = tonnes, contracts = COMEX GC 100-oz contracts):\n{digest}\n\n"
             "Another analyst (Claude Opus 5.5) wrote the report below today, before the US morning releases. "
             "Read it first. Then write your own report from the platform data: say openly where you agree and where "
@@ -4924,6 +4951,10 @@ def is_due(name, st, prev, now=None):
         expected = dt.datetime.fromisoformat(last).replace(tzinfo=dt.timezone.utc) + dt.timedelta(days=10, hours=19)
         return now >= expected
     if name == "gex":
+        # Refresh the independent reference before the first eligible daily report.
+        ny = now.astimezone(NEW_YORK)
+        if os.getenv("GLD_ENGINE") == "on" and ny.weekday()<5 and (9,0) <= (ny.hour,ny.minute) < (9,30):
+            return hours_since(st.get("checked"), now) >= .45
         # أثناء جلسة الأسهم الأمريكية (9:30 إلى 16:15 نيويورك، مع توقيت الصيف) يتحرك GLD وتتغير سلسلة الخيارات: كل تحديث
         ny = now.astimezone(NEW_YORK)
         if ny.weekday() < 5 and (9, 30) <= (ny.hour, ny.minute) < (16, 15):
@@ -5015,6 +5046,7 @@ def main():
         releases[k] = dict(sorted(releases[k].items())[-80:])
     data["releases"] = releases
     status["sources"]["estimates"] = update_estimates(data, prev, state, now)
+    live = None
     try:
         lvp = (load(PRICES_OUT, {}).get("last") or {}).get("price")
         live = gex_live(data.get("gex"), lvp)
@@ -5024,6 +5056,8 @@ def main():
             log(f"GEX live ok; snapshot market {data['gex'].get('market')}")
     except Exception as e:
         log("GEX live FAILED:", _err(e))
+    if data.get("gex") and not live:
+        data["gex"] = {k:v for k,v in data["gex"].items() if k != "live"}
     if data.get("gex"):
         stale = gex_stale(data["gex"])
         data["gex"] = {k: v for k, v in data["gex"].items() if k != "stale"}
@@ -5068,6 +5102,10 @@ def main():
         log(f"zones: {len(data['direction_filter'].get('zones') or [])}")
     except Exception as e:
         log("direction filter FAILED:", _err(e))
+    gamma_enabled = os.environ.get("GLD_ENGINE") == "on"
+    if gamma_enabled:
+        data["gamma_lab"] = {"forecast_use": False, "reasons":["outside_session"],
+                             "history":(prev.get("gamma_lab") or {}).get("history", [])}
     pending = state.get("ai_pending") or {}
     new_major = {**pending, **new_major}
     disc = state.setdefault("ai_discovery", {})
@@ -5141,6 +5179,8 @@ def main():
         if new_major and not forced and wait_until and now_d.isoformat() < wait_until:
             log(f"AI report: last attempt failed; next try after {wait_until}")
             raise _AIWait()
+        if gamma_enabled:
+            refresh_gamma(data, status)
         ai, wrote = ai_pipeline_report(data, prev, new_major)
         if wrote:
             state.pop("ai_fail", None)
@@ -5223,6 +5263,11 @@ def main():
         save(SCORECARD, scorecard(data))
     except Exception as e:
         log("scorecard FAILED:", _err(e))
+    if gamma_enabled and "gamma_lab" not in status["sources"]:
+        if ny.weekday()<5 and (7,30) <= (ny.hour,ny.minute) < (16,15):
+            refresh_gamma(data, status)
+        elif prev.get("gamma_lab",{}).get("groups"):
+            data["gamma_lab"] = {**prev["gamma_lab"], "archived":True}
     exp_model = os.environ.get("EXPERIMENT_MODEL", "").strip()
     if exp_model and os.environ.get("AI_REPORT") != "on":
         log("experiment skipped: the AI report is off")
