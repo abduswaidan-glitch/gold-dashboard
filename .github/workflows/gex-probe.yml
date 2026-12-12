@@ -6,10 +6,10 @@ permissions:
   contents: read
 jobs:
   diagnose:
-    # One diagnostic run after the first coverage attempt. No orders, no coverage loop.
+    # One diagnostic run after the user updated the key ID. No orders, no coverage loop.
     if: >-
       github.repository == 'abduswaidan-glitch/gold-dashboard' &&
-      github.event.before == '074d2dd32366c490143c310b4ca10ac0eba32fab' &&
+      github.event.before == '55fd59c00bed0e1789de0e603d6d2de2232c5b78' &&
       github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 10
