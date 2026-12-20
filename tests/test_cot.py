@@ -3,8 +3,10 @@
 ما تثبته:
 1) الجدول: كل إصدار يغطي تاريخ مراكزه (الأربعاء = الإثنين السابق، والجمعة أو الإثنين المؤجَّل بعطلة = الأربعاء السابق،
    وقبل 16 ديسمبر 2026 = ثلاثاء الأسبوع)، وتاريخ الإصدار منفصل عن تاريخ المراكز.
-2) موعد الفحص: إصدار 18 ديسمبر الفائت يُستدرك فورًا، ولا فحص بين إصدارين، ويبدأ الفحص التالي 23 ديسمبر 21:30 بتوقيت
-   فيينا (15:30 نيويورك)، ولا موعد في عطلة 25 ديسمبر غير المدرجة.
+2) موعد الفحص: إصدار 18 ديسمبر الفائت يُستدرك فورًا، والجدول يجعل الفحص مستحقًا 23 ديسمبر 21:30 بتوقيت فيينا (15:30
+   نيويورك)، ولا موعد في عطلة 25 ديسمبر غير المدرجة.
+2ب) ما تنشره CFTC خارج جدولها: مراقبة خفيفة كل تشغيل (طلب واحد نحو 40 بايت) تجلبه في التشغيل التالي، وإن فشلت
+   المراقبة يعمل الجدول وحده. وتاريخ الإصدار وأساسه (في الموعد، متأخر، مبكر، خارج الجدول) من لحظة تحديث CFTC نفسها.
 3) جلب تقرير 16 ديسمبر الرسمي (Disaggregated، Futures Only، COMEX Gold): صافي Managed Money = 106,910 عقدًا.
 4) المقارنة الأسبوعية بتاريخ المراكز: تقرير 16 ديسمبر يُقارن بمراكز 8 ديسمبر لا بإصدار 14 ديسمبر، ومؤشر COT بنافذة زمنية.
 5) تقدير التقرير القادم يستهدف تاريخ المراكز التالي في الجدول، وسجل دقته على أسابيع بتاريخ المراكز.
@@ -67,9 +69,79 @@ late = vie(2026, 12, 26, 12, 0)
 check(not F.cot_due("2026-12-16", late, checked=(late - dt.timedelta(hours=1)).isoformat())
       and F.cot_due("2026-12-16", late, checked=(late - dt.timedelta(hours=3)).isoformat()),
       "due: more than 48 hours late, every 3 hours instead of every run")
+
+
+class Resp:
+    def __init__(self, data):
+        self._d = data
+
+    def json(self):
+        return self._d
+
+
+probe = {"latest": "2026-12-16", "fail": False, "n": 0}
+
+
+def fake_get(url, params=None, **k):
+    if url == F.COT_PROBE_URL and (params or {}).get("$select", "").startswith("max("):
+        probe["n"] += 1
+        if probe["fail"]:
+            raise RuntimeError("HTTP 429")
+        return Resp([{"latest": probe["latest"] + "T00:00:00.000"}])
+    raise AssertionError(f"unexpected request {url}")
+
+
+F.get = fake_get
+F._COT_PROBE.clear()
+probe["n"] = 0
 check(F.is_due("cot", {"checked": "2026-12-18T19:07:01+00:00"}, {"cot_disagg": {"swap": [["2026-12-14", 1, 1, 1]]}}, now=now)
-      and F.is_due("cot_legacy", {}, {"noncomm": [["2026-12-14", 1, 1, 1]]}, now=now),
-      "is_due: both COT sources use the schedule (the old 10 days 19 hours rule would wait until 24 Dec)")
+      and F.is_due("cot_legacy", {}, {"noncomm": [["2026-12-14", 1, 1, 1]]}, now=now) and probe["n"] == 1,
+      f"is_due: CFTC has 16 Dec, we have 14 Dec: both COT sources fetch now, from one small watch request ({probe['n']})")
+
+# ------------------------------------------------------------------ 2ب) ما تنشره CFTC خارج جدولها
+F._COT_PROBE.clear()
+probe.update(latest="2026-12-18")                            # تاريخ مراكز لا يغطيه أي إصدار في الجدول
+t = vie(2026, 12, 21, 10, 7)
+check(F.is_due("cot", {}, {"cot_disagg": {"swap": [["2026-12-16", 1, 1, 1]]}}, now=t),
+      "watch: a report outside the CFTC schedule (positions 18 Dec, on 21 Dec) is fetched at the next run")
+F._COT_PROBE.clear()
+probe.update(latest="2026-12-16")
+check(not F.is_due("cot", {}, {"cot_disagg": {"swap": [["2026-12-16", 1, 1, 1]]}}, now=vie(2026, 12, 23, 21, 37)),
+      "watch: at 21:37 on 23 Dec, if CFTC has nothing new yet, no full download; it comes when the watch sees it")
+F._COT_PROBE.clear()
+probe.update(fail=True)
+check(F.is_due("cot", {}, {"cot_disagg": {"swap": [["2026-12-16", 1, 1, 1]]}}, now=vie(2026, 12, 23, 21, 37))
+      and (F._COT_PROBE.clear() or not F.is_due("cot", {}, {"cot_disagg": {"swap": [["2026-12-16", 1, 1, 1]]}}, now=t)),
+      "watch failing (HTTP 429): back to the CFTC schedule alone (due 23 Dec 21:30, not on 21 Dec)")
+probe.update(fail=False)
+
+U = dt.datetime(2026, 12, 18, 20, 30, 17, tzinfo=UTC)          # rowsUpdatedAt الفعلي لمجموعة البيانات في CFTC
+lab = F.cot_release_label
+check(lab("2026-12-16", U, "2026-12-16") == {"utc": "2026-12-18T20:30:00+00:00", "basis": "schedule", "listed": "2026-12-18"}
+      and lab("2026-12-16", U + dt.timedelta(hours=3), "2026-12-16")["basis"] == "late"
+      and lab("2026-12-16", U - dt.timedelta(days=1), "2026-12-16")["basis"] == "early"
+      and lab("2026-12-18", vie(2026, 12, 21, 18, 0), "2026-12-18") == {"utc": "2026-12-21T17:00:00+00:00", "basis": "off_schedule", "listed": None}
+      and lab("2026-12-14", U, "2026-12-16")["basis"] == "schedule",
+      "release basis from CFTC's own update time: on schedule, late, early, outside the schedule; older rows of a catch-up by the schedule")
+labels = {"2026-12-18": lab("2026-12-18", vie(2026, 12, 21, 18, 0), "2026-12-18")}
+info2 = F.cot_schedule_info({"cot_disagg": {"swap": [["2026-12-18", 1, 1, 1]]}, "noncomm": [["2026-12-16", 1, 1, 1]], "cot_releases": labels},
+                            vie(2026, 12, 21, 19, 0))
+check(info2["cot"] == {"positions": "2026-12-18", "release": "2026-12-21", "basis": "off_schedule", "missed": False}
+      and F.cot_release_of("2026-12-18", labels) == ("2026-12-21", "off_schedule"),
+      f"page data: an off-schedule report shows its real release date and basis ({info2['cot']})")
+
+
+def meta_get(url, params=None, **k):
+    if url == F.COT_META_URL:
+        return Resp({"rowsUpdatedAt": int(U.timestamp())})
+    return fake_get(url, params, **k)
+
+
+F.get = meta_get
+dd = {"cot_disagg": {"swap": [["2026-12-08", 1, 1, 1], ["2026-12-14", 1, 1, 1], ["2026-12-16", 1, 1, 1]]}}
+F.cot_label_new(dd, "2026-12-08", now)
+check(dd["cot_releases"]["2026-12-16"]["basis"] == "schedule" and dd["cot_releases"]["2026-12-14"]["utc"] == "2026-12-16T20:30:00+00:00",
+      "catch-up after a stop: 14 and 16 Dec labelled from the schedule and CFTC's update time, not from the day we saw them")
 
 # ------------------------------------------------------------------ 3) تقرير 16 ديسمبر الرسمي
 def row(day, pl, ps, sl, ss, sp, ml, ms, msp):
@@ -82,14 +154,6 @@ def row(day, pl, ps, sl, ss, sp, ml, ms, msp):
 official = [row("2026-12-16", 13314, 13466, 21714, 211937, 15851, 131231, 24321, 34253),     # cftc.gov/dea/futures/other_lf.htm
             row("2026-12-14", 12828, 13549, 22431, 211103, 14653, 132002, 24373, 33774),     # الفروق المنشورة «من 14 ديسمبر»
             row("2026-12-08", 12500, 13600, 22000, 210000, 14000, 124338, 25487, 31380)]
-
-
-class Resp:
-    def __init__(self, data):
-        self._d = data
-
-    def json(self):
-        return self._d
 
 
 seen = {}

@@ -401,9 +401,13 @@ def cot_positions_of(release):
 COT_RELEASE_OF = {cot_positions_of(r): r for r in COT_RELEASES}
 
 
-def cot_release_of(positions):
-    """(تاريخ الإصدار، الأساس) لتاريخ مراكز. الأساس schedule = من جدول CFTC، وrule = تقدير بالقاعدة لما قبل الجدول
-    (الثلاثاء + 3 أيام) أو لإصدار خارج الجدول (الإثنين أو الأربعاء + يومان)."""
+def cot_release_of(positions, labels=None):
+    """(تاريخ الإصدار، الأساس) لتاريخ مراكز. أولًا ما سُجّل لحظة وصولها (labels = data["cot_releases"]: في الموعد، أو
+    متأخرًا، أو مبكرًا، أو خارج الجدول). ثم schedule = من جدول CFTC، وrule = تقدير بالقاعدة لما قبل الجدول (الثلاثاء + 3
+    أيام) أو لإصدار لم يُسجَّل (الإثنين أو الأربعاء + يومان)."""
+    lab = (labels or {}).get(positions) or {}
+    if lab.get("utc"):
+        return dt.datetime.fromisoformat(lab["utc"]).astimezone(NEW_YORK).date().isoformat(), lab.get("basis", "schedule")
     if positions in COT_RELEASE_OF:
         return COT_RELEASE_OF[positions], "schedule"
     p = dt.date.fromisoformat(positions)
@@ -421,12 +425,12 @@ def cot_next_release(now):
     return next((r for r in COT_RELEASES if cot_release_utc(r) > now), None)
 
 
-def cot_due(last_positions, now, checked=None):
+def cot_due(last_positions, now, checked=None, labels=None):
     """هل نفحص CFTC الآن؟ نعم إن حلّ موعد إصدار في الجدول ولم نحفظ مراكزه: في كل تحديث خلال 48 ساعة من الموعد، ثم كل 3
     ساعات (عطلة أو تأخير غير معلن). لا فحص بين إصدارين. بعد نهاية الجدول: القاعدة (يومان بعد آخر إصدار) مع تحذير."""
     if not last_positions:
         return True
-    have = cot_release_of(last_positions)[0]
+    have = cot_release_of(last_positions, labels)[0]
     due = cot_last_release(now)
     if due is None or (cot_next_release(now) is None and now > cot_release_utc(COT_RELEASES[-1]) + dt.timedelta(days=7)):
         log(f"COT schedule: no listed release for now; using the rule. Copy the new schedule from {COT_SCHEDULE_URL}")
@@ -437,6 +441,85 @@ def cot_due(last_positions, now, checked=None):
         return False
     late_h = (now - cot_release_utc(due)).total_seconds() / 3600
     return late_h < 48 or hours_since(checked, now) >= 2.8
+
+
+COT_PROBE_URL = "https://publicreporting.cftc.gov/resource/72hh-3qpy.json"        # Disaggregated، Futures only
+COT_META_URL = "https://publicreporting.cftc.gov/api/views/72hh-3qpy.json"         # فيه rowsUpdatedAt: لحظة تحديث CFTC للبيانات
+_COT_PROBE = {}
+
+
+def cot_probe(now):
+    """مراقبة خفيفة (20 ديسمبر 2026، بطلب Abdu: ما تنشره CFTC خارج جدولها يجب أن يظهر): أحدث تاريخ مراكز لعقد الذهب في CFTC
+    بطلب واحد صغير (نحو 40 بايت). تُطلب مرة لكل تشغيل وتخدم cot وcot_legacy معًا."""
+    if _COT_PROBE.get("t") and abs((now - _COT_PROBE["t"]).total_seconds()) < 300:
+        if "error" in _COT_PROBE:
+            raise RuntimeError(_COT_PROBE["error"])
+        return _COT_PROBE.get("latest")
+    _COT_PROBE.clear()
+    _COT_PROBE["t"] = now
+    try:
+        rows = get(COT_PROBE_URL, params={"$select": "max(report_date_as_yyyy_mm_dd) as latest",
+                                          "$where": f"cftc_contract_market_code='{GOLD_CODE}'"},
+                   headers={"Accept": "application/json"}).json()
+        latest = str((rows or [{}])[0].get("latest") or "")[:10] or None
+    except Exception as e:
+        _COT_PROBE["error"] = _err(e)
+        raise
+    _COT_PROBE["latest"] = latest
+    return latest
+
+
+def cot_is_due(last_positions, now, checked=None, labels=None):
+    """هل نجلب COT الآن؟ كل تشغيل نسأل CFTC عن أحدث تاريخ مراكز: إن كان أحدث مما عندنا نجلبه فورًا، داخل الجدول أو خارجه.
+    وإن تعذّر السؤال نرجع إلى جدول CFTC الرسمي وحده (cot_due)."""
+    if not last_positions:
+        return True
+    try:
+        newest = cot_probe(now)
+    except Exception as e:
+        log("COT watch FAILED, using the CFTC schedule:", _err(e))
+        return cot_due(last_positions, now, checked, labels)
+    if newest and newest > last_positions:
+        listed = newest in COT_RELEASE_OF
+        log(f"COT watch: CFTC has positions {newest}, stored {last_positions}"
+            f"{'' if listed else ' (not in the listed CFTC releases)'}; fetching")
+        return True
+    return False
+
+
+def cot_release_label(positions, updated_utc, newest):
+    """تاريخ إصدار مراكز وصلت للتو، وأساسه. updated_utc = لحظة تحديث CFTC للبيانات (rowsUpdatedAt) وتخص أحدثها فقط.
+    schedule: في موعدها في الجدول (بفارق ساعة على الأكثر). late أو early: بعد موعدها أو قبله. off_schedule: إصدار لا يذكره
+    الجدول. للأقدم في الدفعة نفسها (استدراك بعد توقف) لا نعرف اللحظة: موعده في الجدول إن وُجد، وإلا بلا وقت."""
+    sched = COT_RELEASE_OF.get(positions)
+    s_utc = cot_release_utc(sched) if sched else None
+    if positions != newest or updated_utc is None:
+        return ({"utc": s_utc.isoformat(), "basis": "schedule", "listed": sched} if sched
+                else {"utc": None, "basis": "off_schedule", "listed": None})
+    if not sched:
+        return {"utc": updated_utc.isoformat(), "basis": "off_schedule", "listed": None}
+    gap = (updated_utc - s_utc).total_seconds() / 60
+    basis = "schedule" if abs(gap) <= 60 else ("late" if gap > 0 else "early")
+    return {"utc": (s_utc if basis == "schedule" else updated_utc).isoformat(), "basis": basis, "listed": sched}
+
+
+def cot_label_new(data, before, now):
+    """يسجّل في data["cot_releases"] تاريخ إصدار كل تاريخ مراكز جديد وأساسه، من rowsUpdatedAt في CFTC."""
+    new = [r[0] for r in (data.get("cot_disagg") or {}).get("swap") or [] if not before or r[0] > before]
+    if not new or not before:
+        return
+    try:
+        up = num(get(COT_META_URL, headers={"Accept": "application/json"}).json().get("rowsUpdatedAt"))
+        updated = dt.datetime.fromtimestamp(up, dt.timezone.utc) if up else None
+    except Exception as e:
+        log("COT release time FAILED:", _err(e))
+        updated = None
+    labels = dict(data.get("cot_releases") or {})
+    for p in new:
+        labels[p] = cot_release_label(p, updated, new[-1])
+        if labels[p]["basis"] != "schedule":
+            log(f"COT release of positions {p}: {labels[p]['basis']} (listed {labels[p]['listed'] or 'none'})")
+    data["cot_releases"] = dict(sorted(labels.items())[-300:])
 
 
 def cot_week_back(recs, i, weeks=1, tol=3):
@@ -471,10 +554,11 @@ def cot_schedule_info(d, now):
            "until": COT_RELEASES[-1], "releases": [[r, cot_positions_of(r), r in COT_DELAYED] for r in COT_RELEASES],
            "last_due": {"release": last_rel, "positions": cot_positions_of(last_rel)} if last_rel else None,
            "next": {"release": nxt, "positions": cot_positions_of(nxt), "utc": cot_release_utc(nxt).isoformat()} if nxt else None}
+    labels = d.get("cot_releases") or {}
     for name in ("cot", "cot_legacy"):
         p = latest_of(name, d)
         if p:
-            rel, basis = cot_release_of(p)
+            rel, basis = cot_release_of(p, labels)
             out[name] = {"positions": p, "release": rel, "basis": basis, "missed": bool(last_rel and rel < last_rel)}
     return out
 
@@ -3569,7 +3653,7 @@ def nowcast_cot(d):
     later = [r for r in od if t0 < r[0] <= t1]
     base = next((r for r in od if r[0] == t0), None)
     last_px_day = max((r[0] for r in daily if t0 < r[0] <= t1), default=None)
-    out0 = {"last_cot_week_ending": t0, "last_positions_date": t0, "last_release_date": cot_release_of(t0)[0],
+    out0 = {"last_cot_week_ending": t0, "last_positions_date": t0, "last_release_date": cot_release_of(t0, d.get("cot_releases"))[0],
             "next_cot_week_ending": t1, "next_positions_date": t1, "next_release_date": nxt, "horizon_days": span}
     if not fit or not last_px_day:
         return {**out0, "nowcast": None, "note": "no price data since the last COT positions date yet"}
@@ -3848,7 +3932,8 @@ def ai_digest(d):
             net = [x[1] - x[2] for x in recs]
             i = len(recs) - 1
             w1, w3 = cot_week_back(recs, i, 1), cot_week_back(recs, i, 3)
-            cot[name] = {"date": recs[-1][0], "positions_date": recs[-1][0], "release_date": cot_release_of(recs[-1][0])[0],
+            cot[name] = {"date": recs[-1][0], "positions_date": recs[-1][0], "release_date": cot_release_of(recs[-1][0], d.get("cot_releases"))[0],
+                         "release_basis": cot_release_of(recs[-1][0], d.get("cot_releases"))[1],
                          "long": recs[-1][1], "short": recs[-1][2], "net": net[-1],
                          "net_change_since_previous_report": net[-1] - net[-2], "previous_report_positions": recs[-2][0],
                          "net_change_1w": net[-1] - net[w1] if w1 is not None else None,
@@ -5145,8 +5230,8 @@ def is_due(name, st, prev, now=None):
     if name == "price":
         return True                                                        # كل ساعة
     if name in ("cot", "cot_legacy"):
-        # 20 ديسمبر 2026: من جدول CFTC الرسمي (مرتين أسبوعيًا، والعطل فيه)، لا «10 أيام و19 ساعة» من تاريخ المراكز
-        return cot_due(latest_of(name, prev), now, st.get("checked"))
+        # 20 ديسمبر 2026: مراقبة خفيفة كل تشغيل تجلب أي إصدار جديد (داخل جدول CFTC أو خارجه)، والجدول الرسمي احتياطًا
+        return cot_is_due(latest_of(name, prev), now, st.get("checked"), prev.get("cot_releases"))
     if name == "gex":
         # Refresh the independent reference before the first eligible daily report.
         ny = now.astimezone(NEW_YORK)
@@ -5228,6 +5313,8 @@ def main():
                 st["new"] = now
                 st["latest"] = after
                 log(f"{name}: NEW report {after} (previous {before})")
+                if name == "cot":                                   # تاريخ إصدار كل تاريخ مراكز جديد وأساسه (الجدول أو خارجه)
+                    cot_label_new(data, before, dt.datetime.fromisoformat(now))
                 if before is not None:                              # أول تشغيل لا يعرف لحظة النشر الحقيقية
                     releases.setdefault(name, {})[after] = now      # اللحظة التي رُصد فيها التقرير الجديد
                     if name in MAJOR:

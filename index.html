@@ -582,7 +582,13 @@ const addDays = (d, n) => new Date(toDate(d).getTime() + n * 864e5).toISOString(
    Wednesday = Monday's positions, Friday = Wednesday's, 15:30 New York; holiday delays are in the schedule. Before it: Tuesday's
    positions on Friday, and the moment we first saw the report when it came within 4 days */
 const COT_REL = () => { const m = {}; ((DATA.cot_schedule || {}).releases || []).forEach(([r, p]) => { m[p] = r; }); return m; };
+const COT_BASIS = {late: 'متأخر عن جدول CFTC', early: 'قبل موعده في جدول CFTC', off_schedule: 'خارج جدول CFTC'};
 function cotRelease(src, d){
+  /* first, what was recorded when these positions arrived: CFTC's own update time (rowsUpdatedAt) and its basis */
+  const lab = (DATA.cot_releases || {})[d];
+  if (lab && lab.utc) return {when: new Date(lab.utc), observed: false, sched: lab.listed ? etToUtc(lab.listed, 15, 30) : null,
+    official: true, basis: lab.basis, note: COT_BASIS[lab.basis] || ''};
+  if (lab && lab.basis === 'off_schedule') return {when: null, observed: false, sched: null, basis: 'off_schedule', note: COT_BASIS.off_schedule};
   const r = COT_REL()[d];
   if (r) return {when: etToUtc(r, 15, 30), observed: false, sched: etToUtc(r, 15, 30), official: true};
   const wd = toDate(d).getUTCDay(), seen = ((DATA.releases || {})[src] || {})[d], sched = etToUtc(addDays(d, wd === 2 ? 3 : 2), 15, 30);
@@ -606,9 +612,9 @@ function cotFresh(src){
   const x = (DATA.cot_schedule || {})[src], due = (DATA.cot_schedule || {}).last_due;
   if (!x) return '';
   const missed = due && due.release > x.release && Date.now() >= etToUtc(due.release, 15, 30).getTime();
-  return `<span class="fresh ${missed ? 'stale' : 'ok'}" title="${'جدول CFTC الرسمي'}">${missed
+  return `<span class="fresh ${missed ? 'stale' : 'ok'}" title="${'جدول CFTC الرسمي، ومراقبة كل تحديث لما يُنشر خارجه'}">${missed
     ? `${'فاته إصدار'} ${fDay.format(toDate(due.release))}`
-    : 'محدَّث حسب جدول CFTC ✓'}</span>`;
+    : 'محدَّث تلقائيًا ✓'}</span>`;
 }
 function seenAt(src, d){ const s = ((DATA.releases || {})[src] || {})[d]; return s ? new Date(s) : null; }
 function untilText(t){
@@ -720,7 +726,8 @@ function rankedList(title, rows, k, maxAbs, monthly, nameFn){
 /* release / next-report chips */
 function cotChips(src, recs){
   const d = last(recs)[0], r = cotRelease(src, d), n = (DATA.cot_schedule || {}).next;
-  const out = [`${'آخر تقرير صدر'}: ${fRel.format(r.when)}`, `${'بيانات المراكز كما في'} ${fDay.format(toDate(d))}`];
+  const out = [`${'آخر تقرير صدر'}: ${r.when ? fRel.format(r.when) : 'وقت النشر غير معروف'}${r.note ? ` (${r.note})` : ''}`,
+    `${'بيانات المراكز كما في'} ${fDay.format(toDate(d))}`];
   if (n){ const t = new Date(n.utc);
     out.push(`${'التقرير القادم'}: ${fRel.format(t)} (${'مراكز'} ${fDay.format(toDate(n.positions))})، ${untilText(t)}`.replace('، ', isAr() ? '، ' : ', ')); }
   else out.push(`${'التقرير القادم'}: ${'جدول CFTC المحفوظ انتهى؛ يلزم نسخ الجديد'}`);
@@ -817,7 +824,7 @@ function reportView(id, title, pts, cfg){
   const legend = `<div class="legend"><span><i style="background:var(--buy)"></i>${cfg.buy}</span><span><i style="background:var(--sell)"></i>${cfg.sell}</span>${cfg.line ? `<span><i style="background:var(--ink)"></i>${cfg.line}</span>` : ''}${pv.length >= 2 ? `<span><i class="lg-price"></i>${'سعر الذهب (GC)'}</span>` : ''}</div>`;
   const cells = cfg.cells(p, si, pts).map(c => `<div class="cell"><h4>${c.label}</h4><div class="cv">${c.v}</div><div class="cs">${c.sub || ''}</div></div>`).join('');
   const list = pts.map((q, i) => ({q, i})).reverse().map(({q, i}) =>
-    `<button class="rep" data-act="sel" data-rv="${esc(id)}" data-i="${i}" aria-pressed="${i === si}"><span>${cfg.rel ? fList.format(cfg.rel(q.d).when) : (monthly ? fMonth.format(toDate(q.d)) : fList.format(toDate(q.d)))}</span><span class="${cls(q.delta)}">${cfg.sfmt(q.delta)}</span></button>`).join('');
+    `<button class="rep" data-act="sel" data-rv="${esc(id)}" data-i="${i}" aria-pressed="${i === si}"><span>${cfg.rel ? (cfg.rel(q.d).when ? fList.format(cfg.rel(q.d).when) : fList.format(toDate(q.d))) : (monthly ? fMonth.format(toDate(q.d)) : fList.format(toDate(q.d)))}</span><span class="${cls(q.delta)}">${cfg.sfmt(q.delta)}</span></button>`).join('');
   return `<div class="rv" id="rv-${esc(id)}">
     <h3 class="rv-title">${title}</h3>${legend}
     <div class="rv-plot">${svg}<div class="ticks">${ticks}</div><div class="tt" dir="${isAr() ? 'rtl' : 'ltr'}" hidden></div></div>
@@ -830,7 +837,8 @@ function reportView(id, title, pts, cfg){
 function relLine(cfg, d, monthly){
   if (cfg.rel){
     const r = cfg.rel(d);
-    return `${'صدر'}: <b>${fRel.format(r.when)}</b>${r.observed ? '' : ` <span class="muted">(${'الموعد الرسمي'})</span>`}
+    const how = r.note ? r.note : r.basis === undefined && !r.observed ? 'الموعد الرسمي' : r.official ? 'جدول CFTC' : '';
+    return `${'صدر'}: <b>${r.when ? fRel.format(r.when) : 'وقت النشر غير معروف'}</b>${how ? ` <span class="muted">(${how})</span>` : ''}
       · ${'البيانات كما في'} ${fmtD(d, monthly)}`;
   }
   const seen = cfg.src ? seenAt(cfg.src, d) : null;
@@ -841,7 +849,8 @@ function panelHTML(id, i){
   const m = RVM[id]; if (!m) return '';
   const q = m.pts[i], c = m.cfg;
   const row = (k, v, cl) => `<div><span>${k}</span><b class="${cl}">${v}</b></div>`;
-  let h = `<div class="tt-d">${c.rel ? `${'صدر'} ${fList.format(c.rel(q.d).when)} <small class="muted">(${'بيانات'} ${fList.format(toDate(q.d))})</small>` : fmtD(q.d, c.monthly)}</div>`;
+  const rl = c.rel ? c.rel(q.d) : null;
+  let h = `<div class="tt-d">${rl ? `${'صدر'} ${rl.when ? fList.format(rl.when) : '—'}${rl.note ? ` · ${rl.note}` : ''} <small class="muted">(${'بيانات'} ${fList.format(toDate(q.d))})</small>` : fmtD(q.d, c.monthly)}</div>`;
   const gpRow = q.gp != null ? row('سعر الذهب', USD(q.gp), 'gold') : '';
   if (c.panel) return h + c.panel(q, row) + gpRow;
   h += row(c.buy, c.fmt(q.buy), 'up');
