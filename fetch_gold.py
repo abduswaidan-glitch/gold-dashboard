@@ -362,6 +362,123 @@ def fetch_imf():
 
 
 # ---------------------------------------------------------------- CFTC COT
+# جدول النشر الرسمي (20 ديسمبر 2026، بطلب Abdu): من 16 ديسمبر 2026 يصدر COT مرتين أسبوعيًا الساعة 15:30 بتوقيت نيويورك.
+# إصدار الأربعاء بمراكز الإثنين السابق، وإصدار الجمعة بمراكز الأربعاء السابق. العطل الرسمية تؤخر الإصدار، والجدول يذكرها
+# (النجمة في صفحة CFTC = «تأخر بسبب عطلة رسمية»). قبل 16 ديسمبر: مراكز الثلاثاء تصدر الجمعة. الجدول «مبدئي» عند CFTC:
+# حين ينتهي أو يتغير يُنسخ من الصفحة كما هو.
+COT_SCHEDULE_URL = "https://www.cftc.gov/MarketReports/CommitmentsofTraders/ReleaseSchedule/index.htm"
+COT_TWICE_WEEKLY_FROM = "2026-12-16"
+COT_RELEASE_ET = (15, 30)
+COT_DELAYED = {"2027-01-04", "2027-06-21", "2027-11-15", "2027-11-29", "2027-12-27"}
+COT_RELEASES = tuple(f"{y}-{m:02d}-{d:02d}" for y, m, days in (
+    (2026, 12, (4, 11, 16, 18, 23, 30)),
+    (2027, 1, (4, 6, 8, 13, 15, 20, 22, 27, 29)), (2027, 2, (3, 5, 10, 12, 17, 19, 24, 26)),
+    (2027, 3, (3, 5, 10, 12, 17, 19, 24, 26, 31)), (2027, 4, (2, 7, 9, 14, 16, 21, 23, 28, 30)),
+    (2027, 5, (5, 7, 12, 14, 19, 21, 26, 28)), (2027, 6, (2, 4, 9, 11, 16, 21, 23, 25, 30)),
+    (2027, 7, (2, 7, 9, 14, 16, 21, 23, 28, 30)), (2027, 8, (4, 6, 11, 13, 18, 20, 25, 27)),
+    (2027, 9, (1, 3, 8, 10, 15, 17, 22, 24, 29)), (2027, 10, (1, 6, 8, 13, 15, 20, 22, 27, 29)),
+    (2027, 11, (3, 5, 10, 15, 17, 19, 24, 29)), (2027, 12, (1, 3, 8, 10, 15, 17, 22, 27, 29))) for d in days)
+COT_HISTORY_YEARS = 14                      # عمق السجل بالزمن لا بعدد الصفوف: الإصداران أسبوعيًا يضاعفان الصفوف
+
+
+def cot_release_utc(day):
+    """لحظة إصدار COT في يوم الإصدار: 15:30 بتوقيت نيويورك (مع التوقيت الصيفي)، بتوقيت UTC."""
+    return dt.datetime.combine(dt.date.fromisoformat(day), dt.time(*COT_RELEASE_ET), NEW_YORK).astimezone(dt.timezone.utc)
+
+
+def cot_positions_of(release):
+    """تاريخ المراكز الذي يغطيه إصدار في الجدول. قبل 16 ديسمبر 2026: ثلاثاء الأسبوع نفسه. بعده: إصدار الأربعاء = الإثنين
+    السابق، وإصدار الجمعة أو إصدار مؤجَّل بعطلة (الإثنين بنجمة) = الأربعاء السابق."""
+    r = dt.date.fromisoformat(release)
+    if release < COT_TWICE_WEEKLY_FROM:
+        return (r - dt.timedelta(days=3)).isoformat()
+    if r.weekday() == 2 and release not in COT_DELAYED:
+        return (r - dt.timedelta(days=2)).isoformat()
+    back = (r.weekday() - 2) % 7 or 7
+    return (r - dt.timedelta(days=back)).isoformat()
+
+
+COT_RELEASE_OF = {cot_positions_of(r): r for r in COT_RELEASES}
+
+
+def cot_release_of(positions):
+    """(تاريخ الإصدار، الأساس) لتاريخ مراكز. الأساس schedule = من جدول CFTC، وrule = تقدير بالقاعدة لما قبل الجدول
+    (الثلاثاء + 3 أيام) أو لإصدار خارج الجدول (الإثنين أو الأربعاء + يومان)."""
+    if positions in COT_RELEASE_OF:
+        return COT_RELEASE_OF[positions], "schedule"
+    p = dt.date.fromisoformat(positions)
+    return (p + dt.timedelta(days=3 if p.weekday() == 1 else 2)).isoformat(), "rule"
+
+
+def cot_last_release(now):
+    """آخر إصدار في الجدول حلّت لحظته، أو None."""
+    past = [r for r in COT_RELEASES if cot_release_utc(r) <= now]
+    return past[-1] if past else None
+
+
+def cot_next_release(now):
+    """أول إصدار في الجدول لم تحل لحظته بعد، أو None إن انتهى الجدول."""
+    return next((r for r in COT_RELEASES if cot_release_utc(r) > now), None)
+
+
+def cot_due(last_positions, now, checked=None):
+    """هل نفحص CFTC الآن؟ نعم إن حلّ موعد إصدار في الجدول ولم نحفظ مراكزه: في كل تحديث خلال 48 ساعة من الموعد، ثم كل 3
+    ساعات (عطلة أو تأخير غير معلن). لا فحص بين إصدارين. بعد نهاية الجدول: القاعدة (يومان بعد آخر إصدار) مع تحذير."""
+    if not last_positions:
+        return True
+    have = cot_release_of(last_positions)[0]
+    due = cot_last_release(now)
+    if due is None or (cot_next_release(now) is None and now > cot_release_utc(COT_RELEASES[-1]) + dt.timedelta(days=7)):
+        log(f"COT schedule: no listed release for now; using the rule. Copy the new schedule from {COT_SCHEDULE_URL}")
+        due = (dt.date.fromisoformat(have) + dt.timedelta(days=2)).isoformat()
+        if cot_release_utc(due) > now:
+            return False
+    elif have >= due:
+        return False
+    late_h = (now - cot_release_utc(due)).total_seconds() / 3600
+    return late_h < 48 or hours_since(checked, now) >= 2.8
+
+
+def cot_week_back(recs, i, weeks=1, tol=3):
+    """فهرس السجل الأقرب إلى «تاريخ السجل i ناقص أسبوع × weeks» (بفارق 3 أيام على الأكثر)، أو None. مع إصدارين أسبوعيًا
+    لا يساوي الإصدار السابق أسبوعًا: المقارنة الأسبوعية تُبنى على تاريخ المراكز لا على ترتيب الصفوف."""
+    if i is None or i <= 0:
+        return None
+    target = dt.date.fromisoformat(recs[i][0]) - dt.timedelta(days=7 * weeks)
+    best = None
+    for j in range(i - 1, -1, -1):
+        gap = (dt.date.fromisoformat(recs[j][0]) - target).days
+        if gap < -tol:
+            break
+        if abs(gap) <= tol and (best is None or abs(gap) < best[0]):
+            best = (abs(gap), j)
+    return best[1] if best else None
+
+
+def cot_since(recs, weeks, end=None):
+    """السجلات خلال آخر weeks أسبوعًا حتى السجل end (افتراضيًا الأخير): نافذة زمنية لا عدد صفوف."""
+    end = len(recs) - 1 if end is None else end
+    if end < 0:
+        return []
+    start = (dt.date.fromisoformat(recs[end][0]) - dt.timedelta(weeks=weeks)).isoformat()
+    return [r for r in recs[:end + 1] if r[0] > start]
+
+
+def cot_schedule_info(d, now):
+    """ما تعرضه الصفحة ويقرؤه التقرير: لكل مصدر تاريخ المراكز وتاريخ إصدارها، والإصدار المستحق الأخير والقادم."""
+    last_rel, nxt = cot_last_release(now), cot_next_release(now)
+    out = {"source": COT_SCHEDULE_URL, "time_et": "15:30", "twice_weekly_from": COT_TWICE_WEEKLY_FROM,
+           "until": COT_RELEASES[-1], "releases": [[r, cot_positions_of(r), r in COT_DELAYED] for r in COT_RELEASES],
+           "last_due": {"release": last_rel, "positions": cot_positions_of(last_rel)} if last_rel else None,
+           "next": {"release": nxt, "positions": cot_positions_of(nxt), "utc": cot_release_utc(nxt).isoformat()} if nxt else None}
+    for name in ("cot", "cot_legacy"):
+        p = latest_of(name, d)
+        if p:
+            rel, basis = cot_release_of(p)
+            out[name] = {"positions": p, "release": rel, "basis": basis, "missed": bool(last_rel and rel < last_rel)}
+    return out
+
+
 AVOID = ("change", "pct", "traders", "conc", "old", "other")
 
 
@@ -372,9 +489,13 @@ def find_key(row, must, avoid=AVOID):
     return keys[0] if keys else None
 
 
-def socrata_gold(urls, limit=170):
+def socrata_gold(urls, limit=170, years=None):
+    where = f"cftc_contract_market_code='{GOLD_CODE}'"
+    if years:
+        since = (dt.date.today() - dt.timedelta(days=round(365.25 * years))).isoformat()
+        where += f" AND report_date_as_yyyy_mm_dd >= '{since}'"
     params = {
-        "$where": f"cftc_contract_market_code='{GOLD_CODE}'",
+        "$where": where,
         "$order": "report_date_as_yyyy_mm_dd DESC",
         "$limit": str(limit),
     }
@@ -403,7 +524,7 @@ def cot_records(rows, keys):
 
 
 def fetch_cot():
-    rows = socrata_gold(COT_URLS, limit=700)
+    rows = socrata_gold(COT_URLS, limit=3000, years=COT_HISTORY_YEARS)
     s = rows[0]
     k = {
         "sl": find_key(s, ("swap", "positions", "long")),
@@ -430,12 +551,12 @@ def fetch_cot():
         "latest": {"date": last[0], "swap_long": round(last[1] * to_kg), "swap_short": round(last[2] * to_kg),
                    "prod_long": round(prod[-1][1] * to_kg), "prod_short": round(prod[-1][2] * to_kg)},
     }
-    log(f"COT ok: {len(swap)} weeks, latest {last[0]}")
+    log(f"COT ok: {len(swap)} reports, latest positions {last[0]} (released {cot_release_of(last[0])[0]})")
     return {"banks": banks, "cot_disagg": {"swap": swap, "prod": prod, "mm": mm}}
 
 
 def fetch_cot_legacy():
-    rows = socrata_gold(LEGACY_URLS, limit=700)
+    rows = socrata_gold(LEGACY_URLS, limit=3000, years=COT_HISTORY_YEARS)
     s = rows[0]
     k = [
         find_key(s, ("noncomm", "long")),
@@ -452,14 +573,14 @@ def fetch_cot_legacy():
     recs = cot_records(rows, k)     # [d, long, short, spread, oi, comm_l, comm_s, nonrept_l, nonrept_s]
     if not recs:
         raise RuntimeError("COT legacy: parsed 0 rows")
-    log(f"COT non-commercial ok: {len(recs)} weeks, latest {recs[-1][0]}")
+    log(f"COT non-commercial ok: {len(recs)} reports, latest positions {recs[-1][0]}")
     out = {"noncomm": recs}
     try:
         out["cot_extra"] = legacy_extra(rows)
     except Exception as e:
         log("COT concentration/traders FAILED:", _err(e))
     try:
-        fo = socrata_gold(LEGACY_URLS[1:], limit=160)
+        fo = socrata_gold(LEGACY_URLS[1:], limit=600, years=3.1)
         ko = find_key(fo[0], ("open_interest",))
         out["oi_fo"] = [[r[0], r[1]] for r in cot_records(fo, [ko])] if ko else []
     except Exception as e:
@@ -491,7 +612,8 @@ def legacy_extra(rows):
         d = str(r.get("report_date_as_yyyy_mm_dd", ""))[:10]
         if d:
             out[d] = [d] + [num(r.get(keys[n])) if keys[n] else None for n, _ in EXTRA_FIELDS]
-    return {"columns": [n for n, _ in EXTRA_FIELDS], "rows": [out[d] for d in sorted(out)][-160:]}
+    recs = [out[d] for d in sorted(out)]
+    return {"columns": [n for n, _ in EXTRA_FIELDS], "rows": cot_since(recs, 160)}
 
 
 # ---------------------------------------------------------------- daily open interest (CME, best effort)
@@ -3194,7 +3316,7 @@ def _t(kg):
 
 
 def _cot_index(recs, weeks):
-    r = recs[-weeks:]
+    r = cot_since(recs, weeks)                     # نافذة زمنية: مع إصدارين أسبوعيًا لا يساوي الصف أسبوعًا
     nets = [x[1] - x[2] for x in r]
     lo, hi = min(nets), max(nets)
     return round((nets[-1] - lo) / (hi - lo) * 100) if hi > lo else 50
@@ -3402,8 +3524,10 @@ def nowcast_real_yield(d):
 
 
 def nowcast_cot(d):
-    """تقدير تقرير COT القادم قبل صدوره: تغيّر صافي Long لدى Managed Money من ثلاثاء إلى ثلاثاء يُقدَّر من
-    حركة السعر وتغيّر Open Interest. التدريب على 3 سنوات من الأسابيع، والتطبيق على CME اليومي منذ آخر ثلاثاء."""
+    """تقدير صافي Long لدى Managed Money في تقرير COT القادم قبل صدوره. النموذج أسبوعي: تغيّر الصافي خلال أسبوع (من
+    سجل إلى أقرب سجل قبله بسبعة أيام) مقابل تغيّر السعر وOpen Interest خلال الأسبوع نفسه، على 3 سنوات. من 16 ديسمبر 2026
+    يصدر COT مرتين أسبوعيًا، فتاريخ المراكز القادم من جدول CFTC، والتقدير = الصافي قبل أسبوع منه + التغير المقدَّر خلال
+    ذلك الأسبوع (CME اليومي)، كي لا يُعامَل كل إصدار أسبوعًا جديدًا."""
     daily = load(PRICES_OUT, {}).get("daily") or []
     mm = (d.get("cot_disagg") or {}).get("mm") or []
     oi_w = {r[0]: r[4] for r in d.get("noncomm") or []}
@@ -3411,49 +3535,65 @@ def nowcast_cot(d):
     if len(mm) < 300 or not daily:
         return None
     px = lambda x: _price_at(daily, x)
-    rows = []
-    for a, b in zip(mm, mm[1:]):
-        if a[0] in oi_w and b[0] in oi_w and px(a[0]) and px(b[0]):
-            rows.append(((b[1] - b[2]) - (a[1] - a[2]), (px(b[0]) / px(a[0]) - 1) * 100, oi_w[b[0]] - oi_w[a[0]]))
-    W = 156
-    if len(rows) < W + 60:
+    day = dt.date.fromisoformat
+    rows = []                                             # (من، إلى، تغير الصافي، تغير السعر %، تغير OI) لكل أسبوع
+    for i in range(1, len(mm)):
+        j = cot_week_back(mm, i, 1)
+        a, b = (mm[j] if j is not None else None), mm[i]
+        if a and a[0] in oi_w and b[0] in oi_w and px(a[0]) and px(b[0]):
+            rows.append((a[0], b[0], (b[1] - b[2]) - (a[1] - a[2]), (px(b[0]) / px(a[0]) - 1) * 100, oi_w[b[0]] - oi_w[a[0]]))
+    if len(rows) < 216:
         return None
+    def train(upto, years=3):                             # أسابيع انتهت قبل بداية الأسبوع المقدَّر، خلال 3 سنوات
+        lo = (day(upto) - dt.timedelta(weeks=52 * years)).isoformat()
+        return [r[2:] for r in rows if lo < r[1] <= upto]
     hits = n = 0
     errs = []
-    for i in range(len(rows) - 104, len(rows)):          # آخر سنتين، خارج العيّنة
-        fw = _ols(rows[i - W:i])
+    since = (day(rows[-1][1]) - dt.timedelta(weeks=104)).isoformat()
+    for r in rows:                                        # آخر سنتين، خارج العيّنة
+        if r[1] <= since:
+            continue
+        fw = _ols(train(r[0]))
         if not fw:
             continue
-        f = fw[0] + fw[1] * rows[i][1] + fw[2] * rows[i][2]
-        errs.append(rows[i][0] - f)
+        f = fw[0] + fw[1] * r[3] + fw[2] * r[4]
+        errs.append(r[2] - f)
         n += 1
-        hits += (f > 0) == (rows[i][0] > 0)
-    fit = _ols(rows[-W:])
-    sd = statistics.pstdev(errs) if errs else None
+        hits += (f > 0) == (r[2] > 0)
     t0 = mm[-1][0]
-    t1 = (dt.date.fromisoformat(t0) + dt.timedelta(days=7)).isoformat()
+    nxt = next((rel for rel in COT_RELEASES if cot_positions_of(rel) > t0), None)
+    t1 = cot_positions_of(nxt) if nxt else (day(t0) + dt.timedelta(days=7)).isoformat()
+    span = (day(t1) - day(t0)).days                       # 2 إلى 5 أيام مع إصدارين أسبوعيًا، و7 قبلها
+    fit = _ols(train(t0))
+    sd = statistics.pstdev(errs) if errs else None
     later = [r for r in od if t0 < r[0] <= t1]
     base = next((r for r in od if r[0] == t0), None)
     last_px_day = max((r[0] for r in daily if t0 < r[0] <= t1), default=None)
+    out0 = {"last_cot_week_ending": t0, "last_positions_date": t0, "last_release_date": cot_release_of(t0)[0],
+            "next_cot_week_ending": t1, "next_positions_date": t1, "next_release_date": nxt, "horizon_days": span}
     if not fit or not last_px_day:
-        return {"last_cot_week_ending": t0, "nowcast": None, "note": "no price data since the last COT week yet"}
+        return {**out0, "nowcast": None, "note": "no price data since the last COT positions date yet"}
     dp = (px(last_px_day) / px(t0) - 1) * 100
     doi = (later[-1][1] - base[1]) if (later and base) else None
+    # المعاملان أسبوعيان: حساسية الصافي لتغير السعر وOI لا تتعلق بطول الفترة، والثابت (انجراف أسبوع) يُقسم على 7 أيام
     if doi is None:                                       # بدون OI يومي: نموذج السعر وحده
-        fit = _ols([(r[0], r[1]) for r in rows[-W:]])
-        f = fit[0] + fit[1] * dp
+        fit = _ols([(r[0], r[1]) for r in train(t0)])
+        f = fit[0] * span / 7 + fit[1] * dp
     else:
-        f = fit[0] + fit[1] * dp + fit[2] * doi
+        f = fit[0] * span / 7 + fit[1] * dp + fit[2] * doi
     net0 = mm[-1][1] - mm[-1][2]
     p_down = _p_below_zero(f, sd)
-    return {"last_cot_week_ending": t0, "next_cot_week_ending": t1, "managed_money_net_last": net0,
+    return {**out0, "managed_money_net_last": net0,
             "inputs": {"price_change_pct": round(dp, 2), "price_through": last_px_day,
                        "cme_oi_change": doi, "oi_through": later[-1][0] if later else None},
             "nowcast": {"net_change_contracts": int(round(f)), "net_estimate": int(round(net0 + f)),
                         "error_1sd_contracts": int(round(sd)) if sd else None,
                         "p_net_long_reduced": round(p_down, 2) if p_down is not None else None,
                         "covers_full_week": bool(last_px_day >= t1)},
-            "method": "Managed Money weekly net change regressed on gold price change and open-interest change (3 years)",
+            "method": ("Managed Money net change over one week (positions date to the record about 7 days earlier) regressed "
+                       "on gold price change and open-interest change over the same week (3 years), applied from the last "
+                       "positions date to the next one in the CFTC schedule with the weekly intercept scaled to its days. "
+                       "The stated error is the weekly out-of-sample error: conservative for a 2-5 day horizon"),
             "track_record_104w": {"direction_hit_rate": round(hits / n, 2) if n else None, "n": n,
                                   "error_1sd_contracts": int(round(sd)) if sd else None}}
 
@@ -3565,7 +3705,7 @@ def nowcast_pack(d):
     out = {"note": ("PRIVATE estimates of reports that are not out yet. Treat them as estimates with the stated error, "
                     "never as official numbers; when the official figure exists, it wins. Do not name this model or quote "
                     "its estimates, probabilities or accuracy in the report; say it in plain words (e.g. 'early signs point "
-                    "to more Managed Money selling in Friday's COT report'). Facts you find by search can be cited normally.")}
+                    "to more Managed Money selling in the next COT report'). Facts you find by search can be cited normally.")}
     for key, fn in (("real_yield", nowcast_real_yield), ("cot_managed_money", nowcast_cot),
                     ("central_banks", nowcast_central_banks), ("wgc_global_etf_flows", nowcast_wgc_etf)):
         try:
@@ -3614,11 +3754,13 @@ def estimates_pack(d):
         tr, nc = cot.get("track_record_104w") or {}, cot.get("nowcast")
         out["nowcasts"]["cot_managed_money"] = {
             "kind": "estimate",
-            "official": {"as_of": cot.get("last_cot_week_ending"), "value": cot.get("managed_money_net_last")},
+            "official": {"as_of": cot.get("last_cot_week_ending"), "value": cot.get("managed_money_net_last"),
+                         "released": cot.get("last_release_date")},
             "estimate": ({"as_of": cot.get("next_cot_week_ending"), "value": nc.get("net_estimate"),
                           "change": nc.get("net_change_contracts"), "error_1sd": nc.get("error_1sd_contracts"),
                           "p_net_long_reduced": nc.get("p_net_long_reduced"), "covers_full_week": nc.get("covers_full_week"),
-                          "data_through": (cot.get("inputs") or {}).get("price_through")} if nc else None),
+                          "data_through": (cot.get("inputs") or {}).get("price_through"), "release": cot.get("next_release_date"),
+                          "horizon_days": cot.get("horizon_days")} if nc else None),
             "accuracy": {"direction_hit_rate": tr.get("direction_hit_rate"), "n": tr.get("n"),
                          "window": "104w", "out_of_sample": True, "error_1sd": tr.get("error_1sd_contracts"), "unit": "contracts"}}
     wgc = safe(nowcast_wgc_etf)
@@ -3704,8 +3846,15 @@ def ai_digest(d):
                        ("producer_merchant", dis.get("prod")), ("non_commercial", d.get("noncomm"))):
         if recs and len(recs) > 4:
             net = [x[1] - x[2] for x in recs]
-            cot[name] = {"date": recs[-1][0], "long": recs[-1][1], "short": recs[-1][2], "net": net[-1],
-                         "net_change_1w": net[-1] - net[-2], "net_change_3w": net[-1] - net[-4],
+            i = len(recs) - 1
+            w1, w3 = cot_week_back(recs, i, 1), cot_week_back(recs, i, 3)
+            cot[name] = {"date": recs[-1][0], "positions_date": recs[-1][0], "release_date": cot_release_of(recs[-1][0])[0],
+                         "long": recs[-1][1], "short": recs[-1][2], "net": net[-1],
+                         "net_change_since_previous_report": net[-1] - net[-2], "previous_report_positions": recs[-2][0],
+                         "net_change_1w": net[-1] - net[w1] if w1 is not None else None,
+                         "net_change_1w_from": recs[w1][0] if w1 is not None else None,
+                         "net_change_3w": net[-1] - net[w3] if w3 is not None else None,
+                         "net_change_3w_from": recs[w3][0] if w3 is not None else None,
                          "cot_index_3y": _cot_index(recs, 156), "cot_index_6m": _cot_index(recs, 26)}
     g["cot_contracts"] = cot
     com = d.get("comex") or {}
@@ -4199,13 +4348,14 @@ def research_memory(prev_ai, releases, now):
         found = [{k: m.get(k) for k in ("section", "need", "found", "sources")} for m in rlog[-1].get("research_map") or []]
     events = [{"title": e.get("title"), "source": e.get("source")} for e in (last.get("ar") or last.get("en") or {}).get("events") or []]
     nm = (now.replace(day=1) + dt.timedelta(days=32)).replace(day=1)
-    fri = now.date() + dt.timedelta(days=(4 - now.weekday()) % 7)
+    nxt = cot_next_release(now)
     return {"previous_report_utc": since,
             "platform_data_new_since_then": new_data,
             "found_by_search_last_time": found,
             "events_in_last_report": events,
             "next_releases": {
-                "COT": f"Friday {fri.isoformat()}, 15:30 New York time",
+                "COT": (f"{nxt} 15:30 New York time, positions as of {cot_positions_of(nxt)} (official CFTC schedule; "
+                        "twice a week since 16 Dec 2026)" if nxt else "see the CFTC release schedule"),
                 "PBoC monthly reserves": f"around {nm.date().replace(day=7).isoformat()}",
                 "WGC monthly ETF flows": f"around {nm.date().replace(day=5).isoformat()} to {nm.date().replace(day=8).isoformat()}",
                 "US data": "see economic_calendar (exact times from ForexFactory)",
@@ -4579,10 +4729,13 @@ def positioning(d):
         dp, doi, dsp = pb / pa - 1, b[4] - a[4], b[3] - a[3]
         return {"from": a[0], "to": b[0], "price_pct": round(dp * 100, 2), "oi_change": doi, "spread_change": dsp,
                 "oi_change_dir": doi - dsp, "oi": b[4], "read": _oi_kind(dp, doi - dsp, b[4])}
-    out = {"oi_1w": oi_read(nc[-2], nc[-1]), "oi_3w": oi_read(nc[-4], nc[-1]),
-           "oi_series": [[r[0], r[4], _price_at(daily, r[0])] for r in nc[-104:]]}
+    # المقارنات الأسبوعية بتاريخ المراكز (أقرب سجل قبل 7 و21 يومًا)، لا بالإصدار السابق: COT يصدر مرتين أسبوعيًا من 16 ديسمبر
+    i = len(nc) - 1
+    j1, j3 = cot_week_back(nc, i, 1), cot_week_back(nc, i, 3)
+    out = {"oi_1w": oi_read(nc[j1 if j1 is not None else -2], nc[-1]), "oi_3w": oi_read(nc[j3 if j3 is not None else -4], nc[-1]),
+           "oi_series": [[r[0], r[4], _price_at(daily, r[0])] for r in cot_since(nc, 104)]}
     cost, net0, ser = None, 0, []
-    for r in mm[-260:]:
+    for r in cot_since(mm, 260):
         net, px = r[1] - r[2], _price_at(daily, r[0])
         if px is None:
             continue
@@ -4596,7 +4749,8 @@ def positioning(d):
         ser.append([r[0], net, round(cost, 1) if cost else None, px])
     if ser and ser[-1][2]:
         last_px = (load(PRICES_OUT, {}).get("last") or {}).get("price") or daily[-1][1]
-        adds = [(ser[i][1] - ser[i - 1][1], ser[i][3]) for i in range(max(1, len(ser) - 13), len(ser)) if ser[i][1] > ser[i - 1][1]]
+        start13 = (dt.date.fromisoformat(ser[-1][0]) - dt.timedelta(weeks=13)).isoformat()     # 13 أسبوعًا بالزمن
+        adds = [(ser[i][1] - ser[i - 1][1], ser[i][3]) for i in range(1, len(ser)) if ser[i][0] > start13 and ser[i][1] > ser[i - 1][1]]
         recent = round(sum(a * px for a, px in adds) / sum(a for a, _ in adds), 1) if adds else None
         out["mm_cost"] = {"date": ser[-1][0], "net": ser[-1][1], "avg_cost": ser[-1][2], "price_now": last_px,
                           "pnl_pct": round((last_px / ser[-1][2] - 1) * 100, 2),
@@ -4606,9 +4760,11 @@ def positioning(d):
     if ex.get("rows"):
         cols, rows = ex["columns"], ex["rows"]
         get = lambda row, c: row[1 + cols.index(c)]
-        out["concentration"] = {c: {"now": get(rows[-1], c), "4w_ago": get(rows[-5], c) if len(rows) > 4 else None}
+        k4 = cot_week_back(rows, len(rows) - 1, 4)
+        out["concentration"] = {c: {"now": get(rows[-1], c), "4w_ago": get(rows[k4], c) if k4 is not None else None}
                                 for c in cols}
         out["concentration"]["date"] = rows[-1][0]
+        out["concentration"]["4w_from"] = rows[k4][0] if k4 is not None else None
     od = d.get("oi_daily") or []
     if len(od) > 1:
         a, b = od[-2], od[-1]
@@ -4626,14 +4782,16 @@ def positioning(d):
         out["oi_daily_series"] = [[x[0], x[1], _price_at(daily, x[0])] for x in od[-60:]]
     # الطبقة ٢ (التأكيد): من غيّر مراكزه في آخر أسبوع COT
     cats = {"mm": mm, "swap": (d.get("cot_disagg") or {}).get("swap") or [], "prod": (d.get("cot_disagg") or {}).get("prod") or []}
-    who = {}
+    who, frm = {}, None
     for k, r in cats.items():
         if len(r) > 1:
-            a, b = r[-2], r[-1]
+            j = cot_week_back(r, len(r) - 1, 1)
+            a, b = r[j if j is not None else -2], r[-1]
+            frm = frm or a[0]
             who[k] = {"long": b[1] - a[1], "short": b[2] - a[2], "spread": (b[3] - a[3]) if len(b) > 3 else 0,
                       "net": (b[1] - b[2]) - (a[1] - a[2])}
     if who:
-        out["who"] = {"from": nc[-2][0], "to": nc[-1][0], **who}
+        out["who"] = {"from": frm, "to": cats["mm"][-1][0] if cats["mm"] else nc[-1][0], **who}
     # الحكم: من أحدث طبقة، مع اتفاقها أو خلافها مع COT
     dr = out.get("oi_daily_reads") or []
     prim = next((x for x in dr if x["sessions"] == 5), dr[0] if dr else None)
@@ -4648,7 +4806,7 @@ def positioning(d):
 
 POS_NOTE_SYSTEM = """You write ONE short sentence (max 28 words) in Arabic reading COMEX gold futures positioning for a dashboard.
 Data has three layers: (1) CME daily open interest with price (freshest, 1/5/15 sessions; cannot split spreads),
-(2) COT weekly 'who': changes in long/short/spread for managed_money (mm), swap dealers, producers (3 days old),
+(2) COT 'who': changes over the last week (from/to dates) in long/short/spread for managed_money (mm), swap dealers, producers (two to five days old),
 (3) mm_cost: estimated average entry of the Managed Money net long vs today's price.
 Reads: new_longs, new_shorts = fresh money; short_covering, long_liquidation = exits; flat_oi = no meaningful change.
 In COT reads, oi_change_dir already removes spread positions, which add open interest without direction.
@@ -4987,13 +5145,8 @@ def is_due(name, st, prev, now=None):
     if name == "price":
         return True                                                        # كل ساعة
     if name in ("cot", "cot_legacy"):
-        last = latest_of(name, prev)
-        if not last:
-            return True
-        # بيانات الثلاثاء تصدر الجمعة 15:30 بتوقيت نيويورك (19:30 أو 20:30 UTC). نبدأ الفحص من 19:00 UTC الجمعة
-        # ونستمر كل ساعة حتى يظهر التقرير (يتأخر أحيانًا إلى الاثنين بسبب العطل الرسمية).
-        expected = dt.datetime.fromisoformat(last).replace(tzinfo=dt.timezone.utc) + dt.timedelta(days=10, hours=19)
-        return now >= expected
+        # 20 ديسمبر 2026: من جدول CFTC الرسمي (مرتين أسبوعيًا، والعطل فيه)، لا «10 أيام و19 ساعة» من تاريخ المراكز
+        return cot_due(latest_of(name, prev), now, st.get("checked"))
     if name == "gex":
         # Refresh the independent reference before the first eligible daily report.
         ny = now.astimezone(NEW_YORK)
@@ -5089,6 +5242,13 @@ def main():
     for k in releases:
         releases[k] = dict(sorted(releases[k].items())[-80:])
     data["releases"] = releases
+    try:                                   # جدول CFTC: تاريخ المراكز منفصل عن تاريخ الإصدار، والموعد القادم (كل تحديث)
+        data["cot_schedule"] = cot_schedule_info(data, dt.datetime.fromisoformat(now))
+        nxt = (data["cot_schedule"].get("next") or {}).get("release")
+        if not nxt or nxt >= (dt.date.fromisoformat(COT_RELEASES[-1]) - dt.timedelta(days=60)).isoformat():
+            log(f"COT schedule: the listed releases end {COT_RELEASES[-1]}; copy the new ones from {COT_SCHEDULE_URL}")
+    except Exception as e:
+        log("COT schedule FAILED:", _err(e))
     status["sources"]["estimates"] = update_estimates(data, prev, state, now)
     live = None
     try:

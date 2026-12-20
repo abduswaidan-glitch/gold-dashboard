@@ -1,0 +1,162 @@
+"""اختبارات COT بجدول CFTC الرسمي (20 ديسمبر 2026)، بلا شبكة، على نسخة مؤقتة لا تكتب في المستودع.
+
+ما تثبته:
+1) الجدول: كل إصدار يغطي تاريخ مراكزه (الأربعاء = الإثنين السابق، والجمعة أو الإثنين المؤجَّل بعطلة = الأربعاء السابق،
+   وقبل 16 ديسمبر 2026 = ثلاثاء الأسبوع)، وتاريخ الإصدار منفصل عن تاريخ المراكز.
+2) موعد الفحص: إصدار 18 ديسمبر الفائت يُستدرك فورًا، ولا فحص بين إصدارين، ويبدأ الفحص التالي 23 ديسمبر 21:30 بتوقيت
+   فيينا (15:30 نيويورك)، ولا موعد في عطلة 25 ديسمبر غير المدرجة.
+3) جلب تقرير 16 ديسمبر الرسمي (Disaggregated، Futures Only، COMEX Gold): صافي Managed Money = 106,910 عقدًا.
+4) المقارنة الأسبوعية بتاريخ المراكز: تقرير 16 ديسمبر يُقارن بمراكز 8 ديسمبر لا بإصدار 14 ديسمبر، ومؤشر COT بنافذة زمنية.
+5) تقدير التقرير القادم يستهدف تاريخ المراكز التالي في الجدول، وسجل دقته على أسابيع بتاريخ المراكز.
+"""
+import datetime as dt
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FAILS = []
+
+
+def check(ok, msg):
+    print(("PASS " if ok else "FAIL ") + msg)
+    if not ok:
+        FAILS.append(msg)
+
+
+tmp = tempfile.mkdtemp(prefix="cot_")
+os.chdir(tmp)
+os.makedirs("data", exist_ok=True)
+sys.path.insert(0, ROOT)
+import fetch_gold as F  # noqa: E402
+
+F.log = lambda *a, **k: None
+UTC, VIE = dt.timezone.utc, F.ZoneInfo("Europe/Vienna")
+
+
+def vie(y, m, d, hh, mm, ss=0):
+    return dt.datetime(y, m, d, hh, mm, ss, tzinfo=VIE).astimezone(UTC)
+
+
+# ------------------------------------------------------------------ 1) الجدول
+pairs = {"2026-12-04": "2026-12-01", "2026-12-11": "2026-12-08", "2026-12-16": "2026-12-14", "2026-12-18": "2026-12-16",
+         "2026-12-23": "2026-12-21", "2026-12-30": "2026-12-28", "2027-01-04": "2026-12-30", "2027-01-06": "2027-01-04",
+         "2027-06-21": "2027-06-16", "2027-11-15": "2027-11-10", "2027-11-17": "2027-11-15", "2027-12-27": "2027-12-22"}
+bad = {r: (F.cot_positions_of(r), p) for r, p in pairs.items() if F.cot_positions_of(r) != p}
+check(not bad, f"schedule: each release covers its positions date, holiday-delayed Mondays included ({bad or 'all match'})")
+check("2026-12-25" not in F.COT_RELEASES and "2026-12-23" in F.COT_RELEASES and F.COT_RELEASES[-1] == "2027-12-29",
+      "schedule: copied from the CFTC page (no release on 25 Dec 2026; the list runs to 29 Dec 2027)")
+check(F.cot_release_of("2026-12-16") == ("2026-12-18", "schedule") and F.cot_release_of("2026-12-14") == ("2026-12-16", "schedule")
+      and F.cot_release_of("2026-11-24") == ("2026-11-27", "rule"),
+      "release date kept apart from positions date: 16 Dec positions released 18 Dec; older Tuesdays by the Friday rule")
+check(F.cot_release_utc("2026-12-23") == vie(2026, 12, 23, 21, 30) and F.cot_release_utc("2027-06-21").hour == 19,
+      "release time: 15:30 New York = 21:30 Vienna in winter, 19:30 UTC in summer")
+
+# ------------------------------------------------------------------ 2) موعد الفحص
+now = vie(2026, 12, 20, 9, 39)
+check(F.cot_due("2026-12-14", now, checked="2026-12-18T19:07:01+00:00"),
+      "due: on 20 Dec with positions of 14 Dec, the 18 Dec release is missed and is fetched now")
+check(not F.cot_due("2026-12-16", now, checked=now.isoformat()), "due: with 16 Dec positions, nothing until the next release")
+check(not F.cot_due("2026-12-16", vie(2026, 12, 23, 21, 29, 59)) and F.cot_due("2026-12-16", vie(2026, 12, 23, 21, 30)),
+      "due: the next check starts on 23 Dec at 21:30 Vienna, not a second earlier")
+check(not F.cot_due("2026-12-21", vie(2026, 12, 23, 22, 0)), "due: once 21 Dec positions are in, no more checks")
+check(not F.cot_due("2026-12-21", vie(2026, 12, 25, 22, 0)), "due: no check on 25 Dec, a holiday with no listed release")
+late = vie(2026, 12, 26, 12, 0)
+check(not F.cot_due("2026-12-16", late, checked=(late - dt.timedelta(hours=1)).isoformat())
+      and F.cot_due("2026-12-16", late, checked=(late - dt.timedelta(hours=3)).isoformat()),
+      "due: more than 48 hours late, every 3 hours instead of every run")
+check(F.is_due("cot", {"checked": "2026-12-18T19:07:01+00:00"}, {"cot_disagg": {"swap": [["2026-12-14", 1, 1, 1]]}}, now=now)
+      and F.is_due("cot_legacy", {}, {"noncomm": [["2026-12-14", 1, 1, 1]]}, now=now),
+      "is_due: both COT sources use the schedule (the old 10 days 19 hours rule would wait until 24 Dec)")
+
+# ------------------------------------------------------------------ 3) تقرير 16 ديسمبر الرسمي
+def row(day, pl, ps, sl, ss, sp, ml, ms, msp):
+    return {"report_date_as_yyyy_mm_dd": f"{day}T00:00:00.000", "cftc_contract_market_code": "088691",
+            "prod_merc_positions_long": str(pl), "prod_merc_positions_short": str(ps),
+            "swap_positions_long_all": str(sl), "swap__positions_short_all": str(ss), "swap__positions_spread_all": str(sp),
+            "m_money_positions_long_all": str(ml), "m_money_positions_short_all": str(ms), "m_money_positions_spread": str(msp)}
+
+
+official = [row("2026-12-16", 13314, 13466, 21714, 211937, 15851, 131231, 24321, 34253),     # cftc.gov/dea/futures/other_lf.htm
+            row("2026-12-14", 12828, 13549, 22431, 211103, 14653, 132002, 24373, 33774),     # الفروق المنشورة «من 14 ديسمبر»
+            row("2026-12-08", 12500, 13600, 22000, 210000, 14000, 124338, 25487, 31380)]
+
+
+class Resp:
+    def __init__(self, data):
+        self._d = data
+
+    def json(self):
+        return self._d
+
+
+seen = {}
+F.get = lambda url, params=None, **k: (seen.update(params or {}) or Resp(official))
+out = F.fetch_cot()
+mm = out["cot_disagg"]["mm"]
+check(mm[-1][0] == "2026-12-16" and mm[-1][1] - mm[-1][2] == 106910 and out["banks"]["latest"]["date"] == "2026-12-16",
+      f"COMEX Gold, Futures Only, 16 Dec 2026: Managed Money net long {mm[-1][1] - mm[-1][2]:,} contracts")
+check("report_date_as_yyyy_mm_dd >=" in seen.get("$where", "") and int(seen.get("$limit", 0)) >= 1500,
+      f"history depth by time (14 years), not 700 rows that twice-weekly reports would halve ({seen.get('$where')})")
+
+# ------------------------------------------------------------------ 4) المقارنة الأسبوعية
+recs = [["2026-11-24", 0, 0, 0], ["2026-12-01", 0, 0, 0], ["2026-12-08", 124338, 25487, 0], ["2026-12-14", 132002, 24373, 0],
+        ["2026-12-16", 131231, 24321, 0], ["2026-12-21", 0, 0, 0], ["2026-12-28", 0, 0, 0], ["2026-12-30", 0, 0, 0]]
+wb = {recs[i][0]: (recs[j][0] if (j := F.cot_week_back(recs, i, 1)) is not None else None) for i in range(1, len(recs))}
+check(wb["2026-12-16"] == "2026-12-08" and wb["2026-12-14"] == "2026-12-08" and wb["2026-12-21"] == "2026-12-14"
+      and wb["2026-12-30"] == "2026-12-21" and recs[F.cot_week_back(recs, 4, 3)][0] == "2026-11-24",
+      f"weekly comparison by positions date, never 'the previous release' ({wb})")
+check((131231 - 24321) - (124338 - 25487) == 8059, "16 Dec weekly change = against 8 Dec (+8,059), not against 14 Dec (-719)")
+long_recs = [[(dt.date(2024, 1, 2) + dt.timedelta(weeks=k)).isoformat(), 100 + k, 0, 0] for k in range(100)]
+d0 = dt.date.fromisoformat(long_recs[-1][0])
+for k in range(1, 60):                                    # بعدها تقريران في الأسبوع (الإثنين والأربعاء)
+    mon = d0 + dt.timedelta(days=6 + 7 * (k - 1))
+    long_recs += [[mon.isoformat(), 300, 0, 0], [(mon + dt.timedelta(days=2)).isoformat(), 300, 0, 0]]
+long_recs[-1][1] = 50
+cut = (dt.date.fromisoformat(long_recs[-1][0]) - dt.timedelta(weeks=26)).isoformat()
+want = [r for r in long_recs if r[0] > cut]
+check(F.cot_since(long_recs, 26) == want and len(want) > 40 and F._cot_index(long_recs, 26) == 0,
+      f"COT index window by time: 26 weeks of dates hold {len(want)} twice-weekly reports, not the last 26 rows")
+
+# ------------------------------------------------------------------ 5) التقدير
+start = dt.date(2019, 1, 1)
+weeks = [start + dt.timedelta(weeks=k) for k in range(410)]                            # ثلاثاءات حتى 8 ديسمبر 2026
+weeks = [w for w in weeks if w <= dt.date(2026, 12, 8)] + [dt.date(2026, 12, 14), dt.date(2026, 12, 16)]
+import random  # noqa: E402
+rnd = random.Random(20261220)
+mmr, ncr, daily, px, oi = [], [], [], 2000.0, 400000
+for w in weeks:
+    oi += rnd.randint(-9000, 9000)
+    mmr.append([w.isoformat(), 120000 + rnd.randint(-15000, 15000), 30000 + rnd.randint(-5000, 5000), 0])
+    ncr.append([w.isoformat(), 0, 0, 0, oi])
+day0 = start - dt.timedelta(days=10)
+while day0 <= dt.date(2026, 12, 19):
+    if day0.weekday() < 5:
+        px *= 1 + rnd.gauss(0, 0.01)
+        daily.append([day0.isoformat(), round(px, 2)])
+    day0 += dt.timedelta(days=1)
+json.dump({"daily": daily}, open(F.PRICES_OUT, "w"))
+d = {"cot_disagg": {"mm": mmr}, "noncomm": ncr, "oi_daily": []}
+n1 = F.nowcast_cot(d)
+check(n1 and n1["next_positions_date"] == "2026-12-21" and n1["next_release_date"] == "2026-12-23" and n1["horizon_days"] == 5
+      and n1["last_release_date"] == "2026-12-18",
+      f"estimate after 16 Dec: next positions 21 Dec, released 23 Dec, horizon 5 days ({n1 and n1.get('next_positions_date')})")
+check(n1["track_record_104w"]["n"] >= 100, f"estimate accuracy on weeks by positions date ({n1['track_record_104w']['n']} weeks)")
+d14 = {"cot_disagg": {"mm": mmr[:-1]}, "noncomm": ncr[:-1], "oi_daily": []}
+n0 = F.nowcast_cot(d14)
+check(n0 and n0["next_positions_date"] == "2026-12-16" and n0["horizon_days"] == 2,
+      "estimate with 14 Dec as latest: the coming report is 16 Dec positions (2 days), not 21 Dec")
+
+# ------------------------------------------------------------------ 6) ما تعرضه الصفحة
+info = F.cot_schedule_info({"cot_disagg": {"swap": [["2026-12-14", 1, 1, 1]]}, "noncomm": [["2026-12-16", 1, 1, 1]]}, now)
+check(info["cot"] == {"positions": "2026-12-14", "release": "2026-12-16", "basis": "schedule", "missed": True}
+      and info["cot_legacy"]["missed"] is False and info["next"]["release"] == "2026-12-23"
+      and info["next"]["positions"] == "2026-12-21" and info["next"]["utc"] == "2026-12-23T20:30:00+00:00",
+      f"page data: positions and release dates per source, a missed release flagged, next release 23 Dec ({info['cot']})")
+
+os.chdir(ROOT)
+shutil.rmtree(tmp, ignore_errors=True)
+print(f"\n{len(FAILS)} failure(s)")
+sys.exit(1 if FAILS else 0)
