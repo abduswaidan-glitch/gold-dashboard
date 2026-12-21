@@ -1616,6 +1616,7 @@ ABOUT.macro = () => [
   ['ماذا يعرض؟', 'المحرّكات الكبرى لسعر الذهب: العائد الحقيقي لسندات الخزانة الأمريكية لأجل 10 سنوات (TIPS)، والعائد الاسمي، والتضخم المتوقع (Breakeven)، ومؤشر الدولار DXY، مع مقارنة الذهب بكل منها والارتباط بينهما.'],
   ['المصادر', 'بنك الاحتياطي الفيدرالي في سانت لويس (FRED): DFII10 للعائد الحقيقي، وDGS10 للعائد الاسمي، وT10YIE للتضخم المتوقع. ومؤشر الدولار DXY من Yahoo Finance. البيانات يومية منذ 2018.'],
   ['كيف تقرؤه؟', 'الأرقام كما هي، مع تاريخ كل منها. جدول الارتباط يعرض معامل تغيرات الذهب اليومية مع كل عامل على 20 و60 و250 جلسة، وما تحت عتبة الدلالة قد يكون صدفة. الارتباط ليس سببية. والعائد الحقيقي يظهر معه تقدير مبكر موسوم «تقدير» مع دقته المقيسة حتى يصدر رقم FRED.'],
+  ['تمركز الدولار (COT)', 'من تقريري CFTC لعقود مؤشر الدولار في ICE (الرمز 098662): Non-Commercial من تقرير Legacy (سجل منذ 2012)، وLeveraged Funds وAsset Managers من تقرير Traders in Financial Futures. يصدر مع تقرير الذهب في المواعيد نفسها، ويُجلب برمز العقد لأن CFTC غيّرت اسم السوق في فبراير 2022. قياس يُعرض كما هو، ولا يدخل في أي إشارة ولا في التقرير الذكي.'],
   ['الحدود', 'FRED تنشر قيمة اليوم في صباح اليوم التالي عادةً. الارتباط محسوب على التغيرات اليومية لأيام التداول المشتركة، ويتغير مع الوقت ولا يصلح وحده للتنبؤ. الارتباطات والتقديرات تُحسب كل 3 ساعات تقريبًا.'],
 ];
 const MACRO_P = () => [['1y', 'سنة'], ['3y', '3 سنوات'], ['all', 'منذ 2018']];
@@ -1730,6 +1731,7 @@ R.macro = () => {
   h += `<p class="explain">${'الألوان من منظور الذهب: الأخضر يعني تغيرًا داعمًا للذهب (عائد أو دولار أدنى)، والأحمر ضاغطًا عليه.'}</p>`;
   h += estRealYield();
   h += fedHTML(m.fed);
+  h += usdCotHTML(DATA.usd_cot, m.dxy || []);
   // الارتباطات من data.estimates بعتبة الدلالة، بدل قراءة «الطبيعي/الملاذ» السابقة (الدليل 2.1 البند 9)
   h += estCorr();
   h += liqHTML();
@@ -1744,6 +1746,36 @@ R.macro = () => {
     {aName: 'الذهب (GC)', bName: 'DXY', invertB: true, aFmt: gUSD, bFmt: v => bd(nf2.format(v))});
   return h;
 };
+
+/* ---------- dollar positioning: CFTC COT for U.S. Dollar Index futures (21 Dec 2026, Abdu's request) ----------
+   display only: not in any signal, estimate or AI report until the lab test shows it adds something for gold. Facts only on
+   the page (runbook 2.1: no "untested" status tags); the 0-100 reading describes where the net sits inside its 3-year range
+   (sigText), never a direction */
+function usdCotHTML(u, dx){
+  const s = u && u.summary, nc = s && s.noncomm;
+  if (!nc) return '';
+  const rel = cotRelease('cot_usd', nc.positions_date);
+  const since = f => f ? ` <small class="muted">(${'منذ'} ${fDay.format(toDate(f))})</small>` : '';
+  const chg = (x, w) => x['net_change_' + w] == null ? '—' : sCT(x['net_change_' + w]) + since(x['net_change_' + w + '_from']);
+  const where = ix => ix ? `${bd(ix.value)}/100 · ${sigText('spec', ix.value)[0]}` : '—';
+  const fig = (title, x, extra) => !x ? '' : `<div class="fig"><h3>${title}</h3><div class="v">${sCT(x.net)}</div>
+      <div class="sub">${'خلال أسبوع'}: ${chg(x, '1w')}</div><div class="sub">${'خلال 4 أسابيع'}: ${chg(x, '4w')}</div>
+      <div class="sub">${'موضع الصافي خلال 3 سنوات'}: ${where(x.index_3y)}</div>${extra || ''}</div>`;
+  let h = `<h3 class="rv-title">${'تمركز المضاربين في الدولار (CFTC COT)'} ${cotFresh('cot_usd')}</h3>`;
+  h += sourceWarn('cot_usd');
+  h += `<p class="sub">${'مراكز'} ${fDay.format(toDate(nc.positions_date))}${rel && rel.when ? ` · ${'صدرت'} ${fDay.format(rel.when)}` : ''}${rel && rel.note ? ` · ${rel.note}` : ''} · ${'عقود مؤشر الدولار في ICE، الرمز'} ${bd(esc(u.code))}</p>`;
+  h += `<div class="figs">${fig('Non-Commercial (المضاربون الكبار)', nc,
+      `<div class="sub">${'الصافي من العقود المفتوحة'}: ${nc.net_pct_oi == null ? '—' : bd(nf1.format(nc.net_pct_oi) + '%')} · Open Interest ${CT(nc.oi)}</div>`)}
+    ${fig('Leveraged Funds (صناديق التحوط)', s.lev)}
+    ${fig('Asset Managers (مديرو الأصول)', s.am)}</div>`;
+  h += `<p class="explain">${'الصافي = Long − Short بالعقود. الرقم من 0 إلى 100 يصف موضع الصافي الآن بين أدنى صافٍ (0) وأعلاه (100) خلال 3 سنوات، ولا يقول إلى أين يتجه الدولار. عقد مؤشر الدولار سوق صغير، فلا يمثّل كل الرهانات على الدولار، وقد تختلف الفئات فيما بينها.'}</p>`;
+  const from = new Date(Date.now() - 1095 * 864e5).toISOString().slice(0, 10);
+  const net = (u.noncomm || []).filter(r => r[0] >= from).map(r => [r[0], r[1] - r[2]]);
+  if (net.length > 20 && dx.length) h += dualChart('صافي Non-Commercial في الدولار مقابل DXY (3 سنوات)', net, dx.filter(x => x[0] >= from),
+    {aName: 'صافي Non-Commercial', bName: 'DXY', aFmt: v => sCT(v), bFmt: v => bd(nf2.format(v)),
+     note: 'المحوران مختلفان: الصافي بالعقود، وDXY بنقاط المؤشر. التزامن بين الخطين ليس سببية.'});
+  return h;
+}
 
 /* ---------- Fed & inflation ---------- */
 function fedHTML(f){
@@ -2195,7 +2227,7 @@ function renderTop(){
   document.getElementById('title').textContent = 'تدفقات الذهب';
   document.getElementById('tagline').textContent = 'تتبّع حركة الذهب العالمية: الدول والبنوك والمؤسسات والأسواق';
   document.title = 'تدفقات الذهب';
-  document.getElementById('foot').innerHTML = `<b>${'تنبيه'}:</b> ${'محتوى تعليمي وليس نصيحة استثمارية.'} ` + 'المصادر: IMF IRFCL، وCFTC COT (Legacy وDisaggregated)، وCME (مخزون COMEX وتقرير Issues and Stops وOpen Interest اليومي)، وSPDR وiShares، وSEC Form 13F، وWorld Gold Council، وLBMA، وبورصة شنغهاي للذهب، وFRED، وTradytics، وForexFactory، وFinancialJuice (عبر منصة الاقتصاد الكلي)، وYahoo Finance، وFrankfurter. تتحدّث المنصة كل 30 دقيقة في أيام التداول، ويُفحص كل مصدر قرب موعد تقريره ويُعرض بتاريخ نشره الحقيقي، ويُكتب التقرير الذكي (<!--a:model-->moonshotai/kimi-k3.1-pro<!--/a--> عبر OpenRouter) كل يوم عمل الساعة <!--a:report_time-->9:00<!--/a--> بتوقيت نيويورك.';
+  document.getElementById('foot').innerHTML = `<b>${'تنبيه'}:</b> ${'محتوى تعليمي وليس نصيحة استثمارية.'} ` + 'المصادر: IMF IRFCL، وCFTC COT (Legacy وDisaggregated وTFF)، وCME (مخزون COMEX وتقرير Issues and Stops وOpen Interest اليومي)، وSPDR وiShares، وSEC Form 13F، وWorld Gold Council، وLBMA، وبورصة شنغهاي للذهب، وFRED، وTradytics، وForexFactory، وFinancialJuice (عبر منصة الاقتصاد الكلي)، وYahoo Finance، وFrankfurter. تتحدّث المنصة كل 30 دقيقة في أيام التداول، ويُفحص كل مصدر قرب موعد تقريره ويُعرض بتاريخ نشره الحقيقي، ويُكتب التقرير الذكي (<!--a:model-->moonshotai/kimi-k3.1-pro<!--/a--> عبر OpenRouter) كل يوم عمل الساعة <!--a:report_time-->9:00<!--/a--> بتوقيت نيويورك.';
 }
 
 /* "live" pill: green pulsing dot + time since the last automatic check (amber after 3 hours, red after 6) */

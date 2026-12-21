@@ -68,6 +68,11 @@ LEGACY_URLS = [
     "https://publicreporting.cftc.gov/resource/6dca-aqww.json",   # Legacy, Futures only
     "https://publicreporting.cftc.gov/resource/jun7-fc8e.json",   # Legacy, Futures + Options
 ]
+# 21 ديسمبر 2026 (بطلب Abdu): تمركز المضاربين في عقود مؤشر الدولار، للعرض فقط في تبويب «العوائد والدولار». ليس داخل أي
+# إشارة أو تقدير أو تقرير ذكي حتى يثبت اختبار المختبر أن له قيمة للذهب. CFTC غيّرت اسم السوق في فبراير 2022
+# («U.S. DOLLAR INDEX» ثم «USD INDEX»)، فالجلب برمز العقد لا بالاسم كي لا ينقطع التاريخ.
+USD_CODE = "098662"
+TFF_URLS = ["https://publicreporting.cftc.gov/resource/gpe5-46if.json"]   # Traders in Financial Futures, Futures only
 CME_URL = "https://www.cmegroup.com/delivery_reports/Gold_Stocks.xls"
 CME_ISSUES_URL = "https://www.cmegroup.com/delivery_reports/MetalsIssuesAndStopsReport.pdf"
 CME_ISSUES_MTD_URL = "https://www.cmegroup.com/delivery_reports/MetalsIssuesAndStopsMTDReport.pdf"
@@ -555,7 +560,7 @@ def cot_schedule_info(d, now):
            "last_due": {"release": last_rel, "positions": cot_positions_of(last_rel)} if last_rel else None,
            "next": {"release": nxt, "positions": cot_positions_of(nxt), "utc": cot_release_utc(nxt).isoformat()} if nxt else None}
     labels = d.get("cot_releases") or {}
-    for name in ("cot", "cot_legacy"):
+    for name in ("cot", "cot_legacy", "cot_usd"):
         p = latest_of(name, d)
         if p:
             rel, basis = cot_release_of(p, labels)
@@ -573,8 +578,8 @@ def find_key(row, must, avoid=AVOID):
     return keys[0] if keys else None
 
 
-def socrata_gold(urls, limit=170, years=None):
-    where = f"cftc_contract_market_code='{GOLD_CODE}'"
+def socrata_gold(urls, limit=170, years=None, code=GOLD_CODE):
+    where = f"cftc_contract_market_code='{code}'"
     if years:
         since = (dt.date.today() - dt.timedelta(days=round(365.25 * years))).isoformat()
         where += f" AND report_date_as_yyyy_mm_dd >= '{since}'"
@@ -698,6 +703,77 @@ def legacy_extra(rows):
             out[d] = [d] + [num(r.get(keys[n])) if keys[n] else None for n, _ in EXTRA_FIELDS]
     recs = [out[d] for d in sorted(out)]
     return {"columns": [n for n, _ in EXTRA_FIELDS], "rows": cot_since(recs, 160)}
+
+
+def _net_index(recs, weeks=156):
+    """موضع الصافي الآن داخل نطاقه خلال weeks أسبوعًا بالزمن: 0 أدنى صافٍ، 100 أعلاه. وصف للموضع لا إشارة اتجاه."""
+    r = cot_since(recs, weeks)
+    if len(r) < 20:
+        return None
+    nets = [x[1] - x[2] for x in r]
+    lo, hi = min(nets), max(nets)
+    return {"value": round((nets[-1] - lo) / (hi - lo) * 100) if hi > lo else 50, "lo": lo, "hi": hi,
+            "n": len(r), "from": r[0][0], "weeks": weeks}
+
+
+def _net_changes(recs):
+    """الصافي الآن، وتغيره عن الإصدار السابق، وخلال أسبوع و4 أسابيع بتاريخ المراكز (لا بعدد الإصدارات)."""
+    i = len(recs) - 1
+    net = lambda r: r[1] - r[2]
+    out = {"positions_date": recs[i][0], "net": net(recs[i])}
+    if i > 0:
+        out.update(previous_positions_date=recs[i - 1][0], net_change_since_previous_report=net(recs[i]) - net(recs[i - 1]))
+    for w in (1, 4):
+        j = cot_week_back(recs, i, w)
+        if j is not None:
+            out[f"net_change_{w}w"] = net(recs[i]) - net(recs[j])
+            out[f"net_change_{w}w_from"] = recs[j][0]
+    return out
+
+
+def usd_cot_summary(u):
+    nc = u.get("noncomm") or []
+    if not nc:
+        return {}
+    L = nc[-1]
+    s = {"noncomm": {**_net_changes(nc), "long": L[1], "short": L[2], "oi": L[4],
+                     "net_pct_oi": round((L[1] - L[2]) / L[4] * 100, 1) if L[4] else None, "index_3y": _net_index(nc)}}
+    for k in ("lev", "am"):
+        r = (u.get("tff") or {}).get(k) or []
+        if r:
+            s[k] = {**_net_changes(r), "long": r[-1][1], "short": r[-1][2], "index_3y": _net_index(r)}
+    return s
+
+
+def fetch_cot_usd():
+    """COT لعقود مؤشر الدولار (ICE، الرمز 098662): Non-Commercial من Legacy أساسًا لأن تاريخه أطول، ومن TFF صناديق
+    الرافعة (Leveraged Funds) ومديرو الأصول (Asset Managers). الإصدار نفسه لتقرير الذهب، فيتبع جدول CFTC ومراقبته."""
+    rows = socrata_gold(LEGACY_URLS[:1], limit=3000, years=COT_HISTORY_YEARS, code=USD_CODE)
+    s = rows[0]
+    k = [find_key(s, ("noncomm", "long")), find_key(s, ("noncomm", "short")),
+         find_key(s, ("noncomm", "spread")), find_key(s, ("open_interest",))]
+    if not all(k):
+        raise RuntimeError(f"USD COT: fields not found {k}")
+    nc = cot_records(rows, k)                     # [d, long, short, spread, oi]
+    if not nc:
+        raise RuntimeError("USD COT: parsed 0 rows")
+    names = sorted({str(r.get("market_and_exchange_names") or "") for r in rows} - {""})
+    out = {"code": USD_CODE, "market": str(s.get("market_and_exchange_names") or ""), "names": names, "noncomm": nc}
+    try:
+        t = socrata_gold(TFF_URLS, limit=3000, years=COT_HISTORY_YEARS, code=USD_CODE)
+        t0 = t[0]
+        tff = {}
+        for name, cat in (("lev", "lev_money"), ("am", "asset_mgr")):
+            kk = [find_key(t0, (cat, "positions", "long")), find_key(t0, (cat, "positions", "short")),
+                  find_key(t0, (cat, "positions", "spread"))]
+            if all(kk):
+                tff[name] = cot_since(cot_records(t, kk), 160)    # [d, long, short, spread]، آخر 3 سنوات تقريبًا تكفي المؤشر
+        out["tff"] = tff
+    except Exception as e:
+        log("USD COT (TFF) FAILED:", _err(e))
+    out["summary"] = usd_cot_summary(out)
+    log(f"USD COT ok: {len(nc)} reports, latest positions {nc[-1][0]}, non-commercial net {nc[-1][1] - nc[-1][2]:+,}")
+    return {"usd_cot": out}
 
 
 # ---------------------------------------------------------------- daily open interest (CME, best effort)
@@ -4981,6 +5057,11 @@ def check_data(name, d):
         p += series_issues(name, [r[:2] for r in recs or []], 0, 2_000_000, tail=12)
         if recs and min(recs[-1][1], recs[-1][2]) < 0:
             p.append(f"{name}: negative positions")
+    elif name == "cot_usd":
+        nc = (d.get("usd_cot") or {}).get("noncomm")
+        p += series_issues("USD COT", [r[:2] for r in nc or []], 0, 500_000, tail=12)
+        if nc and min(nc[-1][1], nc[-1][2]) < 0:
+            p.append("USD COT: negative positions")
     elif name == "imf":
         p += series_issues("central banks", (d.get("central_banks") or {}).get("series"), 10_000_000, 50_000_000, jump=0.03, max_gap=45, tail=12)
     elif name == "macro":
@@ -5163,6 +5244,7 @@ SECTIONS = {
     "imf": (fetch_imf, ("countries", "central_banks")),
     "cot": (fetch_cot, ("banks", "cot_disagg")),
     "cot_legacy": (fetch_cot_legacy, ("noncomm", "cot_extra", "oi_fo")),
+    "cot_usd": (fetch_cot_usd, ("usd_cot",)),
     "deliveries": (fetch_deliveries, ()),
     "comex": (fetch_comex, ()),
     "etf": (fetch_gld, ("etf",)),
@@ -5189,6 +5271,8 @@ def latest_of(name, d):
             return d["cot_disagg"]["swap"][-1][0]
         if name == "cot_legacy":
             return d["noncomm"][-1][0]
+        if name == "cot_usd":
+            return d["usd_cot"]["noncomm"][-1][0]
         if name == "deliveries":
             return max((d.get("deliveries") or {}).get("daily") or {"": 0}) or None
         if name == "comex":
@@ -5232,6 +5316,16 @@ def is_due(name, st, prev, now=None):
     if name in ("cot", "cot_legacy"):
         # 20 ديسمبر 2026: مراقبة خفيفة كل تشغيل تجلب أي إصدار جديد (داخل جدول CFTC أو خارجه)، والجدول الرسمي احتياطًا
         return cot_is_due(latest_of(name, prev), now, st.get("checked"), prev.get("cot_releases"))
+    if name == "cot_usd":
+        # المراقبة نفسها (تسأل عن عقد الذهب: الإصدار واحد). وإن جاء إصدار بلا عقد الدولار، لا نكرر الطلب كل تحديث:
+        # بعد محاولة رأت فيها المراقبة التاريخ نفسه ننتظر 3 ساعات تقريبًا
+        due = cot_is_due(latest_of(name, prev), now, st.get("checked"), prev.get("cot_releases"))
+        seen = _COT_PROBE.get("latest")
+        if due and seen and st.get("probe_seen") == seen and hours_since(st.get("checked"), now) < 2.8:
+            return False
+        if due and seen:
+            st["probe_seen"] = seen
+        return due
     if name == "gex":
         # Refresh the independent reference before the first eligible daily report.
         ny = now.astimezone(NEW_YORK)
