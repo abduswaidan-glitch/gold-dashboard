@@ -904,7 +904,7 @@ def fetch_oi_daily():
     depth, asked = (40 if min(len(hist), len(months)) < 20 else 8), 0
     for back in range(1, depth):
         d = day - dt.timedelta(days=back)
-        if d.weekday() > 4 or d.isoformat() in have or asked >= 30:
+        if not is_session(d, "cme") or d.isoformat() in have or asked >= 30:
             continue
         asked += 1
         try:
@@ -939,20 +939,19 @@ MONTH_ABBR = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OC
 
 
 def first_notice(year, month):
-    """أول يوم إشعار لعقد GC: آخر يوم عمل من الشهر السابق لشهر التسليم.
-    shortcut: يتجاهل العطل الرسمية فيخطئ يومًا إن وقعت عطلة آخر الشهر، يُستبدل بتقويم CME عند أول خطأ."""
+    """أول يوم إشعار لعقد GC: آخر جلسة (تقويم CME) من الشهر السابق لشهر التسليم. يونيو 2027: 28 مايو لأن 31 مايو عطلة."""
     d = dt.date(year, month, 1) - dt.timedelta(days=1)
-    while d.weekday() > 4:
+    while not is_session(d, "cme"):
         d -= dt.timedelta(days=1)
     return d
 
 
 def sessions_between(a, b):
-    """أيام العمل بعد a حتى b. shortcut: يتجاهل العطل الرسمية كما في first_notice، فالعدد تقريبي وقد تنزاح مقارنة الدورتين يومًا أو يومين."""
+    """جلسات GC (تقويم CME) بعد a حتى b."""
     n = 0
     while a < b:
         a += dt.timedelta(days=1)
-        n += a.weekday() < 5
+        n += is_session(a, "cme")
     return n
 
 
@@ -1635,10 +1634,10 @@ def _gc_open_session(now):
 
 
 def _last_closed_session(now):
-    """آخر جلسة GC انتهت (17:00 نيويورك) قبل اللحظة now، متجاوزة السبت والأحد."""
+    """آخر جلسة GC انتهت (17:00 نيويورك) قبل اللحظة now، متجاوزة السبت والأحد وأيام CME بلا تاريخ تداول."""
     ny = now.astimezone(NEW_YORK)
     d = ny.date() if (ny.hour, ny.minute) >= (17, 0) else ny.date() - dt.timedelta(days=1)
-    while d.weekday() >= 5:
+    while not is_session(d, "cme"):
         d -= dt.timedelta(days=1)
     return d.isoformat()
 
@@ -2652,7 +2651,7 @@ def calendar_reactions(cal):
         # جلسة GC التي تحتوي الحدث: الحدث بعد 17:00 نيويورك ينتمي لجلسة اليوم التالي
         ny = dt.datetime.fromisoformat(ev["utc"]).astimezone(NEW_YORK)
         sd = (ny + dt.timedelta(days=1)).date() if ny.hour >= 17 else ny.date()
-        while sd.weekday() >= 5:
+        while not is_session(sd, "cme"):
             sd += dt.timedelta(days=1)
         i = pos.get(sd.isoformat())
         if i is None or i < 21 or "r1" in e:
@@ -3842,12 +3841,18 @@ MARKET_HOLIDAYS = {
                 "2027-08-30", "2027-12-27", "2027-12-28"},
 }
 REPORT_HOLIDAYS = set().union(*MARKET_HOLIDAYS.values())
+# تقويم CME لعقد GC (26 ديسمبر): أيام من الاثنين إلى الجمعة بلا تاريخ تداول (لا تسوية ولا تقرير حجم)، من خدمة ساعات
+# التداول في cmegroup.com. في أغلبها يتداول Globex ساعات ويُؤرَّخ تداوله بيوم العمل التالي. جدول مستقل عن MARKET_HOLIDAYS
+# كي لا تتغير قائمة التقرير ولا شريط العطلة. shortcut: 2026 و2027 فقط، وخارجهما كل يوم من الاثنين إلى الجمعة جلسة؛ يُمدَّد كل سنة.
+CME_HOLIDAYS = {"2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07",
+                "2026-11-26", "2026-12-25", "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18",
+                "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"}
 
 
 def is_session(day, market="nyse"):
-    """هل هذا التاريخ يوم عمل في السوق: من الاثنين إلى الجمعة وليس عطلة في MARKET_HOLIDAYS.
+    """هل هذا التاريخ يوم عمل في السوق: من الاثنين إلى الجمعة وليس عطلة في MARKET_HOLIDAYS، أو في CME_HOLIDAYS للسوق "cme".
     shortcut: الجدول يبدأ 25 ديسمبر 2026 وينتهي آخر 2027، وخارجه كل يوم من الاثنين إلى الجمعة يوم عمل؛ يُمدَّد مع قائمة التقرير."""
-    return day.weekday() < 5 and day.isoformat()[:10] not in MARKET_HOLIDAYS[market]
+    return day.weekday() < 5 and day.isoformat()[:10] not in (CME_HOLIDAYS if market == "cme" else MARKET_HOLIDAYS[market])
 
 
 def upcoming_holidays(today):
@@ -5521,9 +5526,7 @@ def gc_roll(today=None):
     today = today or dt.date.today()
     for y in (today.year, today.year + 1):
         for m in GC_MONTHS:
-            fnd = dt.date(y, m, 1) - dt.timedelta(days=1)
-            while fnd.weekday() > 4:
-                fnd -= dt.timedelta(days=1)
+            fnd = first_notice(y, m)
             if fnd >= today:
                 days = (fnd - today).days
                 return {"contract": f"{y}-{m:02d}", "fnd": fnd.isoformat(), "days": days, "warn": days <= 21}
