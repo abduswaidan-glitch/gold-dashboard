@@ -49,6 +49,8 @@ check("series: one row per session after the fitting window", len(s) == 400 - 1 
 check("series: coefficients recovered", abs(s[-1][3] + 8) < 0.3 and abs(s[-1][4] + 0.5) < 0.05, s[-1][3:5])
 check("series: R2 near 1 when the two drivers explain gold", s[-1][5] > 0.95, s[-1][5])
 check("series: the unexplained part is small then", abs(sum(x[1] - x[2] for x in s[-20:])) < 1.5, sum(x[1] - x[2] for x in s[-20:]))
+exact = F.residual_series(*market(400, 3, noise=0))
+check("series: with no noise R2 is one and nothing is left unexplained", exact[-1][5] > 0.999999 and abs(exact[-1][1] - exact[-1][2]) < 1e-6, exact[-1])
 
 # 2) no look-ahead: cutting the data after any day leaves that day's numbers unchanged
 cut = sorted(gold)[300]
@@ -61,10 +63,31 @@ check("no look-ahead: as_of is the last shared day", short["as_of"] == cut and f
 check("no look-ahead: rewriting later prices does not change an earlier day's row",
       F.residual_series({k: v * (3 if k > cut else 1) for k, v in gold.items()}, ry, dxy)[:len(s_cut)] == s_cut and again is not None)
 
+# the day's own move is not in its own fit: changing only the last day's gold changes that day's move, not its coefficients
+last_day = sorted(gold)[-1]
+bumped = F.residual_series({**gold, last_day: gold[last_day] * 1.2}, ry, dxy)
+check("no look-ahead: a day's coefficients come from the days before it only", bumped[-1][3:] == s[-1][3:] and bumped[-1][1] > s[-1][1] + 15, (bumped[-1], s[-1]))
+# a series that stops for a while: the step across the gap is not a session
+gap_days = sorted(gold)[200:230]
+s_gap = F.residual_series(gold, ry, {k: v for k, v in dxy.items() if k not in gap_days})
+check("gap: the step across a break in a series is dropped", sorted(gold)[230] not in [x[0] for x in s_gap] and sorted(gold)[231] in [x[0] for x in s_gap]
+      and len(s_gap) == len(s) - 31, (len(s_gap), len(s)))
+try:
+    F.residual_strength({**gold, last_day: float("nan")}, ry, dxy)
+    check("corrupt price: NaN is refused, not written", False)
+except ValueError:
+    pass
+
 # 3) the display pack: three windows, R2 beside the number, coefficient stability, tagged as an indicator
 check("pack: windows 5, 20 and 60", list(full["sums"]) == ["5", "20", "60"])
-check("pack: residual is gold minus explained", all(abs(v["gold_pct"] - v["explained_pct"] - v["residual_pct"]) < 0.011 for v in full["sums"].values()), full["sums"])
-check("pack: R2 and the range of the coefficients over 60 sessions", 0 <= full["r2"] <= 1 and full["betas_range_60d"]["real_yield"][0] <= full["betas"]["real_yield"] <= full["betas_range_60d"]["real_yield"][1])
+ds_all = sorted(gold)
+for n in (5, 20, 60):                                # against a separate sum of the daily moves, not the function's own fields
+    own = sum((gold[b] / gold[a] - 1) * 100 for a, b in zip(ds_all[-n - 1:], ds_all[-n:]))
+    check(f"pack: gold's move over {n} sessions is the sum of its last {n} daily moves", abs(full["sums"][str(n)]["gold_pct"] - own) < 0.006
+          and full["sums"][str(n)]["from"] == ds_all[-n], (full["sums"][str(n)], own))
+rng = lambda part, k: [round(min(x[k] for x in part), 2), round(max(x[k] for x in part), 2)]
+check("pack: R2 is the last day's, and the ranges cover 60 sessions", full["r2"] == round(s[-1][5], 2) and full["betas_range_60d"] == {"real_yield": rng(s[-60:], 3), "dollar": rng(s[-60:], 4)}
+      and full["r2_range_60d"] == rng(s[-60:], 5) and rng(s[-60:], 3) != rng(s[-20:], 3), (full["betas_range_60d"], rng(s[-20:], 3)))
 check("pack: an indicator with no interpretation fields", full["kind"] == "indicator" and not {"reading", "note", "cause", "why"} & set(full))
 check("pack: too little history gives nothing", F.residual_strength(*market(F.RESID_FIT + 30, 2)) is None)
 
@@ -122,12 +145,39 @@ check("halves: opposite halves give no verdict although the whole sample is sign
 few = F.residual_test(momentum[0][:100], momentum[1])["20"]
 check("test: too little data says so instead of a number", few["verdict"] == "none" and few.get("why") == "too_few" and "balanced_accuracy" not in few, few)
 
-# 7) entry is the close of the session after the signal day (the day's yield is not known at its close);
-#    the forward window is 14 calendar days from entry, taken from the first session on or after it
+# the signal is the unexplained part, not gold's move: the same history with a large explained part gives the same result
+with_explained = [(d, move + 1.0, 1.0, 0.0, 0.0, 0.0) for d, move, *_ in momentum[0]]
+check("test: the signal is the unexplained part, not gold's move", F.residual_test(with_explained, momentum[1]) == t_mom)
+
+# 7) one forward move, tested alone. Entry is the close of the session after the signal day (the day's yield is not known
+#    at its close); the exit is the first close on or after 14 calendar days from entry; the last stored day is not a close
+wd = days(40)                                        # weekdays from Wednesday 1 January 2020
+def one(exit_day, exit_price, drop=(), keep=40, day_price=100.0):
+    dates = [d for d in wd[:keep] if d not in drop]
+    return F.forward_move(dates, {**{d: 100.0 for d in dates}, wd[0]: day_price, exit_day: exit_price}, wd[0], 1, 14)
+check("forward move: entry on Thursday 2 January exits on Thursday 16 January exactly", wd[1] == "2020-01-02" and one("2020-01-16", 101) is True and one("2020-01-16", 99) is False
+      and one("2020-01-17", 101) is None and one("2020-01-15", 101) is None)
+check("forward move: over a holiday week the exit is by the calendar, not the tenth session", one("2020-01-20", 101, drop=("2020-01-13", "2020-01-14", "2020-01-15", "2020-01-16", "2020-01-17")) is True)
+check("forward move: entry is the next session's close, not the signal day's", one("2020-01-16", 99, day_price=50.0) is False)
+check("forward move: the last stored day is not used as a close", one("2020-01-16", 101, keep=12) is None and one("2020-01-16", 101, keep=13) is True and wd[11] == "2020-01-16")
+
+# the statistics, on tables built by hand: (signals up, of which gold rose, signals down, of which gold fell)
+def table(up_sig, up_rise, dn_sig, dn_fall, seed=0):
+    obs = [(True, i < up_rise, "d") for i in range(up_sig)] + [(False, i >= dn_fall, "d") for i in range(dn_sig)]
+    random.Random(seed).shuffle(obs)
+    return obs
+A = table(100, 60, 100, 60)
+ra = F.direction_test({"a": A}, 0.05, 30)["a"]
+check("statistics: balanced accuracy, its 95% interval and the pooled p-value", (ra["balanced_accuracy"], ra["ci95"], ra["p"], ra["p_holm"]) == (0.6, [0.532, 0.668], 0.0047, 0.0047), ra)
+check("Holm: a registered test that could not be computed still counts", F.direction_test({"a": A, "b": []}, 0.05, 30)["a"]["p_holm"] == 0.0094)
+rm = F.direction_test({"a": table(100, 58, 100, 58), "b": table(100, 58, 100, 57)}, 0.05, 30)
+check("Holm: the larger p-value is never adjusted below the smaller one's adjustment", rm["a"]["p"] < rm["b"]["p"] < rm["a"]["p_holm"] == rm["b"]["p_holm"], rm)
+tiny = [(True, True, "d"), (False, False, "d")] * 2
+check("minimum count: four perfect observations are not a verdict", F.direction_test({"a": tiny}, 0.05, 30)["a"] == {"n": 4, "verdict": "none", "why": "too_few"}
+      and "why" in F.direction_test({"a": table(15, 12, 14, 11)}, 0.05, 30)["a"] and "balanced_accuracy" in F.direction_test({"a": table(15, 12, 15, 12)}, 0.05, 30)["a"])
+check("statistics: the interval stays inside zero and one", F.direction_test({"a": table(20, 20, 20, 19)}, 0.05, 30)["a"]["ci95"][1] == 1.0)
+
 ser, g = momentum
-d0 = ser[59][0]
-target = (dt.date.fromisoformat(d0) + dt.timedelta(days=14)).isoformat()
-check("forward window: 14 calendar days is the 10th session after a weekday", sorted(g).index(min(k for k in g if k >= target)) - sorted(g).index(d0) == 10)
 jumped, factor = {}, 1.0
 for i, (d, *_) in enumerate(ser):                    # gold jumps 50% on the session right after every signal day
     if i >= 60 and (i - 60) % 20 == 0:
@@ -141,9 +191,10 @@ check("forward window: an unfinished one is not scored", F.residual_test(ser[:80
       F.residual_test(ser[:80], g)["20"]["n"] - 1, (F.residual_test(ser[:80], {k: v for k, v in g.items() if k <= ser[79][0]})["20"], F.residual_test(ser[:80], g)["20"]))
 
 # 8) research display only: nothing of it in the report pack, and the spec is fixed in code
-check("wiring: not sent to the AI report", "residual_strength" not in inspect.getsource(F.ai_digest)
+import json
+check("wiring: not sent to the AI report", "ZZMARK" not in json.dumps(F.ai_digest({"residual_strength": {"marker": "ZZMARK"}}), default=str)
       and "residual" not in open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ai_pipeline.py"), encoding="utf-8").read())
-check("spec: the registered values", (F.RESID_FIT, F.RESID_SUMS, F.RESID_TEST["windows"], F.RESID_TEST["ahead_days"], F.RESID_TEST["entry_lag"], F.RESID_TEST["alpha"]) == (120, (5, 20, 60), (20, 60), 14, 1, 0.05) and "step" not in F.RESID_TEST)
+check("spec: the registered values", (F.RESID_FIT, F.RESID_SUMS, F.RESID_TEST["windows"], F.RESID_TEST["ahead_days"], F.RESID_TEST["entry_lag"], F.RESID_TEST["alpha"], F.RESID_TEST["min_n"]) == (120, (5, 20, 60), (20, 60), 14, 1, 0.05, 30) and "step" not in F.RESID_TEST)
 check("existing measure: the shared regression still serves correlation_pack", "betas = _ols2" in inspect.getsource(F.correlation_pack))
 
 print(f"{fails} failure(s)")
