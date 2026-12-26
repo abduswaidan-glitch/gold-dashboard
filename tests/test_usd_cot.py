@@ -138,6 +138,9 @@ F.get = lambda url, params=None, **k: (_ for _ in ()).throw(RuntimeError("down")
 o2 = F.fetch_cot_usd()["usd_cot"]
 check(o2["summary"]["noncomm"]["net"] == 17617 and "lev" not in o2["summary"],
       "TFF down: non-commercial still published, the TFF figures are simply absent")
+_load, F.load = F.load, lambda p, d=None: {"usd_cot": {"tff": out["tff"]}} if p == F.OUT else _load(p, d)
+check(F.fetch_cot_usd()["usd_cot"]["tff"] == out["tff"], "TFF down with a stored series: the last one stays, with its own dates")
+F.load = _load
 F.get = fake_get
 
 # ------------------------------------------------------------------ data check

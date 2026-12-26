@@ -779,6 +779,7 @@ def fetch_cot_usd():
         out["tff"] = tff
     except Exception as e:
         log("USD COT (TFF) FAILED:", _err(e))
+        out["tff"] = (load(OUT, {}).get("usd_cot") or {}).get("tff") or {}      # السابق بتواريخه، لا حذف حتى الإصدار التالي
     out["summary"] = usd_cot_summary(out)
     log(f"USD COT ok: {len(nc)} reports, latest positions {nc[-1][0]}, non-commercial net {nc[-1][1] - nc[-1][2]:+,}")
     return {"usd_cot": out}
@@ -3656,7 +3657,7 @@ def estimate_score(pairs):
     """pairs = [(التغير الفعلي، التغير المقدَّر)] عن آخر رقم رسمي، بترتيب الزمن وخارج العيّنة. المنافس «لا تغيير» تقديره صفر.
     gain = 1 − MAE(النموذج) ÷ MAE(لا تغيير)، للعيّنة كلها ولكل نصف."""
     mae = lambda p, k: sum(abs(y - k * e) for y, e in p) / len(p) if p else None
-    gain = lambda p: round(1 - mae(p, 1) / mae(p, 0), 3) if p and mae(p, 0) else None
+    gain = lambda p: round(1 - mae(p, 1) / mae(p, 0), 6) if p and mae(p, 0) else None      # 4.96% لا تصير 5%
     h = len(pairs) // 2
     r = lambda v: None if v is None else round(v, 2)
     return {"n": len(pairs), "mae": r(mae(pairs, 1)), "mae_no_change": r(mae(pairs, 0)), "gain": gain(pairs),
@@ -3894,6 +3895,7 @@ def nowcast_wgc_etf(d):
             row[f"{k}_p_outflow"] = round(_p_below_zero(v, err), 2) if err else None
         est.append(row)
     return {"last_wgc_month": last_m, "estimates": est,
+            "last_wgc_flow_usd_bn": next((x.get("global_flow_usd_bn") for x in w if x["data_month"] == last_m), None),
             "eligibility": eligibility("wgc_global_etf_flows", reason="in_sample"),
             "method": "WGC monthly flow regressed on same-month US GLD+GLDM flow in US$",
             "track_record": {k: {"months": n, "direction_agreement": f"{hits}/{n}", "error_1sd_usd_bn": round(err, 1)}
@@ -3975,7 +3977,7 @@ def estimates_pack(d):
         agree = str(g.get("direction_agreement") or "")
         hits, n = (int(x) for x in agree.split("/")) if "/" in agree else (None, None)
         out["nowcasts"]["wgc_global_etf_flows"] = {
-            "kind": "estimate", **(wgc.get("eligibility") or {}), "official": {"as_of": wgc.get("last_wgc_month")},
+            "kind": "estimate", **(wgc.get("eligibility") or {}), "official": {"as_of": wgc.get("last_wgc_month"), "value": wgc.get("last_wgc_flow_usd_bn")},
             "estimates": [{"month": e.get("month"), "value": e.get("global_flow_usd_bn_estimate"),
                            "error_1sd": e.get("global_error_1sd_usd_bn"), "p_outflow": e.get("global_p_outflow"),
                            "month_complete": e.get("month_complete"), "data_through": e.get("us_funds_through")}
@@ -5400,12 +5402,12 @@ def is_due(name, st, prev, now=None):
     return True
 
 
-def update_estimates(data, prev, state, now):
-    """الحزمة الظاهرة (الدليل 2.1 البند 9): كل 3 ساعات، ومعزولة: فشلها يُبقي السابق ولا يمس بقية الأقسام.
+def update_estimates(data, prev, state, now, new_report=False):
+    """الحزمة الظاهرة (الدليل 2.1 البند 9): كل 3 ساعات، وفور وصول تقرير رسمي جديد (new_report) كي لا يُعرض تقدير لرقم صدر، ومعزولة: فشلها يُبقي السابق ولا يمس بقية الأقسام.
     تُعيد حالة المصدر لـ status.json (فشل أكثر من 24 ساعة مخالفة في المادة 27 مكرر كأي مصدر)."""
     st = state.setdefault("estimates", {})
     full = os.environ.get("FULL_REFRESH", "").strip().lower() in ("1", "true", "yes")
-    if full or hours_since(st.get("checked"), dt.datetime.fromisoformat(now)) >= 2.8:
+    if full or new_report or hours_since(st.get("checked"), dt.datetime.fromisoformat(now)) >= 2.8:
         st["checked"] = now
         try:
             ep = estimates_pack(data)
@@ -5430,6 +5432,7 @@ def main():
     data = {k: v for k, v in prev.items() if k not in ("generated_utc", "sources")}
     status = {"checked_utc": now, "sources": {}}
     new_major = {}
+    new_official = False                                    # رقم رسمي جديد له تقدير مبكر: يُعاد حساب التقديرات فورًا
     for name, (fn, keys) in SECTIONS.items():
         st = state.setdefault(name, {})
         if not is_due(name, st, prev):
@@ -5453,6 +5456,7 @@ def main():
                 # لحظة جاهزية التقرير بعد الجلب والفحص، لا لحظة بدء التشغيل: ما وصل بعد وقت القطع لا يُنسب إلى ما قبله
                 seen = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
                 st["new"] = seen
+                new_official |= name in ("cot", "macro", "wgc")
                 st["latest"] = after
                 log(f"{name}: NEW report {after} (previous {before})")
                 if name == "cot":                                   # تاريخ إصدار كل تاريخ مراكز جديد وأساسه (الجدول أو خارجه)
@@ -5478,7 +5482,7 @@ def main():
             log(f"COT schedule: the listed releases end {COT_RELEASES[-1]}; copy the new ones from {COT_SCHEDULE_URL}")
     except Exception as e:
         log("COT schedule FAILED:", _err(e))
-    status["sources"]["estimates"] = update_estimates(data, prev, state, now)
+    status["sources"]["estimates"] = update_estimates(data, prev, state, now, new_official)
     live = None
     try:
         lvp = (load(PRICES_OUT, {}).get("last") or {}).get("price")

@@ -98,7 +98,7 @@ def setup():
     F.fj_read = lambda: None
     F.correlation_pack = lambda d: {"note": SECRET_HID}
     F.nowcast_pack = lambda d: {"note": SECRET_HID}
-    F.update_estimates = lambda data, prev, state, now: {"ok": True}   # الحزمة الظاهرة: tests/test_estimates.py
+    F.update_estimates = lambda data, prev, state, now, new_report=False: {"ok": True}   # الحزمة الظاهرة: tests/test_estimates.py
 
     def offline(*a, **k):
         raise RuntimeError("offline")
@@ -201,7 +201,9 @@ def leaked(text, raw):
 def test_first_seen(tmp, F):
     """وقت التوفر (المرحلة 0، 26 ديسمبر 2026): جلب بدأ 13:59:55 واجتاز الفحص 14:00:10 يُسجَّل بعد قطع 14:00، لا قبله."""
     fresh(tmp)
-    saved = {k: getattr(F, k) for k in ("SECTIONS", "is_due", "check_data", "cot_label_new")}
+    saved = {k: getattr(F, k) for k in ("SECTIONS", "is_due", "check_data", "cot_label_new", "update_estimates")}
+    asked = []
+    F.update_estimates = lambda data, prev, state, now, new_report=False: (asked.append(new_report), {"ok": True})[1]
     CLOCK[0] = at(17, 13, 59, 55, 0)
 
     def slow():
@@ -216,6 +218,7 @@ def test_first_seen(tmp, F):
         os.environ["AI_REPORT"] = "on"
         for k, v in saved.items():
             setattr(F, k, v)
+    check(asked == [True], f"estimates: recomputed at once when an official figure with an estimate lands ({asked})")
     seen = json.load(open(F.RELEASES, encoding="utf-8"))["cot"]["2099-01-05"]
     check(seen == "2026-11-17T14:00:10+00:00", f"first seen: stamped when the report passed its checks, not when the run began ({seen})")
 

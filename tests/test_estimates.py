@@ -172,12 +172,14 @@ def gate(d, prices, yahoo):
     E, S = F.eligibility, F.estimate_score
     good, flat = [(10.0, 9.0), (-8.0, -7.0)] * 20, [(10.0, 0.1), (-8.0, -0.1)] * 20
     s = S(good)
-    check(s["n"] == 40 and s["mae"] == 1.0 and s["mae_no_change"] == 9.0 and s["gain"] == 0.889 and len(s["gain_halves"]) == 2,
+    check(s["n"] == 40 and s["mae"] == 1.0 and s["mae_no_change"] == 9.0 and round(s["gain"], 3) == 0.889 and len(s["gain_halves"]) == 2,
           f"score: paired MAE against no change, whole sample and halves ({s})")
     check(E("x", s) == {"status": "display_only", "reason": None, "vs_no_change": s}, "gate: a clear win is shown, and stays away from the judge")
     check(E("x")["status"] == "research" and E("x", {})["reason"] == "small_sample", "gate: no measurement -> research (closed by default)")
     check(E("x", S(good[:24]))["reason"] == "small_sample", "gate: 24 readings are not enough")
     check(E("x", S(flat))["reason"] == "not_better", "gate: 1% better than no change is below the 5% threshold")
+    check(E("x", S([(100.0, 4.96)] * 40))["reason"] == "not_better" and E("x", S([(100.0, 5.0)] * 40))["status"] == "display_only",
+          "gate: 4.96% does not round up to 5%")
     check(E("x", S([(10.0, 9.9)] * 30 + [(10.0, -1.0)] * 30))["reason"] == "not_better", "gate: good on average but worse in the second half -> withheld")
     check(E("x", S([(0.0, 1.0)] * 40))["reason"] == "not_better", "gate: a reference with zero error grants no pass")
     check(E("x", s, "horizon")["status"] == "research", "gate: a record of another horizon does not carry over")
@@ -194,6 +196,25 @@ def gate(d, prices, yahoo):
     check(n["cot_managed_money"]["status"] == "research" and n["cot_managed_money"]["estimate"]["value"] is not None,
           f"COT: withheld ({n['cot_managed_money']['reason']}), and still computed and stored")
     check((n["wgc_global_etf_flows"]["status"], n["wgc_global_etf_flows"]["reason"]) == ("research", "in_sample"), "WGC: withheld, in-sample accuracy")
+
+    # لا تسرب من المستقبل: تغيير الأرقام الرسمية التي لم تكن معروفة عند التقدير لا يغيّر التقدير نفسه (وهو يغيّر الفعلي)
+    def last_pair(fn, dd):
+        got, orig = [], F.estimate_score
+        F.estimate_score = lambda pairs: (got.append(pairs[-1]), orig(pairs))[1]
+        try:
+            fn(dd)
+        finally:
+            F.estimate_score = orig
+        return got[0]
+    cp = json.loads(json.dumps(d))
+    for r in cp["macro"]["real10"][-2:]:
+        r[1] += 5.0
+    a, b = last_pair(F.nowcast_real_yield, d), last_pair(F.nowcast_real_yield, cp)
+    check(a[1] == b[1] and a[0] != b[0], f"no look-ahead: the last real-yield forecast ignores the 2 unknown official values ({a} -> {b})")
+    cp = json.loads(json.dumps(d))
+    cp["cot_disagg"]["mm"][-1][1] += 90000
+    a, b = last_pair(F.nowcast_cot, d), last_pair(F.nowcast_cot, cp)
+    check(a[1] == b[1] and a[0] != b[0], "no look-ahead: the last COT forecast ignores the report it forecasts")
 
     # جلسة جارية: ^TNX لليوم سعر لا إغلاق
     today = dt.datetime.now(dt.timezone.utc).astimezone(F.NEW_YORK).date() + dt.timedelta(days=1)
@@ -239,6 +260,10 @@ def isolation(d, prices, yahoo):
     st = F.update_estimates(data, prev, state, "2026-12-05T13:00:00+00:00")
     check(st["ok"] and data["estimates"]["asof"] == "2026-12-05T13:00:00+00:00" and "nowcasts" in data["estimates"],
           "schedule: recomputed after 3 hours")
+    st["checked"] = "2026-12-05T13:00:00+00:00"
+    data = {**d, **prev}
+    F.update_estimates(data, prev, {"estimates": dict(st)}, "2026-12-05T13:30:00+00:00", new_report=True)
+    check(data["estimates"]["asof"] == "2026-12-05T13:30:00+00:00", "schedule: recomputed at once when an official report lands")
     install(prices, yahoo, offline=True)
     data = {**d, **prev}
     st = F.update_estimates(data, prev, {}, "2026-12-05T13:00:00+00:00")

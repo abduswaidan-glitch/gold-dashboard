@@ -1673,7 +1673,7 @@ function estWgc(){
   const e = (EST().nowcasts || {}).wgc_global_etf_flows; if (!e) return '';
   const o = e.official || {}, xs = e.estimates || [], usd = v => bd((v < 0 ? '−$' : '$') + nf1.format(Math.abs(v)) + 'bn');
   return `<div class="brief est" data-est="wgc_global_etf_flows"><h3>${'تدفقات صناديق الذهب العالمية (WGC): الأشهر التي لم تصدر'}</h3>
-    <div class="est-row"><span>${'آخر شهر صدر'}</span><b>${estDay(o.as_of)}</b><span class="sub">${estAge(o.as_of)}</span></div>
+    <div class="est-row"><span>${'آخر شهر صدر'}</span><b>${estDay(o.as_of)}</b>${o.value == null ? '' : `<span>${usd(o.value)}</span>`}<span class="sub">${estAge(o.as_of)}</span></div>
     ${!xs.length ? `<div class="est-row sub">${'لا تقدير الآن.'}</div>` : !estShown(e) ? estHeld(e) : xs.map(x => `<div class="est-row">${estTag(e.kind)}<span>${estDay(x.month)}</span><b>${usd(x.value)}</b>
       <span>${bd('±' + nf1.format(x.error_1sd))}</span><span class="sub">${x.month_complete ? 'الشهر مكتمل' : `${'الشهر جارٍ، البيانات حتى'} ${estDay(x.data_through)}`}</span></div>`).join('') + estAcc(e.accuracy, '$bn')
       + `<p class="sub">${'تقدير من تدفق GLD وGLDM الأمريكيين في الشهر نفسه. يحل محله تقرير WGC حين يصدر.'}</p>`}</div>`;
