@@ -187,6 +187,14 @@ class Engine(unittest.TestCase):
         self.assertTrue(f.is_session(day("2026-12-24")))                        # the default market is NYSE
         self.assertFalse(f.is_session(dt.datetime(2026, 12, 25, 15, tzinfo=e.UTC)))   # a moment of the holiday, not only its date
 
+    def test_upcoming_holidays(self):
+        """What the page's holiday strip reads: the next three closures of each market, today included."""
+        self.assertEqual(f.upcoming_holidays(dt.date(2026, 12, 26)), {
+            "nyse": ["2027-01-01", "2027-01-18", "2027-02-15"], "us_bank": ["2027-01-01", "2027-01-18", "2027-02-15"],
+            "uk_bank": ["2026-12-28", "2027-01-01", "2027-03-26"]})
+        self.assertEqual(f.upcoming_holidays(dt.date(2026, 12, 25))["nyse"][0], "2026-12-25")
+        self.assertEqual(f.upcoming_holidays(dt.date(2028, 1, 1)), {"nyse": [], "us_bank": [], "uk_bank": []})
+
     @patch.dict("os.environ", TRADYTICS_API_KEY="fixture")
     @patch.object(f, "gld_reference", side_effect=RuntimeError("reached"))
     @patch.object(f.requests, "get")

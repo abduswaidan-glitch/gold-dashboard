@@ -446,6 +446,9 @@ def test_gex_stale(tmp, F):
     run(F, FakeDT(late.year, late.month, late.day, 22, 7, 1, tzinfo=UTC), F.ClaudeHTTPError(400, '{"error":{"type":"invalid_request_error"}}'))
     d = json.load(open("data.json", encoding="utf-8"))
     st = (d.get("gex") or {}).get("stale") or {}
+    mh = d.get("market_holidays") or {}                                             # ما يقرؤه شريط العطلة في الصفحة
+    check(set(mh) == set(F.MARKET_HOLIDAYS) and all(x >= (late.date() - real_dt.timedelta(days=1)).isoformat() for v in mh.values() for x in v),
+          f"holidays: every update publishes the coming closures of each market ({mh})")
     want = sum(F.is_session(day + real_dt.timedelta(days=k)) for k in range(1, 14))     # جلسات نيويورك بين اللقطة واليوم: 9 أيام عمل ناقص العطل
     check(st.get("session") == ses and st.get("weekdays") == want >= 7, f"gex stale: two weeks later data.json marks the snapshot stopped ({st})")
     check(((d.get("direction_filter") or {}).get("gex") or {}).get("stale") == st, "gex stale: the direction filter carries the same mark")
