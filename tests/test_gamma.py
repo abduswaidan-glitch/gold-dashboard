@@ -161,6 +161,75 @@ class Engine(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 f.gld_reference("2026-12-11",None,now)
 
+    def test_market_calendar(self):
+        """One holiday table split by market; the daily-report set is their union, unchanged."""
+        self.assertEqual(f.REPORT_HOLIDAYS, {
+            "2026-12-25", "2026-12-28",
+            "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-03-29", "2027-05-03", "2027-05-31",
+            "2027-06-18", "2027-07-05", "2027-08-30", "2027-09-06", "2027-10-11", "2027-11-11", "2027-11-25",
+            "2027-12-24", "2027-12-27", "2027-12-28"})
+        self.assertEqual(f.MARKET_HOLIDAYS, {
+            "nyse": {"2026-12-25", "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18",
+                     "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"},
+            "us_bank": {"2026-12-25", "2027-01-01", "2027-01-18", "2027-02-15", "2027-05-31", "2027-07-05", "2027-09-06",
+                        "2027-10-11", "2027-11-11", "2027-11-25"},
+            "uk_bank": {"2026-12-25", "2026-12-28", "2027-01-01", "2027-03-26", "2027-03-29", "2027-05-03", "2027-05-31",
+                        "2027-08-30", "2027-12-27", "2027-12-28"}})
+        day = dt.date.fromisoformat
+        for date, market, want in [
+            ("2026-12-24", "nyse", True), ("2026-12-25", "nyse", False), ("2026-12-26", "nyse", False),
+            ("2026-12-28", "nyse", True), ("2026-12-28", "uk_bank", False), ("2026-12-28", "us_bank", True),
+            ("2027-06-18", "nyse", False), ("2027-06-18", "us_bank", True),      # Juneteenth on a Saturday
+            ("2027-10-11", "nyse", True), ("2027-10-11", "us_bank", False),      # Columbus Day
+            ("2027-12-24", "nyse", False), ("2027-12-24", "us_bank", True), ("2027-12-27", "uk_bank", False),
+        ]:
+            self.assertEqual(f.is_session(day(date), market), want, (date, market))
+        self.assertTrue(f.is_session(day("2026-12-24")))                        # the default market is NYSE
+        self.assertFalse(f.is_session(dt.datetime(2026, 12, 25, 15, tzinfo=e.UTC)))   # a moment of the holiday, not only its date
+
+    @patch.dict("os.environ", TRADYTICS_API_KEY="fixture")
+    @patch.object(f, "gld_reference", side_effect=RuntimeError("reached"))
+    @patch.object(f.requests, "get")
+    def test_holiday_snapshot(self, get, ref):
+        """Tradytics recomputes on the evening of a market holiday, under that date and with no price: not a session."""
+        rows = [dict(strike=300 + i, call=1e6, put=-1e6) for i in range(12)]
+        body = dict(date="2026-12-25", time="2026-12-25T23:05:17Z", total=1e9, unit="usd_per_1pct_move", rows=rows, levels={})
+        get.return_value.status_code = 200
+        get.return_value.json.return_value = dict(data=body)
+        self.assertEqual(f.fetch_gex(), {})                                     # the last session stays, the source does not fail
+        self.assertEqual(get.call_count, 1)
+        ref.assert_not_called()
+        get.return_value.json.return_value = dict(data={**body, "date": "2026-12-24"})
+        with self.assertRaisesRegex(RuntimeError, "reached"):                   # a real session still goes on to its price
+            f.fetch_gex()
+
+    @patch.object(f.requests, "get")
+    def test_holiday_reference(self, get):
+        now = dt.datetime(2026, 12, 28, 12, tzinfo=e.UTC)
+        with self.assertRaisesRegex(RuntimeError, "GLD invalid session"):
+            f.gld_reference("2026-12-25", None, now)
+        get.assert_not_called()
+
+    @patch.dict("os.environ", FULL_REFRESH="", GLD_ENGINE="")
+    def test_due_on_holiday(self):
+        """No half-hourly provider requests during the hours of a session that does not take place."""
+        at = lambda day: dt.datetime(2026, 12, day, 16, tzinfo=e.UTC)           # 11:00 New York, an hour after the last check
+        checked = lambda day: {"checked": f"2026-12-{day}T15:00:00+00:00"}
+        self.assertTrue(f.is_due("gex", checked(24), {}, at(24)))
+        self.assertFalse(f.is_due("gex", checked(25), {}, at(25)))
+        self.assertTrue(f.is_due("gex", checked(24), {}, at(25)))               # the three-hourly check still runs
+        with patch.dict("os.environ", GLD_ENGINE="on"):                         # the refresh before the open, 09:15 New York
+            pre = lambda day: f.is_due("gex", {"checked": f"2026-12-{day}T13:30:00+00:00"}, {},
+                                       dt.datetime(2026, 12, day, 14, 15, tzinfo=e.UTC))
+            self.assertEqual((pre(24), pre(25)), (True, False))
+
+    def test_legacy_market_time(self):
+        """Old Cboe snapshots: a holiday is not a session, and the session before it is the last one that closed."""
+        self.assertEqual(f.gex_market({"cboe_ts": "2026-12-24T16:00:00"})["session"], "2026-12-24")
+        for ts in ("2026-12-25T16:00:00", "2026-12-28T13:00:00"):               # holiday at 10:45, Monday at 07:45 New York
+            got = f.gex_market({"cboe_ts": ts})
+            self.assertEqual((got["session"], got["phase"]), ("2026-12-24", "close"), ts)
+
 
 def priced(occ, chain):
     """Tight quotes, and no open interest in contracts with too little time value to carry a volatility."""

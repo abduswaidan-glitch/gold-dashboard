@@ -426,6 +426,11 @@ def test_gex_stale(tmp, F):
         check((got or {}).get("weekdays") == want and (got is None or got["session"] == "2026-11-19"),
               f"gex stale: snapshot of 2026-11-19 seen at {now:%Y-%m-%d} gives {want} missed weekdays ({got})")
     check(F.gex_stale({}) is None and F.gex_stale({"market": {"session": "bad"}}) is None, "gex stale: no or unreadable session is not marked")
+    g = {"market": {"session": "2026-12-23"}}                                  # الأربعاء قبل عطلة 25 ديسمبر
+    for now, want in ((real_dt.datetime(2026, 12, 28, 20, 0, tzinfo=UTC), None),             # الاثنين: فاتت جلسة 24 وحدها، والعطلة ليست جلسة
+                      (real_dt.datetime(2026, 12, 29, 20, 0, tzinfo=UTC), 2)):               # الثلاثاء: فاتت جلستا 24 و28
+        got = F.gex_stale(g, now)
+        check((got or {}).get("weekdays") == want, f"gex stale: a listed market holiday is not a missed session ({now:%Y-%m-%d}: {got})")
     fresh(tmp)
     d = json.load(open("data.json", encoding="utf-8"))
     gx = d.get("gex") or {}
@@ -441,7 +446,8 @@ def test_gex_stale(tmp, F):
     run(F, FakeDT(late.year, late.month, late.day, 22, 7, 1, tzinfo=UTC), F.ClaudeHTTPError(400, '{"error":{"type":"invalid_request_error"}}'))
     d = json.load(open("data.json", encoding="utf-8"))
     st = (d.get("gex") or {}).get("stale") or {}
-    check(st.get("session") == ses and st.get("weekdays", 0) >= 9, f"gex stale: two weeks later data.json marks the snapshot stopped ({st})")
+    want = sum(F.is_session(day + real_dt.timedelta(days=k)) for k in range(1, 14))     # جلسات نيويورك بين اللقطة واليوم: 9 أيام عمل ناقص العطل
+    check(st.get("session") == ses and st.get("weekdays") == want >= 7, f"gex stale: two weeks later data.json marks the snapshot stopped ({st})")
     check(((d.get("direction_filter") or {}).get("gex") or {}).get("stale") == st, "gex stale: the direction filter carries the same mark")
     GX = set(F.LV_GROUPS["gex"])
     df = d.get("direction_filter") or {}

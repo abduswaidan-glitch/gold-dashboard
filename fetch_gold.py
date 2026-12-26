@@ -3009,9 +3009,9 @@ GEX_STALE_WEEKDAYS = 2                   # لقطة GEX فاتتها جلستا 
 
 
 def gex_stale(g, now=None):
-    """هل لقطة GEX متوقفة؟ عدد أيام العمل (الاثنين إلى الجمعة) بين جلسة اللقطة واليوم في نيويورك، دون احتسابهما.
-    في التشغيل العادي اللقطة من جلسة اليوم أو الأمس (0). العطل الأمريكية تُحسب أيام عمل: عطلة وحدها تعطي 1، وعطلة مع جلسة
-    فائتة واحدة تعطي 2 فتُعلَّم (لقطة الأربعاء قبل Thanksgiving مقروءة يوم الاثنين). من GEX_STALE_WEEKDAYS: متوقفة.
+    """هل لقطة GEX متوقفة؟ عدد جلسات بورصة نيويورك (is_session) بين جلسة اللقطة واليوم في نيويورك، دون احتسابهما.
+    في التشغيل العادي اللقطة من جلسة اليوم أو الأمس (0). عطلة في تقويم الأسواق ليست جلسة فائتة (من 26 ديسمبر)؛ وعطلة خارج
+    مدى التقويم تُحسب يوم عمل كما كانت. من GEX_STALE_WEEKDAYS: متوقفة.
     يعيد {"session", "weekdays"} أو None. وقت السوق من gex_market، وإلا تاريخ الجلب."""
     g = g or {}
     session = (g.get("market") or gex_market(g) or {}).get("session") or str(g.get("asof") or "")[:10]
@@ -3022,7 +3022,7 @@ def gex_stale(g, now=None):
     except ValueError:
         return None
     today = (now or dt.datetime.now(dt.timezone.utc)).astimezone(NEW_YORK).date()
-    n = sum(1 for k in range(1, (today - d).days) if (d + dt.timedelta(days=k)).weekday() < 5)
+    n = sum(1 for k in range(1, (today - d).days) if is_session(d + dt.timedelta(days=k)))
     return {"session": session, "weekdays": n} if n >= GEX_STALE_WEEKDAYS else None
 
 
@@ -3030,7 +3030,7 @@ def gex_market(g):
     """وقت السوق لمدخلات لقطة GEX، لا وقت الجلب: last_trade_time من Cboe (توقيت نيويورك) إن وُجد، وإلا timestamp
     الملف (UTC، يطابق وقت الجلب أثناء الجلسة ويتجمد خارجها) ناقص تأخير Cboe المعلن 15 دقيقة. داخل 09:30-16:00 نيويورك
     في يوم عمل: phase rth بوقته. خارجها: phase close وsession آخر جلسة انتهت؛ قبل 09:30 تُقرأ الجلسة السابقة
-    (الـ Open Interest من نهاية اليوم، وسعر ما قبل الافتتاح ليس جلسة). العطل الأمريكية غير محسوبة (يوم العمل السابق)."""
+    (الـ Open Interest من نهاية اليوم، وسعر ما قبل الافتتاح ليس جلسة). يوم العطلة في تقويم الأسواق ليس جلسة (is_session)."""
     g = g or {}
     if (g.get("market") or {}).get("src") == "tradytics":
         return g["market"]
@@ -3056,13 +3056,13 @@ def gex_market(g):
         late = dt.datetime.fromisoformat(str(g.get("asof"))) >= dt.datetime.combine(d, dt.time(16, 15), NEW_YORK)
     except (TypeError, ValueError):
         late = False
-    if d.weekday() < 5 and (9, 30) <= hm < (16, 0) and not late:
+    if is_session(d) and (9, 30) <= hm < (16, 0) and not late:
         phase = "rth"
     else:
         phase = "close"
-        if d.weekday() >= 5 or hm < (9, 30):
+        if not is_session(d) or hm < (9, 30):
             d -= dt.timedelta(days=1)
-            while d.weekday() >= 5:
+            while not is_session(d):
                 d -= dt.timedelta(days=1)
     return {"session": d.isoformat(), "phase": phase, "utc": t.astimezone(dt.timezone.utc).replace(microsecond=0).isoformat(),
             "src": src}
@@ -3075,7 +3075,7 @@ def gld_reference(session, spot, now):
     except (ValueError, TypeError):
         raise RuntimeError("GLD invalid session") from None
     local = now.astimezone(NEW_YORK)
-    if date > local.date() or date.weekday() >= 5 or session != date.isoformat():
+    if date > local.date() or not is_session(date) or session != date.isoformat():
         raise RuntimeError("GLD invalid session")
     if spot is not None:
         if not 50 <= spot <= 2000:
@@ -3133,6 +3133,10 @@ def fetch_gex():
     S, total, lv, rows = num(d.get("spot")), num(d.get("total")), d.get("levels") or {}, d.get("rows") or []
     if total is None or not math.isfinite(total) or d.get("unit") != "usd_per_1pct_move" or not d.get("date") or len(rows) < 10:
         raise RuntimeError("Tradytics GLD invalid total, unit, date or rows")
+    if d["date"] in MARKET_HOLIDAYS["nyse"]:
+        # المزوّد يعيد الحساب مساء العطلة بتاريخها وبلا سعر (25 ديسمبر 2026: المستويات نفسها): لا جلسة جديدة، وتبقى لقطة آخر جلسة
+        log("GEX: the provider's snapshot is dated a market holiday; the last session's snapshot stays")
+        return {}
     now = dt.datetime.now(dt.timezone.utc)
     S, spot_src = gld_reference(d["date"], S, now)
     t = dt.datetime.fromisoformat(str(d.get("time")).replace("Z", "+00:00"))
@@ -3827,12 +3831,23 @@ DAILY_REPORT_NY = (9, 0)
 # أيام لا يُكتب فيها التقرير الذكي اليومي (بقرار عبدو، 8 ديسمبر)، فوق السبت والأحد: عطل بورصة نيويورك (nyse.com)،
 # وعطل بنوك الاحتياطي الفيدرالي (federalreserve.gov، K.8)، وعطل بنوك إنجلترا وويلز حيث سوق لندن للذهب (gov.uk).
 # shortcut: قائمة ثابتة حتى نهاية 2027؛ تُمدَّد كل سنة، ويحذّر السجل حين تنتهي.
-REPORT_HOLIDAYS = {
-    "2026-12-25", "2026-12-28",
-    "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-03-29", "2027-05-03", "2027-05-31",
-    "2027-06-18", "2027-07-05", "2027-08-30", "2027-09-06", "2027-10-11", "2027-11-11", "2027-11-25",
-    "2027-12-24", "2027-12-27", "2027-12-28",
+# من 26 ديسمبر: العطل نفسها مفصولة حسب السوق (تقويم الأسواق)، وقائمة التقرير اتحادها. عطلة السبت: بورصة نيويورك تغلق
+# الجمعة قبلها وبنوك الاحتياطي الفيدرالي تبقى مفتوحة؛ وبنوك إنجلترا تعوّض عطلة السبت أو الأحد بيوم العمل التالي.
+MARKET_HOLIDAYS = {
+    "nyse": {"2026-12-25", "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18",
+             "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"},
+    "us_bank": {"2026-12-25", "2027-01-01", "2027-01-18", "2027-02-15", "2027-05-31", "2027-07-05", "2027-09-06",
+                "2027-10-11", "2027-11-11", "2027-11-25"},
+    "uk_bank": {"2026-12-25", "2026-12-28", "2027-01-01", "2027-03-26", "2027-03-29", "2027-05-03", "2027-05-31",
+                "2027-08-30", "2027-12-27", "2027-12-28"},
 }
+REPORT_HOLIDAYS = set().union(*MARKET_HOLIDAYS.values())
+
+
+def is_session(day, market="nyse"):
+    """هل هذا التاريخ يوم عمل في السوق: من الاثنين إلى الجمعة وليس عطلة في MARKET_HOLIDAYS.
+    shortcut: الجدول يبدأ 25 ديسمبر 2026 وينتهي آخر 2027، وخارجه كل يوم من الاثنين إلى الجمعة يوم عمل؛ يُمدَّد مع قائمة التقرير."""
+    return day.weekday() < 5 and day.isoformat()[:10] not in MARKET_HOLIDAYS[market]
 
 
 class _AIWait(Exception):
@@ -5974,11 +5989,11 @@ def is_due(name, st, prev, now=None):
     if name == "gex":
         # Refresh the independent reference before the first eligible daily report.
         ny = now.astimezone(NEW_YORK)
-        if os.getenv("GLD_ENGINE") == "on" and ny.weekday()<5 and (9,0) <= (ny.hour,ny.minute) < (9,30):
+        if os.getenv("GLD_ENGINE") == "on" and is_session(ny.date()) and (9,0) <= (ny.hour,ny.minute) < (9,30):
             return hours_since(st.get("checked"), now) >= .45
         # أثناء جلسة الأسهم الأمريكية (9:30 إلى 16:15 نيويورك، مع توقيت الصيف) يتحرك GLD وتتغير سلسلة الخيارات: كل تحديث
         ny = now.astimezone(NEW_YORK)
-        if ny.weekday() < 5 and (9, 30) <= (ny.hour, ny.minute) < (16, 15):
+        if is_session(ny.date()) and (9, 30) <= (ny.hour, ny.minute) < (16, 15):
             return hours_since(st.get("checked"), now) >= 0.45
         return now.weekday() != 6 and hours_since(st.get("checked"), now) >= 2.8
     if name == "vp":
