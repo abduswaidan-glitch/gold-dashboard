@@ -186,3 +186,117 @@ def summarize(rows, s, r, q):
             if 0.90 * s <= k <= 1.10 * s and a + b > 0
         ],
     )
+
+
+# Robustness of the levels (phase 7 of the early-signals plan). Each test changes one input and recomputes the level.
+TOL = 0.01  # a level holds when the test leaves it within 1% of spot
+HOLD = 0.8  # share of its tests a level must hold to be called stable
+LOST = 0.1  # share of open interest with no usable volatility above which every level is unknown
+SHIFTS = [("s-2", 0.98), ("s-1", 0.99), ("s-0.5", 0.995), ("s+0.5", 1.005), ("s+1", 1.01), ("s+2", 1.02)]
+SCALES = [("iv-20", 0.8), ("iv-10", 0.9), ("iv+10", 1.1), ("iv+20", 1.2)]
+
+
+def _walls(rows, s, r, q, at=None, scale=1):
+    """Largest call strike at or above spot and largest put strike at or below it, with gamma taken at
+    price `at` and volatility x `scale`. The side of spot stays the measured one: the test asks whether
+    the same strike still leads when an input is a little off, not whether spot has crossed it."""
+    at = at or s
+    levels = defaultdict(lambda: [0.0, 0.0])
+    for x in rows:
+        z = x["iv"] * scale * math.sqrt(x["t"])
+        a = (math.log(at / x["k"]) + (r - q) * x["t"]) / z + z / 2
+        levels[x["k"]][x["side"] == "P"] += x["oi"] * math.exp(-q * x["t"] - a * a / 2) / (at * z)
+    return [
+        max(((v[i], k) for k, v in levels.items() if v[i] > 0 and (k >= s if i == 0 else k <= s)), default=(0, None))[1]
+        for i in (0, 1)
+    ], levels
+
+
+def verdict(failed, n):
+    """Fragile: the level falls with its own largest strike, or holds in under HOLD of its tests."""
+    return "fragile" if "top1" in failed or n - len(failed) < HOLD * n else "stable"
+
+
+def robustness(rows, missing, s, r, q, values):
+    """How many one-input changes each level survives. A count of tests, never a probability.
+    `missing`: contracts with open interest and no usable quote, as dict(k, t, oi, side, days)."""
+    gap = TOL * s
+    same = lambda a, b: a is not None and b is not None and abs(a - b) <= gap
+    zero_of = lambda roots, ref: min((p for p, _ in roots), key=lambda p: abs(p - ref), default=None)
+    base = [
+        values["calls"][0]["strike"] if values["calls"] else None,
+        values["puts"][0]["strike"] if values["puts"] else None,
+        zero_of(values["roots"], s),
+    ]
+    first = min(x["days"] for x in rows)
+    later = [x for x in rows if x["days"] > first]
+    levels = _walls(rows, s, r, q)[1]
+    gross = sorted(levels, key=lambda k: sum(levels[k]), reverse=True)[:3]
+    held = [{}, {}, {}]  # test -> held, for the call wall, the put wall and zero gamma
+    for key, f in SHIFTS:  # zero gamma has no price test: its curve is already repriced at every price
+        w = _walls(rows, s, r, q, at=s * f)[0]
+        for i in (0, 1):
+            held[i][key] = same(w[i], base[i])
+    for key, f in SCALES:
+        w = _walls(rows, s, r, q, scale=f)[0]
+        for i in (0, 1):
+            held[i][key] = same(w[i], base[i])
+        roots = values["iv_down"] if f == 0.9 else values["iv_up"] if f == 1.1 else curve(rows, s, r, q, f)[0]
+        held[2][key] = same(zero_of(roots, base[2] or s), base[2])
+    if later:  # a single expiry has no nearest one to drop
+        w = _walls(later, s, r, q)[0]
+        for i in (0, 1):
+            held[i]["near"] = same(w[i], base[i])
+        held[2]["near"] = same(zero_of(curve(later, s, r, q)[0], base[2] or s), base[2])
+    # "Largest" is the level's own: a wall loses its strike, then the three largest strikes of its side;
+    # zero gamma loses the strikes with the largest gross gamma. Dropping three that leaves nothing is no test.
+    for i, side in ((0, "C"), (1, "P")):
+        top = [x["strike"] for x in values["calls" if i == 0 else "puts"]]
+        for key, n in (("top1", 1), ("top3", 3)):
+            w = _walls([x for x in rows if not (x["side"] == side and x["k"] in top[:n])], s, r, q)[0][i]
+            if w is not None or n == 1:
+                held[i][key] = same(w, base[i])
+    for key, n in (("top1", 1), ("top3", 3)):
+        rest = [x for x in rows if x["k"] not in gross[:n]]
+        if rest or n == 1:
+            held[2][key] = bool(rest) and same(zero_of(curve(rest, s, r, q)[0], base[2] or s), base[2])
+    # A contract with open interest and no usable quote is unknown, not zero: price it with the volatility of the
+    # nearest strike of its own expiry and see whether the level would move. No such strike: the contract is lost.
+    by = defaultdict(list)
+    for x in rows:
+        by[x["days"]].append(x)
+    filled, lost = [], 0
+    for x in missing:
+        if by[x["days"]]:
+            near = min(by[x["days"]], key=lambda y: (abs(y["k"] - x["k"]), y["side"] != x["side"]))
+            filled.append({**x, "iv": near["iv"]})
+        else:
+            lost += x["oi"]
+    moved = [False] * 3
+    if filled:  # a level the priced contracts do not show at all counts as moved when the filled ones create it
+        new = _walls(rows + filled, s, r, q)[0] + [zero_of(curve(rows + filled, s, r, q)[0], base[2] or s)]
+        moved = [b is not None if a is None else not same(a, b) for a, b in zip(base, new)]
+    total = sum(x["oi"] for x in rows) + sum(x["oi"] for x in missing)
+    blind = lost > LOST * total
+    out = {}
+    for i, name in enumerate(("call", "put", "zero")):
+        if base[i] is None:  # no level among the priced contracts: unknown if the unpriced ones could hold one
+            out[name] = dict(level=None, held=0, of=0, failed=[], status="unknown") if blind or moved[i] else None
+            continue
+        failed = [k for k, ok in held[i].items() if not ok]
+        n = len(held[i])
+        out[name] = dict(
+            level=base[i],
+            held=n - len(failed),
+            of=n,
+            failed=failed,
+            status="unknown" if blind or moved[i] else verdict(failed, n),
+        )
+    sizes = sorted((x["gamma"] * x["oi"] for x in rows), reverse=True)
+    return dict(
+        **out,
+        tol=TOL,
+        top5=sum(sizes[:5]) / sum(sizes) if sum(sizes) else None,  # share of gross gamma in the five largest contracts
+        missing_oi=sum(x["oi"] for x in missing),
+        lost_oi=lost,
+    )

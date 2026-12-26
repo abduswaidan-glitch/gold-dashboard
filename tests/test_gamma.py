@@ -37,8 +37,10 @@ def sample():
     ), now
 
 
-def replay():
+def replay(change=None):
     inputs, now = sample()
+    if change:
+        change(inputs[2], inputs[3])  # OCC open interest, Alpaca quotes
     return e.analyze(
         inputs,
         now,
@@ -158,6 +160,196 @@ class Engine(unittest.TestCase):
             get.return_value.json.return_value = dict(symbol="GLD",bars=[{**bar,**bad}])
             with self.assertRaises(RuntimeError):
                 f.gld_reference("2026-12-11",None,now)
+
+
+def priced(occ, chain):
+    """Tight quotes, and no open interest in contracts with too little time value to carry a volatility."""
+    for symbol, snap in chain.items():
+        q = snap["latestQuote"]
+        p, k = (q["bp"] + q["ap"]) / 2, int(symbol[10:]) / 1000
+        if p - max(0, (350 - k) * (1 if symbol[9] == "C" else -1)) < 0.05:
+            occ[symbol] = 0
+        else:
+            q.update(bp=p * 0.999, ap=p * 1.001)
+
+
+class Robust(unittest.TestCase):
+    """Phase 7 of the early-signals plan: which levels survive small changes to their inputs."""
+
+    def test_single_strike_wall_is_fragile(self):
+        r = replay()["groups"]["all"]["robust"]
+        for side in ("call", "put"):  # sample() piles the open interest on 356C and 344P alone
+            self.assertEqual(r[side]["status"], "fragile")
+            self.assertIn("top1", r[side]["failed"])
+            self.assertEqual(r[side]["of"], 13)
+            self.assertEqual(r[side]["held"], 13 - len(r[side]["failed"]))
+        self.assertEqual(r["call"]["level"], 356)
+        self.assertEqual(r["put"]["level"], 344)
+
+    def test_spread_wall_is_stable(self):
+        def spread(occ, chain):
+            for symbol in occ:
+                k, side = int(symbol[10:]) // 1000, symbol[9]
+                occ[symbol] = 100 + (1500 if (side == "C" and k in (354, 356, 358)) or (side == "P" and k in (342, 344, 346)) else 0)
+
+        r = replay(spread)["groups"]["all"]["robust"]
+        for side in ("call", "put"):
+            self.assertEqual(r[side]["status"], "stable", r[side])
+            self.assertNotIn("top1", r[side]["failed"])
+            self.assertGreaterEqual(r[side]["held"] / r[side]["of"], m.HOLD)
+
+    def test_tests_counted_and_zero_gamma_has_no_price_test(self):
+        x = replay()
+        r = x["groups"]["all"]["robust"]
+        self.assertEqual(r["zero"]["of"], 7)
+        self.assertFalse([k for k in r["zero"]["failed"] if k.startswith("s")])
+        one = x["groups"]["1–3"]["robust"]  # one expiry: dropping the nearest expiry leaves nothing to test
+        self.assertEqual(one["call"]["of"], 12)
+        self.assertNotIn("near", one["call"]["failed"])
+        few = x["groups"]["0"]["robust"]["call"]  # three priced call strikes at most: dropping three is no test either
+        self.assertEqual(few["of"], 11)
+        self.assertNotIn("top3", few["failed"])
+        self.assertTrue(0 < r["top5"] <= 1)
+        self.assertEqual(r["tol"], m.TOL)
+
+    def test_wall_follows_the_price_and_the_volatility_it_is_tested_at(self):
+        rows = [dict(k=352, t=5 / 365, iv=0.2, oi=1000, side="C"), dict(k=358, t=5 / 365, iv=0.2, oi=1500, side="C")]
+        wall = lambda **kw: m._walls(rows, 350, 0.04, 0, **kw)[0][0]
+        self.assertEqual([wall(), wall(at=357), wall(scale=0.8), wall(scale=1.2)], [352, 358, 352, 358])
+        full = lambda at, scale: max(rows, key=lambda x: x["oi"] * m.greeks(at, x["k"], x["t"], x["iv"] * scale, 0.04, 0, "C")["gamma"])["k"]
+        self.assertEqual([full(350, 1), full(357, 1), full(350, 0.8), full(350, 1.2)], [352, 358, 352, 358])
+        self.assertEqual(m._walls(rows, 350, 0.04, 0)[0][1], None)  # no put at or below spot: no put wall
+
+    def test_verdict_rules(self):
+        self.assertEqual(m.verdict(["top1"], 13), "fragile")  # falls with its own strike, whatever else holds
+        self.assertEqual(m.verdict(["s+2", "top3"], 13), "stable")  # 11 of 13
+        self.assertEqual(m.verdict(["s+2", "s-2", "iv+20"], 13), "fragile")  # 10 of 13 is under 80%
+        self.assertEqual(m.verdict(["iv+20"], 7), "stable")
+        self.assertEqual(m.verdict(["iv+20", "iv-20"], 7), "fragile")
+
+    def test_zero_gamma_tests_match_a_separate_computation(self):
+        s, r = 350, 0.04
+        layout = [(k, side, d, 100) for k in range(330, 371, 2) for side in "CP" for d in (3, 30)]
+        layout += [(330, "P", 30, 1000), (352, "C", 90, 1000)]
+        rows = [dict(k=k, t=d / 365, iv=0.22, oi=oi, side=side, days=d, **m.greeks(s, k, d / 365, 0.22, r, 0, side)) for k, side, d, oi in layout]
+        v = m.summarize(rows, s, r, 0)
+        z = m.robustness(rows, [], s, r, 0, v)["zero"]
+        base = min((p for p, _ in v["roots"]), key=lambda p: abs(p - s))
+        self.assertEqual(z["level"], base)
+        gross = sorted(v["strikes"], key=lambda x: x[1] + x[2], reverse=True)
+        cases = {f"iv{sign}{pct}": (rows, 1 + int(sign + pct) / 100) for sign in "+-" for pct in ("10", "20")}
+        cases["near"] = ([x for x in rows if x["days"] > 3], 1)
+        for key, n in (("top1", 1), ("top3", 3)):
+            cases[key] = ([x for x in rows if x["k"] not in [g[0] for g in gross[:n]]], 1)
+        expect = []
+        for key, (part, scale) in cases.items():
+            roots = [p for p, _ in m.curve(part, s, r, 0, scale)[0]]
+            if not roots or abs(min(roots, key=lambda p: abs(p - base)) - base) > m.TOL * s:
+                expect.append(key)
+        self.assertEqual(sorted(z["failed"]), sorted(expect))
+        self.assertEqual(z["of"], 7)
+        self.assertTrue({"iv+20", "top1"} <= set(expect) and not {"iv+10", "near"} & set(expect), expect)  # both outcomes occur
+
+    def test_level_absent_from_priced_contracts_is_unknown(self):
+        def no_calls(occ, chain):
+            for symbol in occ:
+                if symbol[9] == "C" and int(symbol[10:]) // 1000 >= 350:
+                    chain[symbol] = {}
+
+        g = replay(no_calls)["groups"]["all"]
+        self.assertEqual(g["values"]["calls"], [])  # nothing priced on the call side
+        self.assertEqual(g["robust"]["call"], dict(level=None, held=0, of=0, failed=[], status="unknown"))
+
+    def test_expiry_on_no_known_session_is_unknown_not_absent(self):
+        inputs, now = sample()
+        del inputs[0][dt.date(2026, 12, 18)]
+        x = e.analyze(inputs, now, "indicative", ["2026-12-10", 4], dict(price=3800, time=now.isoformat()), {})
+        self.assertEqual(x["counts"]["unknown_calendar"], 42)
+        g = x["groups"]["all"]
+        self.assertEqual(g["oi"], replay()["groups"]["all"]["oi"])  # still in the coverage denominator
+        self.assertEqual(g["robust"]["lost_oi"], 7200)  # a whole expiry with no volatility to borrow
+        self.assertEqual({g["robust"][k]["status"] for k in ("call", "put", "zero")}, {"unknown"})
+
+    def test_price_shift_matches_full_greeks(self):
+        x = replay()
+        s, rate = x["spot"], x["rate"]
+        inputs, now = sample()
+        rows = []
+        for symbol, oi in inputs[2].items():
+            expiry = dt.date(2000 + int(symbol[3:5]), int(symbol[5:7]), int(symbol[7:9]))
+            t = (dt.datetime.combine(expiry, dt.time(16), e.NY) - now).total_seconds() / (365 * 86400)
+            k, side = int(symbol[10:]) / 1000, symbol[9]
+            q = inputs[3][symbol]["latestQuote"]
+            if q["bp"] <= 0 or (q["ap"] - q["bp"]) * 2 / (q["ap"] + q["bp"]) > 0.2:
+                continue  # the engine does not price these either
+            iv = m.implied((q["bp"] + q["ap"]) / 2, s, k, t, rate, 0, side)
+            if iv:
+                rows.append(dict(k=k, t=t, iv=iv, oi=oi, side=side))
+        failed = x["groups"]["all"]["robust"]["call"]["failed"]
+        for key, shift in [("s-2", -0.02), ("s+0.5", 0.005), ("s+2", 0.02)]:
+            by = {}
+            for row in rows:
+                if row["side"] == "C" and row["k"] >= s:
+                    by[row["k"]] = by.get(row["k"], 0) + row["oi"] * m.greeks(s * (1 + shift), row["k"], row["t"], row["iv"], rate, 0, "C")["gamma"]
+            wall = max(by, key=by.get)
+            self.assertEqual(abs(wall - 356) > m.TOL * s, key in failed, (key, wall))
+
+    def test_missing_contract_is_unknown_not_zero(self):
+        def hide(strike, oi):
+            def change(occ, chain):
+                for symbol in occ:
+                    if symbol[9] == "C" and int(symbol[10:]) // 1000 == strike:
+                        occ[symbol] = oi
+                        chain[symbol] = {}  # open interest known, no quote to price it
+            return change
+
+        big = replay(hide(364, 9000))["groups"]["all"]
+        self.assertEqual(big["values"]["calls"][0]["strike"], 356)  # priced as if the unquoted contracts were zero
+        self.assertEqual(big["robust"]["call"]["status"], "unknown")
+        self.assertEqual(big["robust"]["zero"]["status"], "unknown")  # they would move zero gamma too
+        self.assertGreaterEqual(big["robust"]["missing_oi"], 9000 * 5)
+        self.assertEqual(big["robust"]["missing_oi"], big["oi"] - big["used"])
+        self.assertEqual(big["robust"]["lost_oi"], 0)
+        self.assertNotEqual(big["robust"]["put"]["status"], "unknown")  # the put wall does not depend on them
+        small = replay(hide(370, 100))["groups"]["all"]["robust"]
+        self.assertEqual(small["call"]["status"], "fragile")  # too small to move the wall: the usual verdict stands
+
+        def blind(occ, chain):  # a whole expiry without quotes: nothing to borrow a volatility from
+            for symbol in occ:
+                if symbol[3:9] == "261218":
+                    chain[symbol] = {}
+
+        lost = replay(blind)["groups"]["all"]["robust"]
+        self.assertGreater(lost["lost_oi"], 0)
+        self.assertEqual({lost[k]["status"] for k in ("call", "put", "zero")}, {"unknown"})
+
+    def test_thin_0dte_shows_when_total_coverage_is_high(self):
+        def thin(occ, chain):
+            priced(occ, chain)
+            for i, symbol in enumerate(sorted(s for s in occ if s[3:9] == "261214" and occ[s])):
+                if i % 3 == 0:
+                    chain[symbol] = {}
+
+        full = replay(priced)
+        self.assertEqual(full["groups"]["0"]["coverage"], 1)
+        self.assertFalse({"thin_0dte", "thin_near"} & set(full["reasons"]))
+        x = replay(thin)
+        self.assertGreaterEqual(x["groups"]["all"]["coverage"], 0.9)
+        self.assertGreaterEqual(x["groups"]["near"]["coverage"], 0.9)
+        self.assertLess(x["groups"]["0"]["coverage"], 0.9)
+        self.assertIn("thin_0dte", x["reasons"])
+        self.assertNotIn("thin_near", x["reasons"])
+
+    def test_stays_research_only(self):
+        import json
+
+        x = replay()
+        json.dumps(x, allow_nan=False)
+        self.assertNotIn("robust", x["groups"]["all"]["values"])
+        self.assertNotIn("robust", json.dumps(e.history({}, x)))
+        clean, note = e.report_input({"gamma_lab": x, "gex": {"spot": 1}, "direction_filter": {}}, set())
+        self.assertEqual(set(note), {"status", "asof", "reasons", "note"})  # the report gets no level and no verdict
+        self.assertEqual(clean["gex"], {})
 
 
 if __name__ == "__main__":
