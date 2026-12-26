@@ -3544,12 +3544,14 @@ def fetch_f13():
 F13_EARLY = os.path.join("data", "f13_early.json")
 EDGAR = "https://www.sec.gov/Archives/"
 F13_EARLY_BUDGET = 60                                       # طلبات SEC في التشغيل الواحد
+F13_EARLY_MATCH = (0.95, 0.02)                              # بوابة العرض: حصة المؤسسات المطابقة للملف المجمّع، وأقصى فرق في مجموع الكيلوغرام
 
 
 def sec_text(url):
-    """نص من أرشيف EDGAR بتعريف المنصة المعلن (sec_ua). يعيد None عند 404، ويرفع خطأ يشرح أي رفض آخر."""
+    """نص من أرشيف EDGAR بتعريف المنصة المعلن (sec_ua). يعيد None حين لا يوجد الملف، ويرفع خطأ يشرح أي رفض آخر.
+    «لا يوجد» = 404، أو 403 بجسم XML من مخزن الملفات (AccessDenied/NoSuchKey). صفحة حظر SEC نفسها HTML وتبقى خطأ."""
     r = requests.get(url, headers={"User-Agent": sec_ua(), "Accept-Encoding": "gzip, deflate"}, timeout=300)
-    if r.status_code == 404:
+    if r.status_code == 404 or (r.status_code == 403 and re.search(rb"<Code>\s*(AccessDenied|NoSuchKey)\s*</Code>", r.content[:2000])):
         return None
     if r.status_code != 200:
         raise RuntimeError(f"SEC HTTP {r.status_code} [{sec_hint(r.content)}]")
@@ -3590,7 +3592,9 @@ def parse_13f_filing(text):
 
 
 def f13_apply(job, cik, date, form, text):
-    """يطبّق إفصاحًا على حيازات الربع: الأصل و«إعادة البيان» يحلان محل ما قبلهما، و«حيازات جديدة» تُضاف."""
+    """يطبّق إفصاحًا على حيازات الربع: الأصل و«إعادة البيان» يحلان محل ما قبلهما، و«حيازات جديدة» تُضاف.
+    تعديل بلا أصل مقروء قبله (حيازات جديدة، أو إعادة بيان بلا صناديق ذهب) لا يجعل المؤسسة «مودِعة»: حيازتها ناقصة
+    وكانت ستظهر بائعة. يُسجَّل تعذّرًا وتبقى المؤسسة في عداد من لم يودع."""
     period, amend, rtype, funds, n = parse_13f_filing(text)
     if not period:
         return "no report period"
@@ -3598,6 +3602,8 @@ def f13_apply(job, cik, date, form, text):
         return None                                         # ربع آخر، أو إشعار بأن مديرًا آخر يفصح عن الحيازات
     if not n and form == "13F-HR":
         return "no holdings table parsed"
+    if form != "13F-HR" and cik not in job["filed"] and not ("RESTAT" in amend and funds):
+        return "amendment without a readable original"
     job["filed"][cik] = max(job["filed"].get(cik, ""), date)
     if form == "13F-HR" or "RESTAT" in amend:
         if form == "13F-HR" or funds:
@@ -3638,8 +3644,11 @@ def f13_early_step(state, quarters, tracked, today, get, budget=F13_EARLY_BUDGET
             budget -= 1
             if job["queue"]:
                 cik, date, path, form = job["queue"][0]
-                text = get(EDGAR + path)
-                why = "file not found" if text is None else f13_apply(job, cik, date, form, text)
+                text = get(EDGAR + path)                    # رفض SEC أو انقطاع يوقف التشغيل هنا ويُعاد الملف نفسه في التشغيل التالي
+                try:
+                    why = "file not found" if text is None else f13_apply(job, cik, date, form, text)
+                except Exception as e:                      # ملف ببنية غير متوقعة لا يسدّ الطابور
+                    why = "unreadable: " + _err(e)
                 if why:
                     job["failed"] = (job["failed"] + [[cik, date, path, why]])[-40:]
                 job["queue"].pop(0)
@@ -3686,17 +3695,24 @@ def f13_early_view(state, quarters, hist, conv, today):
                 why = "not_in_index" if c not in base["filed"] else "not_in_bulk" if c not in bulk["filers"] else "shares_differ"
                 diffs.append({"c": c, "n": names.get(c, c), "why": why, "early_kg": round(kg(a)), "bulk_kg": round(kg(b))})
         diffs.sort(key=lambda x: -abs(x["early_kg"] - x["bulk_kg"]))
-        check.update(compared=len(both), equal=len(both) - len(diffs), diffs=diffs[:15],
-                     early_kg=round(sum(kg(base["hold"].get(c)) for c in both)), bulk_kg=round(sum(kg(bulk["hold"].get(c)) for c in both)))
+        ek, bk = sum(kg(base["hold"].get(c)) for c in both), sum(kg(bulk["hold"].get(c)) for c in both)
+        # البوابة بالعدد وبالحجم معًا: 95% من المؤسسات لا تكفي إن كان الفرق في أكبرها
+        check.update(compared=len(both), equal=len(both) - len(diffs), diffs=diffs[:15], early_kg=round(ek), bulk_kg=round(bk),
+                     why={w: sum(x["why"] == w for x in diffs) for w in ("not_in_index", "not_in_bulk", "shares_differ")},
+                     ok=bool(both) and (len(both) - len(diffs)) / len(both) >= F13_EARLY_MATCH[0] and bk > 0 and abs(ek - bk) / bk <= F13_EARLY_MATCH[1])
     tracked = live["tracked"]
     prev = {c: kg(bulk["hold"].get(c)) for c in tracked}
     filed, total_prev = [c for c in tracked if c in live["filed"]], sum(prev.values())
-    rows = [{"c": c, "n": names.get(c, c), "a": round(prev[c]), "b": round(kg(live["hold"].get(c))), "d": live["filed"][c]} for c in filed]
+    # من لم يفصح في الربع السابق حيازته السابقة مجهولة لا صفر: لا يدخل حساب التغيّر، وإلا ظهرت حيازته كلها شراءً
+    rows = [{"c": c, "n": names.get(c, c), "a": round(prev[c]), "b": round(kg(live["hold"].get(c))), "d": live["filed"][c]}
+            for c in filed if c in bulk["filers"]]
     rows.sort(key=lambda r: -abs(r["b"] - r["a"]))
-    return {"quarter": live_q, "base": base_q, "tracked": len(tracked), "filed": len(filed), "latest_filed": max(live["filed"].values(), default=None),
+    shown = bool(check.get("ok"))                           # قبل نجاح المطابقة لا يُكتب أي رقم حيازة للربع الجاري، لا في الصفحة ولا في الملف
+    return {"quarter": live_q, "base": base_q, "tracked": len(tracked), "filed": len(filed), "no_prev": len(filed) - len(rows),
+            "latest_filed": max(live["filed"].values(), default=None),
             "filed_share": round(sum(prev[c] for c in filed) / total_prev, 4) if total_prev else None,
-            "prev_kg": sum(r["a"] for r in rows), "now_kg": sum(r["b"] for r in rows),
-            "movers": rows[:12], **progress(live, live_q), "check": check}
+            "prev_kg": sum(r["a"] for r in rows) if shown else None, "now_kg": sum(r["b"] for r in rows) if shown else None,
+            "movers": rows[:12] if shown else [], **progress(live, live_q), "check": check}
 
 
 def fetch_f13_early():

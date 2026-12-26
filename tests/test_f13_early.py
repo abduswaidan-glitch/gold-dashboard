@@ -100,6 +100,15 @@ check(F.f13_apply(j, "2", "2026-11-10", "13F-HR", filing("2026-09-30", [("NEWMON
 check(F.f13_apply(j, "3", "2026-11-10", "13F-HR", filing("2026-09-30", [])) == "no holdings table parsed" and "3" not in j["filed"],
       "an original report whose table cannot be read is a recorded failure, not a filer with nothing")
 check(F.f13_apply(j, "3", "2026-11-10", "13F-HR", "<html>blocked</html>") == "no report period", "a page that is not a filing is a recorded failure")
+F.f13_apply(j, "1", "2026-11-28", "13F-HR", filing("2026-09-30", [(*GLD, 1, 77, "SH", "")], rtype="13F NOTICE"))
+check(j["hold"]["1"] == {"GLD": 9_000}, "a notice is ignored even when it carries a table")
+F.f13_apply(j, "1", "2026-11-29", "13F-HR/A", filing("2026-09-30", [("NEWMONT CORP", "COM", "651639106", 1, 5, "SH", "")], amend="RESTATEMENT"))
+check(j["hold"]["1"] == {"GLD": 9_000}, "a restatement with no gold fund leaves the holding as the quarterly file does")
+check(F.f13_apply(j, "4", "2026-11-20", "13F-HR/A", filing("2026-09-30", [(*GLD, 1, 4_000, "SH", "")], amend="NEW HOLDINGS")) == "amendment without a readable original"
+      and F.f13_apply(j, "4", "2026-11-21", "13F-HR/A", filing("2026-09-30", [("NEWMONT CORP", "COM", "651639106", 1, 5, "SH", "")], amend="RESTATEMENT")) == "amendment without a readable original"
+      and "4" not in j["filed"] and "4" not in j["hold"], "an amendment with no readable original before it does not make the institution a filer with a partial holding")
+F.f13_apply(j, "4", "2026-11-22", "13F-HR/A", filing("2026-09-30", [(*IAU, 1, 300, "SH", "")], amend="RESTATEMENT"))
+check(j["hold"]["4"] == {"IAU": 300} and j["filed"]["4"] == "2026-11-22", "a restatement that carries the holding stands in for a missing original")
 
 # ------------------------------------------------------------------ التقدّم بميزانية محدودة
 D = dt.date
@@ -132,6 +141,15 @@ st = F.f13_early_step(st, Q, {"1", "2", "3", "4"}, TODAY, get, budget=500)
 b = st["jobs"]["2026-09-30"]
 check(b["hold"] == {"1": {"GLD": 100}, "2": {"IAU": 700}} and len(b["days"]) == 43 and b["missing"] == ["2026-10-05"] and not b["queue"]
       and sum(u.endswith(A) for u in asked) == 1, "step: resumes where it stopped, a filing listed twice is read once, a day with no index is a holiday")
+real_parse = F.parse_13f_filing
+F.parse_13f_filing = lambda text: 1 / 0
+try:
+    boom = F.f13_early_step({}, Q, {"1"}, TODAY, lambda u: WEB["20261001"] if "form.20261001" in u else "x" if "edgar/data" in u else HEAD, budget=500)
+finally:
+    F.parse_13f_filing = real_parse
+bj = boom["jobs"]["2026-09-30"]
+check(len(bj["days"]) == 43 and not bj["queue"] and len(bj["failed"]) == 1 and bj["failed"][0][3].startswith("unreadable"),
+      "step: a file whose reading crashes is recorded and does not block the queue")
 n0 = len(asked)
 F.f13_early_step(st, Q, {"1", "2", "3", "4"}, TODAY, get, budget=500)
 check(len(asked) == n0, "step: nothing left to ask once the window is done")
@@ -152,8 +170,25 @@ hist = {"names": {"1": "ALPHA", "2": "BETA CAPITAL", "3": "GAMMA", "4": "DELTA"}
                                    "hold": {"1": {"GLD": 100}, "2": {"IAU": 900}, "3": {"GLD": 50}}}}}
 v = F.f13_early_view(st, Q, hist, conv, TODAY)
 c = v["check"]
-check(c["done"] and c["compared"] == 3 and c["equal"] == 1 and {x["c"]: x["why"] for x in c["diffs"]} == {"2": "shares_differ", "3": "not_in_index"},
+check(c["done"] and c["compared"] == 3 and c["equal"] == 1 and {x["c"]: x["why"] for x in c["diffs"]} == {"2": "shares_differ", "3": "not_in_index"} and c["ok"] is False,
       f"check: each institution compared with the quarterly file, and every difference carries its reason ({c['equal']}/{c['compared']})")
+
+
+def gate(n_equal, big_differs):
+    """40 مؤسسة: n_equal مطابقة، والباقي يختلف بسهم واحد، إلا الكبرى إن طُلب."""
+    ids = [str(100 + i) for i in range(40)]
+    jb = {**job(), "tracked": ids, "days": F.f13_window("2026-09-30", TODAY), "filed": {i: "2026-11-01" for i in ids},
+          "hold": {i: {"GLD": 1000 + (0 if k < n_equal else 1)} for k, i in enumerate(ids)}}
+    hs = {"names": {}, "periods": {"2026-09-30": {"filers": {i: "2026-11-01" for i in ids}, "hold": {i: {"GLD": 1000} for i in ids}}}}
+    if big_differs:
+        jb["hold"][ids[0]], hs["periods"]["2026-09-30"]["hold"][ids[0]] = {"GLD": 500_000}, {"GLD": 900_000}
+    return F.f13_early_view({"jobs": {"2026-09-30": jb, "2026-12-31": job("2026-12-31")}}, Q, hs, conv, TODAY)["check"]
+
+
+check(gate(38, False)["ok"] is True and gate(37, False)["ok"] is False, "gate: 38 of 40 institutions (95%) opens it, 37 does not")
+check(gate(37, False)["why"] == {"not_in_index": 0, "not_in_bulk": 0, "shares_differ": 3}, "check: differences are counted by reason for all of them, not only the listed ones")
+g = gate(40, True)
+check(g["equal"] == 39 and g["ok"] is False, f"gate: 39 of 40 match but the largest differs, so the total is off by more than 2% and the gate stays shut ({g['early_kg']} vs {g['bulk_kg']})")
 check(v["quarter"] == "2026-12-31" and v["filed"] == 0 and v["tracked"] == 4 and v["filed_share"] == 0 and v["movers"] == [] and v["latest_filed"] is None,
       "view: before anyone files, nobody is counted as a seller")
 half = F.f13_early_step({}, Q, {"1", "2", "3", "4"}, TODAY, get, budget=3)
@@ -162,12 +197,21 @@ live = st["jobs"]["2026-12-31"]
 F.f13_apply(live, "1", "2027-01-20", "13F-HR", filing("2026-12-31", [(*GLD, 9_999_999, 100, "SH", "")]))      # الأسهم نفسها بقيمة أعلى
 F.f13_apply(live, "2", "2027-01-21", "13F-HR", filing("2026-12-31", [(*IAU, 1, 1_800, "SH", "")]))
 v = F.f13_early_view(st, Q, hist, conv, D(2027, 1, 22))
+check(v["movers"] == [] and v["prev_kg"] is None and v["now_kg"] is None and v["filed"] == 2,
+      "gate shut: no holding figure of the current quarter is written at all, only who has filed")
+b["hold"].update({"2": {"IAU": 900}, "3": {"GLD": 50}}); b["filed"]["3"] = "2026-11-12"                    # الربع المعاد بناؤه صار يطابق الملف المجمّع
+v = F.f13_early_view(st, Q, hist, conv, D(2027, 1, 22))
+check(v["check"]["ok"] is True and v["check"]["equal"] == 3, "gate open once the rebuilt quarter equals the quarterly file")
 m = {r["c"]: r for r in v["movers"]}
 check(m["1"]["a"] == m["1"]["b"] == round(kg(100, "GLD")), "price alone: the same shares at a higher reported value show no purchase")
 check(v["filed"] == 2 and v["tracked"] == 4 and abs(v["filed_share"] - (kg(100, "GLD") + kg(900, "IAU")) / (kg(150, "GLD") + kg(900, "IAU"))) < 1e-4
       and v["latest_filed"] == "2027-01-21", f"coverage: 2 of 4 filed, weighted by what they held before ({v['filed_share']})")
 check(v["now_kg"] - v["prev_kg"] == round(kg(1_800, "IAU")) - round(kg(900, "IAU")) and "3" not in m,
       "change: counted only for those who filed; the one who has not filed yet is not a seller")
+F.f13_apply(live, "4", "2027-01-22", "13F-HR", filing("2026-12-31", [(*GLD, 1, 50_000, "SH", "")]))          # «4» لم تفصح في الربع السابق
+v2 = F.f13_early_view(st, Q, hist, conv, D(2027, 1, 23))
+check(v2["filed"] == 3 and v2["no_prev"] == 1 and v2["now_kg"] == v["now_kg"] and all(r["c"] != "4" for r in v2["movers"]),
+      "change: a filer with no filing in the previous quarter is left out, its whole holding is not shown as a purchase")
 
 # ------------------------------------------------------------------ تغطية البنوك المركزية
 ms = [f"2026-{i:02d}-01" for i in range(1, 12)]
@@ -182,6 +226,27 @@ check(cov["2026-11-01"]["countries"] == 1 and cov["2026-11-01"]["reserves"] == r
       f"central banks: one country of three is 23% of reserves and 27% of past activity ({cov['2026-11-01']})")
 
 # ------------------------------------------------------------------ التعريف والتوصيل
+class Resp:
+    def __init__(self, code, body):
+        self.status_code, self.content = code, body
+
+
+real_get = F.requests.get
+answers = {"missing": Resp(403, b'<?xml version="1.0"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>'),
+           "gone": Resp(404, b"<Error><Code>NoSuchKey</Code></Error>"), "ok": Resp(200, "caf\xe9".encode("latin-1")),
+           "blocked": Resp(403, b"<html><body><h1>Your Request Originates from an Undeclared Automated Tool</h1></body></html>")}
+sent = {}
+F.requests.get = lambda url, headers=None, timeout=None: sent.update(headers or {}) or answers[url]
+try:
+    check(F.sec_text("missing") is None and F.sec_text("gone") is None and F.sec_text("ok") == "caf\xe9",
+          "SEC: a file that does not exist (404, or the file store's 403) is 'not there', not a failure")
+    check("Undeclared Automated Tool" in raises(lambda: F.sec_text("blocked")), "SEC: the site's own refusal is an error, never read as a missing day")
+    os.environ.pop("SEC_CONTACT", None)
+    F.sec_text("ok")
+    check(sent.get("User-Agent") == F.sec_ua() == "GoldFlowsDashboard abduswaidan-glitch@users.noreply.github.com",
+          "SEC: every request carries the platform's declared identity, with no personal address")
+finally:
+    F.requests.get = real_get
 os.environ.pop("SEC_CONTACT", None)
 src = open(os.path.join(ROOT, "fetch_gold.py"), encoding="utf-8").read()
 body = src[src.index("def sec_text(url):"):src.index("def edgar_daily_13f")]
