@@ -198,6 +198,28 @@ def leaked(text, raw):
 
 
 # ---------------------------------------------------------------- السيناريوهات
+def test_first_seen(tmp, F):
+    """وقت التوفر (المرحلة 0، 26 ديسمبر 2026): جلب بدأ 13:59:55 واجتاز الفحص 14:00:10 يُسجَّل بعد قطع 14:00، لا قبله."""
+    fresh(tmp)
+    saved = {k: getattr(F, k) for k in ("SECTIONS", "is_due", "check_data", "cot_label_new")}
+    CLOCK[0] = at(17, 13, 59, 55, 0)
+
+    def slow():
+        CLOCK[0] = at(17, 14, 0, 10, 0)
+        return {"cot_disagg": {"swap": [["2026-11-10", 1, 1, 0], ["2099-01-05", 1, 1, 0]], "prod": [], "mm": []}}
+    F.SECTIONS = {"cot": (slow, ("cot_disagg",))}
+    F.is_due, F.check_data, F.cot_label_new = (lambda *a, **k: True), (lambda *a: []), (lambda *a: None)
+    os.environ["AI_REPORT"] = "off"
+    try:
+        F.main()
+    finally:
+        os.environ["AI_REPORT"] = "on"
+        for k, v in saved.items():
+            setattr(F, k, v)
+    seen = json.load(open(F.RELEASES, encoding="utf-8"))["cot"]["2099-01-05"]
+    check(seen == "2026-11-17T14:00:10+00:00", f"first seen: stamped when the report passed its checks, not when the run began ({seen})")
+
+
 def test_holiday(tmp, F, G):
     """يوم عطلة في REPORT_HOLIDAYS: لا طلب للتقرير اليومي في موعده، ويوم العمل التالي يطلبه."""
     fresh(tmp)
@@ -582,6 +604,7 @@ def test_pause_fallback(tmp, F):
 def main():
     tmp, F, G = setup()
     try:
+        test_first_seen(tmp, F)
         test_holiday(tmp, F, G)
         test_cycle(tmp, F, G)
         test_recover_same_day(tmp, F)

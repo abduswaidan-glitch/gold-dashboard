@@ -297,6 +297,10 @@ check(len({f0, ap.pipeline_fingerprint("claude-fable-5-2", "O"), ap.pipeline_fin
 saved = ap.JUDGE_SYSTEM
 ap.JUDGE_SYSTEM = saved + " "
 check(ap.pipeline_fingerprint("claude-opus-5-5", "O") != f0, "fingerprint: judge instructions change it")
+_pol, ap.INPUT_POLICY = ap.INPUT_POLICY, "x"
+f_pol = ap.pipeline_fingerprint("claude-opus-5-5", "O")
+ap.INPUT_POLICY = _pol
+check(f_pol != ap.pipeline_fingerprint("claude-opus-5-5", "O"), "fingerprint: the input policy changes it")
 fable = open(os.path.join(ROOT, "prompts", "fable.md"), encoding="utf-8").read()
 check(ap.pipeline_fingerprint("claude-opus-5-5", fable) != ap.pipeline_fingerprint("claude-opus-5-5", fable + " "),
       "fingerprint: any edit to prompts/fable.md changes it")
@@ -381,19 +385,44 @@ if "--fixtures" in sys.argv and not FAILS:
     print(f"fixtures: {out}")
 
 # ---------------------------------------------------------------- التقدير المبكر من الحزمة (البند 9، قرار Abdu في 8 ديسمبر)
+# والمرحلة 0 (26 ديسمبر): ثلاث حالات أهلية، والعرض من data.estimates لا من حمولة الحكم
 g2 = json.loads(json.dumps(g))
-g2["hidden_nowcasts"] = {"note": "PRIVATE", "cot_managed_money": {
-    "next_cot_week_ending": "2026-12-08", "nowcast": {"net_change_contracts": 3177, "net_estimate": 95471, "error_1sd_contracts": 12618},
-    "track_record_104w": {"direction_hit_rate": 0.68, "n": 104}},
-    "wgc_global_etf_flows": {"estimates": [{"month": "2026-12", "us_funds_through": "2026-12-07", "month_complete": False,
-                                            "global_flow_usd_bn_estimate": 3.7, "global_error_1sd_usd_bn": 3.5}],
-                             "track_record": {"global": {"months": 14, "direction_agreement": "12/14"}}}}
+
+
+def est(status):
+    return {"nowcasts": {
+        "cot_managed_money": {"kind": "estimate", "status": status, "estimate": {"as_of": "2026-12-08", "value": 95471, "change": 3177,
+                              "error_1sd": 12618}, "accuracy": {"direction_hit_rate": 0.68, "n": 104}},
+        "wgc_global_etf_flows": {"kind": "estimate", "status": status, "estimates": [{"month": "2026-12", "value": 3.7, "error_1sd": 3.5,
+                                 "month_complete": False, "data_through": "2026-12-07"}], "accuracy": {"direction_hit_rate": 0.86, "n": 14}}}}
+
+
 jo = judge_obj()
 secs = [d["section"] for d in jo["drivers"]]
 if "global_gold_etfs_wgc_latest_month" not in secs and "global_gold_etfs_wgc_latest_month" in g2:
     jo["drivers"].append({**jo["drivers"][-1], "section": "global_gold_etfs_wgc_latest_month",
                           "evidence_ids": [k for k in ap.number_table(g2) if k.startswith("global_gold_etfs_wgc_latest_month.")][:1]})
-p2, lab2, st2 = ap.run(g2, rows, TODAY, fake([resp(jo)]), "claude-opus-5-5", now_utc=dt.datetime(2026, 12, 5, 14, tzinfo=dt.timezone.utc))
+def run2(estimates, replies):
+    calls.clear()
+    sent, f = [], fake(replies)
+    out = ap.run(g2, rows, TODAY, lambda system, user: (sent.append(system + user), f(system, user))[1], "claude-opus-5-5",
+                 now_utc=dt.datetime(2026, 12, 5, 14, tzinfo=dt.timezone.utc), estimates=estimates)
+    return (*out, sent)
+
+
+p2, lab2, st2, sent2 = run2(est("display_only"), [resp(bad["sum"]), resp(jo)])
+check(len(sent2) == 2 and not any(x in s for s in sent2 for x in ("95471", "95,471", "12618", "3177")),
+      "eligibility: a shown estimate is in no judge request, the retry included")
+for status in ("research", None):
+    pr, labr, _, sentr = run2(est(status), [resp(bad["sum"]), resp(jo)])
+    blob = json.dumps(pr, ensure_ascii=False)
+    check(pr and "95,471" not in blob and "3.7 مليار" not in blob and ap.EARLY_NONE in blob,
+          f"eligibility: status {status} -> no early number in the report, the line says there is none")
+    check(sentr == sent2 and labr["baseline"] == lab2["baseline"],
+          f"eligibility: status {status} changes neither the judge payload nor the official probabilities")
+other = est("research")
+other["nowcasts"]["cot_managed_money"]["estimate"].update(value=-400000, change=-300000)
+check(run2(other, [resp(bad["sum"]), resp(jo)])[3] == sent2, "eligibility: changing a withheld estimate does not change the judge payload")
 check(st2["ok"] and p2 is not None, f"early: published with the nowcast pack ({st2})")
 if p2:
     cot = next((t for t in p2["drivers"] if "Managed Money" in t), "")

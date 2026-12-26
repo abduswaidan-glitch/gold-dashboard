@@ -1640,6 +1640,13 @@ const estAcc = (a, unit) => !a || a.direction_hit_rate == null ? '' :
   `<div class="sub est-acc">${'دقة الاتجاه المقيسة'}: ${bd(nf0.format(a.direction_hit_rate * 100) + '%')} ${'من'} ${bd('n=' + a.n)}`
   + ` (${EST_WIN(a.window)}، ${a.out_of_sample ? 'خارج العينة' : 'داخل العينة'})`
   + (a.error_1sd != null ? ` · ${'خطأ 1σ'}: ${bd('±' + (Math.abs(a.error_1sd) >= 100 ? nf0 : nf1).format(a.error_1sd))} ${unit}` : '') + '</div>';
+/* phase 0 of the early-signals plan (26 Dec 2026): a number shows only when the gate allows it; no status = withheld */
+const estShown = e => e.status === 'display_only' || e.status === 'judge_eligible';
+const EST_WHY = {horizon: 'قيد القياس: لا سجل بعد لفترة بهذا الطول', small_sample: 'قيد القياس: القراءات المسجلة قليلة',
+  in_sample: 'قيد القياس: دقته محسوبة داخل العينة فقط', not_better: 'لم يتفوق على افتراض «لا تغيير»'};
+const estHeld = (e, unit) => { const v = e.vs_no_change;
+  return `<div class="est-row est-held">${'الرقم المقدَّر لا يُعرض'}. ${EST_WHY[e.reason] || 'قيد القياس'}. ${'يستمر حسابه وتسجيله.'}</div>`
+    + (v && v.mae != null ? `<div class="sub">${'متوسط الخطأ على 7 أيام'}: ${bd(nf0.format(v.mae))} ${unit}، ${'و«لا تغيير»'}: ${bd(nf0.format(v.mae_no_change))} (${bd('n=' + v.n)}، ${'خارج العينة'})</div>` : ''); };
 const estOff = (label, v, d) => `<div class="est-row"><span>${label}</span><b>${v}</b><span class="sub">${estDay(d)} · ${estAge(d)}</span></div>`;
 
 function estRealYield(){
@@ -1647,33 +1654,29 @@ function estRealYield(){
   const o = e.official || {}, x = e.estimate, pc = v => v == null ? '—' : bd(nf2.format(v) + '%');
   return `<div class="brief est" data-est="real_yield"><h3>${'العائد الحقيقي 10 سنوات: آخر رقم رسمي والتقدير المبكر'}</h3>
     ${estOff('الرسمي (FRED)', pc(o.value), o.as_of)}
-    ${x ? `<div class="est-row">${estTag(e.kind)}<b>${pc(x.value)}</b><span>${bd('±' + nf1.format(x.error_1sd_bp) + ' bp')}</span>
-      <span class="sub">${'حتى'} ${estDay(x.as_of)} (${bd(x.sessions_ahead)} ${'جلسة بعد الرسمي'})</span></div>`
-      : `<div class="est-row sub">${'لا تقدير الآن: الرقم الرسمي هو الأحدث.'}</div>`}
+    ${!x ? `<div class="est-row sub">${'لا تقدير الآن: الرقم الرسمي هو الأحدث.'}</div>` : !estShown(e) ? estHeld({...e, vs_no_change: null}) : `<div class="est-row">${estTag(e.kind)}<b>${pc(x.value)}</b><span>${bd('±' + nf1.format(x.error_1sd_bp) + ' bp')}</span>
+      <span class="sub">${'حتى'} ${estDay(x.as_of)} (${bd(x.sessions_ahead)} ${'جلسة بعد الرسمي'})</span></div>
     ${estAcc(e.accuracy, 'bp')}
-    <p class="sub">${'تقدير تغيّر العائد الحقيقي من العائد الاسمي اللحظي (^TNX). يحل محله رقم FRED حين يصدر.'}</p></div>`;
+    <p class="sub">${'تقدير تغيّر العائد الحقيقي من إغلاق العائد الاسمي (^TNX). يحل محله رقم FRED حين يصدر.'}</p>`}</div>`;
 }
 function estCot(){
   const e = (EST().nowcasts || {}).cot_managed_money; if (!e) return '';
   const o = e.official || {}, x = e.estimate, ct = v => v == null ? '—' : bd(nf0.format(v)) + ' ' + U.ct();
   return `<div class="brief est" data-est="cot_managed_money"><h3>${'Managed Money: صافي المركز في تقرير COT القادم'}</h3>
     ${estOff('الرسمي (CFTC، مراكز)', ct(o.value), o.as_of)}
-    ${x ? `<div class="est-row">${estTag(e.kind)}<b>${ct(x.value)}</b><span>${'التغير'}: ${sCT(x.change)} ${bd('±' + nf0.format(x.error_1sd))}</span>
-      <span class="sub">${'مراكز'} ${estDay(x.as_of)}${x.release ? ` (${'تصدر'} ${estDay(x.release)})` : ''} · ${'البيانات حتى'} ${estDay(x.data_through)}${x.covers_full_week ? '' : ` · ${'لم تكتمل الفترة حتى تاريخ المراكز'}`}</span></div>`
-      : `<div class="est-row sub">${'لا تقدير الآن.'}</div>`}
+    ${!x ? `<div class="est-row sub">${'لا تقدير الآن.'}</div>` : !estShown(e) ? estHeld(e, U.ct()) : `<div class="est-row">${estTag(e.kind)}<b>${ct(x.value)}</b><span>${'التغير'}: ${sCT(x.change)} ${bd('±' + nf0.format(x.error_1sd))}</span>
+      <span class="sub">${'مراكز'} ${estDay(x.as_of)}${x.release ? ` (${'تصدر'} ${estDay(x.release)})` : ''} · ${'البيانات حتى'} ${estDay(x.data_through)}${x.covers_full_week ? '' : ` · ${'لم تكتمل الفترة حتى تاريخ المراكز'}`}</span></div>
     ${estAcc(e.accuracy, U.ct())}
-    <p class="sub">${'تقدير من تغيّر السعر وOpen Interest اليومي في CME. يحل محله تقرير CFTC حين يصدر.'}</p></div>`;
+    <p class="sub">${'تقدير من تغيّر السعر وOpen Interest اليومي في CME. يحل محله تقرير CFTC حين يصدر.'}</p>`}</div>`;
 }
 function estWgc(){
   const e = (EST().nowcasts || {}).wgc_global_etf_flows; if (!e) return '';
   const o = e.official || {}, xs = e.estimates || [], usd = v => bd((v < 0 ? '−$' : '$') + nf1.format(Math.abs(v)) + 'bn');
   return `<div class="brief est" data-est="wgc_global_etf_flows"><h3>${'تدفقات صناديق الذهب العالمية (WGC): الأشهر التي لم تصدر'}</h3>
     <div class="est-row"><span>${'آخر شهر صدر'}</span><b>${estDay(o.as_of)}</b><span class="sub">${estAge(o.as_of)}</span></div>
-    ${xs.length ? xs.map(x => `<div class="est-row">${estTag(e.kind)}<span>${estDay(x.month)}</span><b>${usd(x.value)}</b>
-      <span>${bd('±' + nf1.format(x.error_1sd))}</span><span class="sub">${x.month_complete ? 'الشهر مكتمل' : `${'الشهر جارٍ، البيانات حتى'} ${estDay(x.data_through)}`}</span></div>`).join('')
-      : `<div class="est-row sub">${'لا تقدير الآن.'}</div>`}
-    ${estAcc(e.accuracy, '$bn')}
-    <p class="sub">${'تقدير من تدفق GLD وGLDM الأمريكيين في الشهر نفسه. الدقة داخل العينة وعينتها قصيرة. يحل محله تقرير WGC حين يصدر.'}</p></div>`;
+    ${!xs.length ? `<div class="est-row sub">${'لا تقدير الآن.'}</div>` : !estShown(e) ? estHeld(e) : xs.map(x => `<div class="est-row">${estTag(e.kind)}<span>${estDay(x.month)}</span><b>${usd(x.value)}</b>
+      <span>${bd('±' + nf1.format(x.error_1sd))}</span><span class="sub">${x.month_complete ? 'الشهر مكتمل' : `${'الشهر جارٍ، البيانات حتى'} ${estDay(x.data_through)}`}</span></div>`).join('') + estAcc(e.accuracy, '$bn')
+      + `<p class="sub">${'تقدير من تدفق GLD وGLDM الأمريكيين في الشهر نفسه. يحل محله تقرير WGC حين يصدر.'}</p>`}</div>`;
 }
 function estCb(){
   const e = (EST().nowcasts || {}).central_banks; if (!e) return '';

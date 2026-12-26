@@ -59,14 +59,12 @@ OUTLOOK_LOG = os.path.join("data", "outlook_log.json")
 # منذ 4 نوفمبر 2026 (IRFCL الإصدار 12) لا يُعرف المعرّف وحده («No such dataflow»)، فيلزم اسم الوكالة IMF.STA
 IMF_URL = "https://api.imf.org/external/sdmx/2.1/data/IMF.STA,IRFCL/.IRFCLDT1_IRFCL56V_FTO..M"
 IMF_SECTOR_PREF = {"S1XS1311": 0, "S1X": 1, "S1311": 2}   # السلطة النقدية والحكومة معًا أولًا، كي لا يُخلط قطاعان
-COT_URLS = [
-    "https://publicreporting.cftc.gov/resource/72hh-3qpy.json",   # Disaggregated, Futures only
-    "https://publicreporting.cftc.gov/resource/kh3c-gbw2.json",   # Disaggregated, Futures + Options
-]
+# «الآجلة وحدها» لا غير (المرحلة 0، 26 ديسمبر 2026): كان فشلها يبدّل السلسلة كلها إلى Futures + Options بلا تنبيه
+COT_URLS = ["https://publicreporting.cftc.gov/resource/72hh-3qpy.json"]   # Disaggregated, Futures only
 GOLD_CODE = "088691"
 LEGACY_URLS = [
     "https://publicreporting.cftc.gov/resource/6dca-aqww.json",   # Legacy, Futures only
-    "https://publicreporting.cftc.gov/resource/jun7-fc8e.json",   # Legacy, Futures + Options
+    "https://publicreporting.cftc.gov/resource/jun7-fc8e.json",   # Legacy, Futures + Options: لسلسلة oi_fo المنفصلة وحدها
 ]
 # 21 ديسمبر 2026 (بطلب Abdu): تمركز المضاربين في عقود مؤشر الدولار، للعرض فقط في تبويب «العوائد والدولار». ليس داخل أي
 # إشارة أو تقدير أو تقرير ذكي حتى يثبت اختبار المختبر أن له قيمة للذهب. CFTC غيّرت اسم السوق في فبراير 2022
@@ -601,14 +599,23 @@ def socrata_gold(urls, limit=170, years=None, code=GOLD_CODE):
     raise RuntimeError("no data — " + " | ".join(errors)[:220])
 
 
+def cot_source(urls):
+    """معرّف مجموعة البيانات في CFTC التي جاءت منها السلسلة."""
+    return urls[0].rsplit("/", 1)[-1].removesuffix(".json")
+
+
 def cot_records(rows, keys):
-    """[[date, v1, v2, ...]] بالعقود، مرتبة تصاعديًا."""
+    """[[date, v1, v2, ...]] بالعقود، مرتبة تصاعديًا. مفتاح None = خانة صفرية مقصودة (Producer بلا spread)؛ العمود الإلزامي
+    الغائب يرفضه المستدعي قبلها. وأحدث تقرير ناقص القيمة = فشل، لا حذف صامت يُظهر التقرير السابق كأنه الأحدث."""
     out = {}
     for r in rows:
         d = str(r.get("report_date_as_yyyy_mm_dd", ""))[:10]
         vals = [num(r.get(k)) if k else 0.0 for k in keys]
         if d and all(v is not None for v in vals):
             out[d] = [d] + [int(v) for v in vals]
+    newest = max((str(r.get("report_date_as_yyyy_mm_dd", ""))[:10] for r in rows), default="")
+    if newest and newest not in out:
+        raise RuntimeError(f"COT: the newest report {newest} came with an empty column")
     return [out[d] for d in sorted(out)]
 
 
@@ -625,11 +632,11 @@ def fetch_cot():
         "ms": find_key(s, ("m_money", "positions", "short")),
         "msp": find_key(s, ("m_money", "positions", "spread")),
     }
-    if not all(k[x] for x in ("sl", "ss", "pl", "ps")):
-        raise RuntimeError(f"COT: fields not found {k}")
+    if not all(k.values()):
+        raise RuntimeError(f"COT: fields not found {[x for x, v in k.items() if not v]}")
     swap = cot_records(rows, [k["sl"], k["ss"], k["sp"]])          # [d, long, short, spread]
     prod = cot_records(rows, [k["pl"], k["ps"], None])
-    mm = cot_records(rows, [k["ml"], k["ms"], k["msp"]]) if k["ml"] and k["ms"] else []
+    mm = cot_records(rows, [k["ml"], k["ms"], k["msp"]])
     if not swap:
         raise RuntimeError("COT: parsed 0 rows")
     to_kg = CONTRACT_OZ * OZ_KG
@@ -641,11 +648,11 @@ def fetch_cot():
                    "prod_long": round(prod[-1][1] * to_kg), "prod_short": round(prod[-1][2] * to_kg)},
     }
     log(f"COT ok: {len(swap)} reports, latest positions {last[0]} (released {cot_release_of(last[0])[0]})")
-    return {"banks": banks, "cot_disagg": {"swap": swap, "prod": prod, "mm": mm}}
+    return {"banks": banks, "cot_disagg": {"swap": swap, "prod": prod, "mm": mm, "source": cot_source(COT_URLS)}}
 
 
 def fetch_cot_legacy():
-    rows = socrata_gold(LEGACY_URLS, limit=3000, years=COT_HISTORY_YEARS)
+    rows = socrata_gold(LEGACY_URLS[:1], limit=3000, years=COT_HISTORY_YEARS)
     s = rows[0]
     k = [
         find_key(s, ("noncomm", "long")),
@@ -657,13 +664,14 @@ def fetch_cot_legacy():
         find_key(s, ("nonrept", "long")),
         find_key(s, ("nonrept", "short")),
     ]
-    if not all(k[:3]):
-        raise RuntimeError(f"COT legacy: fields not found {k[:3]} in {list(s)[:12]}")
+    if not all(k):
+        names = ("noncomm long", "noncomm short", "noncomm spread", "open_interest", "comm long", "comm short", "nonrept long", "nonrept short")
+        raise RuntimeError(f"COT legacy: fields not found {[n for n, v in zip(names, k) if not v]}")
     recs = cot_records(rows, k)     # [d, long, short, spread, oi, comm_l, comm_s, nonrept_l, nonrept_s]
     if not recs:
         raise RuntimeError("COT legacy: parsed 0 rows")
     log(f"COT non-commercial ok: {len(recs)} reports, latest positions {recs[-1][0]}")
-    out = {"noncomm": recs}
+    out = {"noncomm": recs, "noncomm_source": cot_source(LEGACY_URLS)}
     try:
         out["cot_extra"] = legacy_extra(rows)
     except Exception as e:
@@ -3635,17 +3643,49 @@ def _ols(rows):
     return [A[i][k] / A[i][i] for i in range(k)]
 
 
+# بوابة الأهلية (المرحلة 0 من «الرصد المبكر»، بقرار Abdu في 26 ديسمبر 2026). قرار واحد لكل تقدير يحكم أين يصل:
+#   research        : يُحسب ويُحفظ فقط. الصفحة تعرض الرقم الرسمي وسبب الحجب، ولا يصل إلى التقرير الذكي.
+#   display_only    : تفوّق على «لا تغيير» عند الأفق المعروض نفسه: يظهر في الصفحة ونص التقرير، ولا يصل إلى نموذج الحكم.
+#   judge_eligible  : اسمه في JUDGE_ELIGIBLE أيضًا، أي ثبتت قيمته لاتجاه الذهب وأقرّه Abdu. لا أحد اليوم.
+# العتبات ثُبّتت قبل قياس أي سلسلة جديدة، ولا تُعدَّل لتمرير تقدير.
+ELIG_GAIN, ELIG_MIN_N = 0.05, 26
+JUDGE_ELIGIBLE = ()
+
+
+def estimate_score(pairs):
+    """pairs = [(التغير الفعلي، التغير المقدَّر)] عن آخر رقم رسمي، بترتيب الزمن وخارج العيّنة. المنافس «لا تغيير» تقديره صفر.
+    gain = 1 − MAE(النموذج) ÷ MAE(لا تغيير)، للعيّنة كلها ولكل نصف."""
+    mae = lambda p, k: sum(abs(y - k * e) for y, e in p) / len(p) if p else None
+    gain = lambda p: round(1 - mae(p, 1) / mae(p, 0), 3) if p and mae(p, 0) else None
+    h = len(pairs) // 2
+    r = lambda v: None if v is None else round(v, 2)
+    return {"n": len(pairs), "mae": r(mae(pairs, 1)), "mae_no_change": r(mae(pairs, 0)), "gain": gain(pairs),
+            "gain_halves": [gain(pairs[:h]), gain(pairs[h:])]}
+
+
+def eligibility(name, score=None, reason=None):
+    """حالة التقدير وسبب حجبه. بلا قياس صالح: research. reason يمرّره صاحب التقدير حين لا يخص القياس ما يُعرض."""
+    s = score or {}
+    if not reason and s.get("n", 0) < ELIG_MIN_N:
+        reason = "small_sample"
+    if not reason and not ((s.get("gain") or 0) >= ELIG_GAIN and all((g or 0) > 0 for g in s.get("gain_halves") or [0])):
+        reason = "not_better"
+    status = "research" if reason else "judge_eligible" if name in JUDGE_ELIGIBLE else "display_only"
+    return {"status": status, "reason": reason, **({"vs_no_change": s} if s else {})}
+
+
 def _p_below_zero(f, sd):
     return 0.5 * (1 + math.erf((0 - f) / (sd * math.sqrt(2)))) if sd else None
 
 
 def nowcast_real_yield(d):
-    """العائد الحقيقي (FRED DFII10) يصدر متأخرًا 1-2 يوم عمل؛ العائد الاسمي لعشر سنوات (^TNX) لحظي ويتحرك معه
-    بارتباط ~0.9، فنقدّر قيمة اليوم من تغيّر الاسمي منذ آخر قيمة رسمية."""
+    """العائد الحقيقي (FRED DFII10) يصدر متأخرًا 1-2 يوم عمل؛ العائد الاسمي لعشر سنوات (^TNX) يتحرك معه بارتباط ~0.9،
+    فنقدّر آخر جلسة مكتملة من تغيّر الاسمي منذ آخر قيمة رسمية. الجلسات المكتملة وحدها، لأن الدقة تُقاس على إغلاقات.
+    والدقة عند الأفق المعروض نفسه (عدد الجلسات بعد الرسمي)، لا دقة يوم واحد مضروبة في جذر الأيام."""
     ry = dict((d.get("macro") or {}).get("real10") or [])
     if len(ry) < 300:
         return None
-    tnx = yahoo_daily("%5ETNX", dt.date.today() - dt.timedelta(days=800))
+    tnx = {k: v for k, v in yahoo_daily("%5ETNX", dt.date.today() - dt.timedelta(days=800)).items() if _session_done(k)}
     ds = sorted(set(ry) & set(tnx))
     ch = [(ry[b] - ry[a], tnx[b] - tnx[a]) for a, b in zip(ds, ds[1:])]
     if len(ch) < 300:
@@ -3654,33 +3694,30 @@ def nowcast_real_yield(d):
     if not fit:
         return None
     a, b = fit
-    hits = n = 0
-    errs = []
-    for i in range(len(ch) - 250, len(ch)):             # دقة خارج العيّنة: نموذج يُدرَّب على ما قبل كل يوم فقط
-        fw = _ols(ch[max(0, i - 500):i])
-        if not fw:
-            continue
-        f = fw[0] + fw[1] * ch[i][1]
-        errs.append(ch[i][0] - f)
-        if ch[i][0]:
-            n += 1
-            hits += (f > 0) == (ch[i][0] > 0)
     last_off = max(ry)
     later = sorted(x for x in tnx if x > last_off)
+    days = len(later) or 1
+    pairs = []                                           # (الفعلي، المقدَّر) بنقاط الأساس، من يوم k المعروف إلى يوم t الهدف
+    for t in range(len(ds) - 250, len(ds)):              # خارج العيّنة: نموذج يُدرَّب على ما قبل اليوم المعروف فقط
+        k = t - days
+        fw = _ols(ch[max(0, k - 500):k])
+        if fw:
+            pairs.append(((ry[ds[t]] - ry[ds[k]]) * 100, (days * fw[0] + fw[1] * (tnx[ds[t]] - tnx[ds[k]])) * 100))
+    moved = [(y, f) for y, f in pairs if y]
+    sd = statistics.pstdev([y - f for y, f in pairs]) if pairs else None
+    record = {"direction_hit_rate": round(sum((f > 0) == (y > 0) for y, f in moved) / len(moved), 2) if moved else None,
+              "n": len(moved), "error_1sd_bp": round(sd, 1) if sd else None, "horizon_sessions": days}
     if not later:
         return {"official": {"value": ry[last_off], "as_of": last_off}, "nowcast": None,
                 "note": "no newer nominal-yield data than the official real yield"}
     base_t = tnx.get(last_off) or tnx[max(x for x in tnx if x <= last_off)]
-    days = len(later)
     est = ry[last_off] + days * a + b * (tnx[later[-1]] - base_t)
-    sd = statistics.pstdev(errs) if errs else None
     return {"official": {"value": ry[last_off], "as_of": last_off},
             "nowcast": {"value": round(est, 3), "as_of": later[-1], "sessions_ahead": days,
                         "change_since_official_bp": round((est - ry[last_off]) * 100, 1),
-                        "error_1sd_bp": round(sd * 100 * math.sqrt(days), 1) if sd else None},
-            "method": "real-yield change estimated from the live 10-year nominal yield (^TNX)",
-            "track_record_250d": {"direction_hit_rate": round(hits / n, 2) if n else None, "n": n,
-                                  "daily_error_1sd_bp": round(sd * 100, 1) if sd else None}}
+                        "error_1sd_bp": record["error_1sd_bp"]},
+            "method": "real-yield change estimated from the 10-year nominal yield (^TNX), completed sessions only",
+            "track_record_250d": record, "eligibility": eligibility("real_yield", estimate_score(pairs))}
 
 
 def nowcast_cot(d):
@@ -3698,7 +3735,7 @@ def nowcast_cot(d):
     day = dt.date.fromisoformat
     rows = []                                             # (من، إلى، تغير الصافي، تغير السعر %، تغير OI) لكل أسبوع
     for i in range(1, len(mm)):
-        j = cot_week_back(mm, i, 1)
+        j = cot_week_back(mm, i, 1, tol=0)                # 7 أيام بالضبط: 6 أو 8 أيام أفق آخر (المرحلة 0)
         a, b = (mm[j] if j is not None else None), mm[i]
         if a and a[0] in oi_w and b[0] in oi_w and px(a[0]) and px(b[0]):
             rows.append((a[0], b[0], (b[1] - b[2]) - (a[1] - a[2]), (px(b[0]) / px(a[0]) - 1) * 100, oi_w[b[0]] - oi_w[a[0]]))
@@ -3707,8 +3744,8 @@ def nowcast_cot(d):
     def train(upto, years=3):                             # أسابيع انتهت قبل بداية الأسبوع المقدَّر، خلال 3 سنوات
         lo = (day(upto) - dt.timedelta(weeks=52 * years)).isoformat()
         return [r[2:] for r in rows if lo < r[1] <= upto]
-    hits = n = 0
-    errs = []
+    hits = n = price_hits = 0
+    pairs = []
     since = (day(rows[-1][1]) - dt.timedelta(weeks=104)).isoformat()
     for r in rows:                                        # آخر سنتين، خارج العيّنة
         if r[1] <= since:
@@ -3717,20 +3754,23 @@ def nowcast_cot(d):
         if not fw:
             continue
         f = fw[0] + fw[1] * r[3] + fw[2] * r[4]
-        errs.append(r[2] - f)
+        pairs.append((r[2], f))
         n += 1
         hits += (f > 0) == (r[2] > 0)
+        price_hits += (r[3] > 0) == (r[2] > 0)            # المنافس في الاتجاه: «الصناديق تتبع السعر»
     t0 = mm[-1][0]
     nxt = next((rel for rel in COT_RELEASES if cot_positions_of(rel) > t0), None)
     t1 = cot_positions_of(nxt) if nxt else (day(t0) + dt.timedelta(days=7)).isoformat()
     span = (day(t1) - day(t0)).days                       # 2 إلى 5 أيام مع إصدارين أسبوعيًا، و7 قبلها
     fit = _ols(train(t0))
-    sd = statistics.pstdev(errs) if errs else None
+    sd = statistics.pstdev([y - f for y, f in pairs]) if pairs else None
     later = [r for r in od if t0 < r[0] <= t1]
     base = next((r for r in od if r[0] == t0), None)
     last_px_day = max((r[0] for r in daily if t0 < r[0] <= t1), default=None)
     out0 = {"last_cot_week_ending": t0, "last_positions_date": t0, "last_release_date": cot_release_of(t0, d.get("cot_releases"))[0],
-            "next_cot_week_ending": t1, "next_positions_date": t1, "next_release_date": nxt, "horizon_days": span}
+            "next_cot_week_ending": t1, "next_positions_date": t1, "next_release_date": nxt, "horizon_days": span,
+            # السجل أسبوعي: لا يصف فترة أقصر (إصداران أسبوعيًا)، ولا يُنقل إليها
+            "eligibility": eligibility("cot_managed_money", estimate_score(pairs), None if span == 7 else "horizon")}
     if not fit or not last_px_day:
         return {**out0, "nowcast": None, "note": "no price data since the last COT positions date yet"}
     dp = (px(last_px_day) / px(t0) - 1) * 100
@@ -3755,6 +3795,7 @@ def nowcast_cot(d):
                        "positions date to the next one in the CFTC schedule with the weekly intercept scaled to its days. "
                        "The stated error is the weekly out-of-sample error: conservative for a 2-5 day horizon"),
             "track_record_104w": {"direction_hit_rate": round(hits / n, 2) if n else None, "n": n,
+                                  "price_rule_hit_rate": round(price_hits / n, 2) if n else None,
                                   "error_1sd_contracts": int(round(sd)) if sd else None}}
 
 
@@ -3853,6 +3894,7 @@ def nowcast_wgc_etf(d):
             row[f"{k}_p_outflow"] = round(_p_below_zero(v, err), 2) if err else None
         est.append(row)
     return {"last_wgc_month": last_m, "estimates": est,
+            "eligibility": eligibility("wgc_global_etf_flows", reason="in_sample"),
             "method": "WGC monthly flow regressed on same-month US GLD+GLDM flow in US$",
             "track_record": {k: {"months": n, "direction_agreement": f"{hits}/{n}", "error_1sd_usd_bn": round(err, 1)}
                              for k, (f, err, hits, n) in fits.items()},
@@ -3861,16 +3903,20 @@ def nowcast_wgc_etf(d):
 
 def nowcast_pack(d):
     """التقديرات المبكرة للتقارير المتأخرة: تُحسب لحظة كتابة التقرير وتُرسل إلى النموذج فقط، ولا تُحفظ في أي ملف.
-    دقة كل تقدير تُعاد حسابها في كل تقرير على أحدث البيانات (خارج العيّنة)، فتتصحح الثقة بها تلقائيًا."""
+    دقة كل تقدير تُعاد حسابها في كل تقرير على أحدث البيانات (خارج العيّنة)، فتتصحح الثقة بها تلقائيًا.
+    مغلقة افتراضيًا (المرحلة 0): لا يدخلها تقدير إلا إن كان اسمه في JUDGE_ELIGIBLE واجتاز البوابة الآن. منع النموذج من
+    اقتباس التقدير لا يمنع تأثره به. المعدل التاريخي للبنوك المركزية ليس تقديرًا فيبقى."""
     out = {"note": ("PRIVATE estimates of reports that are not out yet. Treat them as estimates with the stated error, "
                     "never as official numbers; when the official figure exists, it wins. Do not name this model or quote "
                     "its estimates, probabilities or accuracy in the report; say it in plain words (e.g. 'early signs point "
                     "to more Managed Money selling in the next COT report'). Facts you find by search can be cited normally.")}
     for key, fn in (("real_yield", nowcast_real_yield), ("cot_managed_money", nowcast_cot),
                     ("central_banks", nowcast_central_banks), ("wgc_global_etf_flows", nowcast_wgc_etf)):
+        if key != "central_banks" and key not in JUDGE_ELIGIBLE:
+            continue
         try:
             r = fn(d)
-            if r:
+            if r and (key == "central_banks" or (r.get("eligibility") or {}).get("status") == "judge_eligible"):
                 out[key] = r
         except Exception as e:
             log(f"nowcast {key} FAILED:", _err(e))
@@ -3904,16 +3950,16 @@ def estimates_pack(d):
     if ry:
         tr, nc = ry.get("track_record_250d") or {}, ry.get("nowcast")
         out["nowcasts"]["real_yield"] = {
-            "kind": "estimate", "official": ry.get("official"),
+            "kind": "estimate", **(ry.get("eligibility") or {}), "official": ry.get("official"),
             "estimate": ({k: nc.get(k) for k in ("value", "as_of", "sessions_ahead", "change_since_official_bp", "error_1sd_bp")}
                          if nc else None),
             "accuracy": {"direction_hit_rate": tr.get("direction_hit_rate"), "n": tr.get("n"),
-                         "window": "250d", "out_of_sample": True, "error_1sd": tr.get("daily_error_1sd_bp"), "unit": "bp"}}
+                         "window": "250d", "out_of_sample": True, "error_1sd": tr.get("error_1sd_bp"), "unit": "bp"}}
     cot = safe(nowcast_cot)
     if cot:
         tr, nc = cot.get("track_record_104w") or {}, cot.get("nowcast")
         out["nowcasts"]["cot_managed_money"] = {
-            "kind": "estimate",
+            "kind": "estimate", **(cot.get("eligibility") or {}),
             "official": {"as_of": cot.get("last_cot_week_ending"), "value": cot.get("managed_money_net_last"),
                          "released": cot.get("last_release_date")},
             "estimate": ({"as_of": cot.get("next_cot_week_ending"), "value": nc.get("net_estimate"),
@@ -3922,14 +3968,14 @@ def estimates_pack(d):
                           "data_through": (cot.get("inputs") or {}).get("price_through"), "release": cot.get("next_release_date"),
                           "horizon_days": cot.get("horizon_days")} if nc else None),
             "accuracy": {"direction_hit_rate": tr.get("direction_hit_rate"), "n": tr.get("n"),
-                         "window": "104w", "out_of_sample": True, "error_1sd": tr.get("error_1sd_contracts"), "unit": "contracts"}}
+                         "price_rule_hit_rate": tr.get("price_rule_hit_rate"), "window": "104w", "out_of_sample": True, "error_1sd": tr.get("error_1sd_contracts"), "unit": "contracts"}}
     wgc = safe(nowcast_wgc_etf)
     if wgc:
         g = (wgc.get("track_record") or {}).get("global") or {}
         agree = str(g.get("direction_agreement") or "")
         hits, n = (int(x) for x in agree.split("/")) if "/" in agree else (None, None)
         out["nowcasts"]["wgc_global_etf_flows"] = {
-            "kind": "estimate", "official": {"as_of": wgc.get("last_wgc_month")},
+            "kind": "estimate", **(wgc.get("eligibility") or {}), "official": {"as_of": wgc.get("last_wgc_month")},
             "estimates": [{"month": e.get("month"), "value": e.get("global_flow_usd_bn_estimate"),
                            "error_1sd": e.get("global_error_1sd_usd_bn"), "p_outflow": e.get("global_p_outflow"),
                            "month_complete": e.get("month_complete"), "data_through": e.get("us_funds_through")}
@@ -4731,7 +4777,7 @@ def ai_pipeline_report(data, prev, new_major):
     prev_latest = (prev.get("ai") or {}).get("latest") or {}
     page, lab, st = AP.run(report_digest(data), load(PRICES_OUT, {}).get("daily") or [], now.date(), call, AI_MODEL,
                            _owner_prompt(), prev=prev_latest.get("state") if prev_latest.get("page") else None,
-                           max_searches=AI_SEARCHES, now_utc=now)
+                           max_searches=AI_SEARCHES, now_utc=now, estimates=data.get("estimates"))
     model = AI_MODEL
     queries, sources = [], []
     for r in served:                                  # من كتب فعلًا (fallback)، وما بحث عنه
@@ -5243,7 +5289,7 @@ SECTIONS = {
     "price": (fetch_prices, ()),
     "imf": (fetch_imf, ("countries", "central_banks")),
     "cot": (fetch_cot, ("banks", "cot_disagg")),
-    "cot_legacy": (fetch_cot_legacy, ("noncomm", "cot_extra", "oi_fo")),
+    "cot_legacy": (fetch_cot_legacy, ("noncomm", "noncomm_source", "cot_extra", "oi_fo")),
     "cot_usd": (fetch_cot_usd, ("usd_cot",)),
     "deliveries": (fetch_deliveries, ()),
     "comex": (fetch_comex, ()),
@@ -5404,13 +5450,15 @@ def main():
             st.update(ok=True, last_ok=now, error=None)
             after = latest_of(name, data)
             if after and after != before:
-                st["new"] = now
+                # لحظة جاهزية التقرير بعد الجلب والفحص، لا لحظة بدء التشغيل: ما وصل بعد وقت القطع لا يُنسب إلى ما قبله
+                seen = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+                st["new"] = seen
                 st["latest"] = after
                 log(f"{name}: NEW report {after} (previous {before})")
                 if name == "cot":                                   # تاريخ إصدار كل تاريخ مراكز جديد وأساسه (الجدول أو خارجه)
                     cot_label_new(data, before, dt.datetime.fromisoformat(now))
                 if before is not None:                              # أول تشغيل لا يعرف لحظة النشر الحقيقية
-                    releases.setdefault(name, {})[after] = now      # اللحظة التي رُصد فيها التقرير الجديد
+                    releases.setdefault(name, {})[after] = seen     # اللحظة التي رُصد فيها التقرير الجديد
                     if name in MAJOR:
                         new_major[name] = after
         except Exception as e:

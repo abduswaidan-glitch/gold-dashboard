@@ -165,6 +165,64 @@ check(mm[-1][0] == "2026-12-16" and mm[-1][1] - mm[-1][2] == 106910 and out["ban
 check("report_date_as_yyyy_mm_dd >=" in seen.get("$where", "") and int(seen.get("$limit", 0)) >= 1500,
       f"history depth by time (14 years), not 700 rows that twice-weekly reports would halve ({seen.get('$where')})")
 
+# ------------------------------------------------------------------ 3 مكرر) قفل المصدر والأعمدة الإلزامية (المرحلة 0، 26 ديسمبر 2026)
+def _cot_rows(kind, **last):
+    """أسبوعان بأعمدة CFTC الحقيقية. last يغيّر أحدث صف؛ القيمة None تحذف الحقل كما يفعل Socrata مع الفارغ."""
+    dis = {"swap_positions_long_all": 5, "swap__positions_short_all": 4, "swap__positions_spread_all": 1, "prod_merc_positions_long": 3,
+           "prod_merc_positions_short": 9, "m_money_positions_long_all": 8, "m_money_positions_short_all": 2, "m_money_positions_spread": 1}
+    leg = {"noncomm_positions_long_all": 8, "noncomm_positions_short_all": 2, "noncomm_postions_spread_all": 1, "open_interest_all": 50,
+           "comm_positions_long_all": 7, "comm_positions_short_all": 9, "nonrept_positions_long_all": 1, "nonrept_positions_short_all": 1}
+    rows = [{"report_date_as_yyyy_mm_dd": d + "T00:00:00.000", **{k: str(v) for k, v in (dis if kind == "dis" else leg).items()}}
+            for d in ("2026-12-16", "2026-12-14")]
+    for k, v in last.items():
+        if v is None:
+            rows[0].pop(k)
+        else:
+            rows[0][k] = v
+    return rows
+
+
+def _serve(answers):
+    asked = []
+    def g(url, params=None, **k):
+        asked.append(url.rsplit("/", 1)[-1])
+        a = answers.get(asked[-1])
+        if a is None:
+            raise RuntimeError("HTTP 503")
+        return Resp(a)
+    F.get = g
+    return asked
+
+
+def _raises(fn):
+    try:
+        fn()
+    except Exception as e:      # noqa: BLE001
+        return str(e) or repr(e)
+    return ""
+
+
+asked = _serve({"kh3c-gbw2.json": _cot_rows("dis")})
+err = _raises(F.fetch_cot)
+check(err and asked == ["72hh-3qpy.json"], f"source lock: Futures-only down -> the fetch fails, Futures+Options is never asked ({asked}, {err[:60]})")
+asked = _serve({"jun7-fc8e.json": _cot_rows("leg")})
+err = _raises(F.fetch_cot_legacy)
+check(err and asked == ["6dca-aqww.json"], f"source lock: same for the Legacy report ({asked})")
+_serve({"72hh-3qpy.json": _cot_rows("dis"), "6dca-aqww.json": _cot_rows("leg"), "jun7-fc8e.json": _cot_rows("leg", open_interest_all="77")})
+a, b = F.fetch_cot(), F.fetch_cot_legacy()
+check(a["cot_disagg"]["source"] == "72hh-3qpy" and b["noncomm_source"] == "6dca-aqww" and b["noncomm"][-1][4] == 50 and b["oi_fo"][-1][1] == 77,
+      "source id stored with each series; Futures+Options open interest stays a separate, deliberate series")
+no_oi = [{k: v for k, v in r.items() if k != "open_interest_all"} for r in _cot_rows("leg")]
+_serve({"6dca-aqww.json": no_oi})
+check("open_interest" in _raises(F.fetch_cot_legacy), "columns: open interest gone from every row -> clear failure, not zeros")
+_serve({"6dca-aqww.json": _cot_rows("leg", open_interest_all=None)})
+check(_raises(F.fetch_cot_legacy), "columns: open interest empty in the newest report only -> failure, the report is not dropped silently")
+_serve({"6dca-aqww.json": _cot_rows("leg", nonrept_positions_long_all="0"), "jun7-fc8e.json": _cot_rows("leg")})
+z = F.fetch_cot_legacy()["noncomm"][-1]
+check(z[0] == "2026-12-16" and z[7] == 0, "columns: an explicit zero is a value and the report stays")
+_serve({"72hh-3qpy.json": [{k: v for k, v in r.items() if k != "m_money_positions_spread"} for r in _cot_rows("dis")]})
+check("msp" in _raises(F.fetch_cot), "columns: a missing Managed Money column fails with its name")
+
 # ------------------------------------------------------------------ 4) المقارنة الأسبوعية
 recs = [["2026-11-24", 0, 0, 0], ["2026-12-01", 0, 0, 0], ["2026-12-08", 124338, 25487, 0], ["2026-12-14", 132002, 24373, 0],
         ["2026-12-16", 131231, 24321, 0], ["2026-12-21", 0, 0, 0], ["2026-12-28", 0, 0, 0], ["2026-12-30", 0, 0, 0]]
