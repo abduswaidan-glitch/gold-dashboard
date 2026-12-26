@@ -884,6 +884,12 @@ const lsExtra = q => `<div><span>${'تغير Long'}</span><b class="up">${sCT(q.
 const R = {};
 const cName = code => `${flag(code)}<bdi>${esc(nameOf(code))}</bdi>`;
 
+/* China straight from SAFE (phase 3a of the early-signals plan): the months SAFE has published and IMF does not carry yet.
+   They are shown in China's own chart only. IMF's series, the country tables and the world total stay IMF's, so nothing is counted twice. */
+function chinaSafe(){
+  const s = (DATA.china_safe || {}).series, c = (DATA.countries || {}).CHN;
+  return s && c && c.length ? s.filter(r => r[0] > last(c)[0]) : [];
+}
 function countryChanges(period){
   const days = PERIODS[period].days;
   return Object.entries(DATA.countries || {}).map(([code, s]) => ({code, s, c: change(s, days)})).filter(r => r.c && r.c.d !== 0);
@@ -916,10 +922,13 @@ R.countries = () => {
     ['شهري', 'تأخير نحو 50 يومًا', `${entries.length} ${'دولة'}`, seenChip('imf', latest), `${'التحديث القادم'}: ${'مستمر خلال الشهر، ويُفحص مرتين يوميًا'}`], 'imf', fresh(monthEnd(latest), 80));
   h += about(id, ABOUT.countries());
   if (!entries.length) return h + noData();
+  const safe = chinaSafe();
+  if (safe.length) h += `<p class="sub">${'الصين'}: ${safe.map(r => fMonth.format(toDate(r[0]))).join('، ')} ${'رقم رسمي من هيئة النقد الأجنبي الصينية (SAFE) مباشرة، قبل وصوله عبر IMF، ويظهر في مخطط الصين وحده'}${seenChip('safe', last(safe)[0]) ? ` · ${seenChip('safe', last(safe)[0])}` : ''}. ${'جداول الدول والإجمالي العالمي من IMF.'}</p>`;
+  h += sourceWarn('safe');
 
   const codes = entries.map(([c]) => c).sort((a, b) => nameOf(a).localeCompare(nameOf(b), state.lang));
   if (!state.country || !DATA.countries[state.country]) state.country = DATA.countries.CHN ? 'CHN' : codes[0];
-  const cs = DATA.countries[state.country], cb = (DATA.central_banks || {}).series || [];
+  const cs = state.country === 'CHN' ? DATA.countries.CHN.concat(safe) : DATA.countries[state.country], cb = (DATA.central_banks || {}).series || [];
   h += `<div class="picker"><label for="country-pick">${flag(state.country)}${'الدولة'}</label><select id="country-pick" data-act="country">${codes.map(c =>
     `<option value="${c}" ${c === state.country ? 'selected' : ''}>${esc(nameOf(c))}</option>`).join('')}</select></div>`;
   h += reportView('c-' + state.country, `${cName(state.country)}: ${'آخر 20 شهرًا'}`, flowModel(cs), kgCfg({

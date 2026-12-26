@@ -64,5 +64,13 @@ check('weekend: ?weekend=0 switches it off', paused(LAST, '2026-12-26T11:00:00Z'
 ctx.location.search = '?weekend=1';
 check('weekend: ?weekend=1 forces it', paused(LAST, '2026-12-23T11:00:00Z') === true);
 
+// الصين من SAFE: الأشهر الأحدث من آخر شهر في IMF فقط، وسلسلة IMF نفسها لا تُمس
+vm.runInContext('var last = a => a[a.length - 1]; var DATA;\n' + grab('chinaSafe'), ctx);
+const safe = (imf, s) => run(`DATA = {countries: {CHN: ${JSON.stringify(imf)}}, china_safe: {series: ${JSON.stringify(s)}}}; JSON.stringify([chinaSafe(), DATA.countries.CHN.length])`);
+const S3 = [['2026-09-01', 2409], ['2026-10-01', 2435], ['2026-11-01', 2455]];
+check('SAFE: only the month IMF does not have yet is returned, and IMF\'s series is left as it is', safe(S3.slice(0, 2), S3) === JSON.stringify([[S3[2]], 2]), safe(S3.slice(0, 2), S3));
+check('SAFE: once IMF has the month, nothing is added', safe([['2026-10-01', 2435], ['2026-11-01', 2456]], S3) === '[[],2]');
+check('SAFE: no SAFE data or no Chinese series gives nothing', run(`DATA = {countries: {}}; JSON.stringify(chinaSafe())`) === '[]' && run(`DATA = {countries: {CHN: [['2026-10-01', 1]]}}; JSON.stringify(chinaSafe())`) === '[]');
+
 console.log(`\n${fails} failure(s)`);
 process.exit(fails ? 1 : 0);
