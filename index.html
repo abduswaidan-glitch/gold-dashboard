@@ -2284,8 +2284,90 @@ function renderFab(){
 document.addEventListener('click', e => { if (e.target.closest('#fab')) copyDigest(); });
 
 /* ================= shell ================= */
+/* ================= early-signals tab (phase 2 of the early-signals plan) =================
+   One place for what the earlier phases built: the source clock, the gated estimate cards and the live hit log.
+   Reads DATA (data.json) only and makes no request of its own. */
+const CLK_NAME = {price: 'السعر', imf: 'البنوك المركزية (IMF)', safe: 'احتياطي الصين (SAFE)', cot: 'COT', cot_legacy: 'COT Legacy', cot_usd: 'COT الدولار',
+  deliveries: 'تسليمات COMEX', comex: 'مخزون COMEX', etf: 'صناديق ETF', etf2: 'صناديق ETF (البقية)', physical: 'السوق الفعلي', f13: '13F المجمّع',
+  f13_early: '13F المبكر', wgc: 'WGC', macro: 'العوائد والدولار', gex: 'GEX', oi_daily: 'Open Interest اليومي', vp: 'Volume Profile',
+  calendar: 'التقويم', estimates: 'التقديرات', ai: 'التقرير الذكي', news: 'الأخبار'};
+const CLK_CAD = {live: 'لحظي', daily: 'يومي', twice_weekly: 'مرتان أسبوعيًا', monthly: 'شهري', quarterly: 'ربعي'};
+const CLK_STATE = {ok: ['في موعده', 'ok'], overdue: ['متأخر', 'stale'], failing: ['الجلب يفشل', 'stale'], bad: ['مرفوضة بالفحص', 'stale']};
+const CLK_WHY = {fetch: 'تعذّر الجلب في آخر محاولة، والمعروض آخر قراءة ناجحة', data_check: 'وصلت بيانات رفضها فحص السلامة، فبقيت القراءة السابقة',
+  release_missed: 'فات موعد إصدار في جدول CFTC', older_than_usual: 'القراءة أقدم من المعتاد لهذا المصدر'};
+/* age in days now, by the fetcher's rule: a month is aged from its last day */
+function clkAge(latest, cad){
+  if (!latest) return null;
+  const s = String(latest);
+  return Math.floor((Date.now() - toDate(s.length === 7 || cad === 'monthly' ? monthEnd(s.slice(0, 7) + '-01') : s.slice(0, 10))) / 864e5);
+}
+function clkLeft(r, age){
+  if (r.next_expected) return `${'الإصدار القادم'} ${untilText(Date.parse(r.next_expected))}`;
+  if (r.max_age_days == null || age == null) return '—';
+  const left = r.max_age_days - age;
+  return left >= 0 ? `${'بقي'} ${daysAr(left)} ${'على حد التأخر'}` : `${'تجاوز حد التأخر بـ'}${daysAr(-left, true)}`;
+}
+function earlyClock(){
+  const C = DATA.source_clock;
+  if (!C) return `<p class="empty">${'ساعة المصادر تُكتب مع أول تحديث للبيانات بعد إضافتها.'}</p>`;
+  const rows = Object.entries(C).map(([k, r]) => ({k, r, age: clkAge(r.latest, r.cadence)})).sort((a, b) => (a.r.state === 'ok') - (b.r.state === 'ok'));
+  const per = r => !r.latest ? '—' : r.cadence === 'monthly' ? fMonth.format(toDate(String(r.latest).slice(0, 7) + '-01')) : fDay.format(toDate(String(r.latest).slice(0, 10)));
+  return `<div class="tablebox"><table data-hm="5"><thead><tr><th>${'المصدر'}</th><th>${'الحالة وسببها'}</th><th>${'آخر فترة'}</th><th class="n">${'عمرها'}</th><th>${'العدّ التنازلي'}</th><th>${'الإيقاع'}</th></tr></thead><tbody>${
+    rows.map(({k, r, age}) => { const [l0, cls] = CLK_STATE[r.state] || [esc(r.state || '—'), 'stale'];
+      const label = r.state === 'ok' && r.max_age_days == null && !r.next_expected ? 'الجلب ناجح' : l0;   // no schedule to be on time for
+      return `<tr><td>${CLK_NAME[k] || `<bdi>${esc(k)}</bdi>`}</td>
+        <td><span class="fresh ${cls}">${label}</span>${r.why ? `<div class="sub">${CLK_WHY[r.why] || esc(r.why)}</div>` : ''}</td>
+        <td>${per(r)}${r.first_seen ? `<div class="sub">${'رُصد'} ${fDay.format(new Date(r.first_seen))}</div>` : ''}</td>
+        <td class="n">${age == null || age < 0 ? '—' : daysAr(age)}</td><td>${clkLeft(r, age)}</td><td>${CLK_CAD[r.cadence] || '—'}</td></tr>`; }).join('')}</tbody></table></div>
+  <p class="sub muted"><span class="fresh ok">${'في موعده'}</span> ${'الجلب ناجح والقراءة ضمن عمرها المعتاد.'} <span class="fresh stale">${'متأخر'}</span> ${'الجلب ناجح لكن المصدر نفسه لم ينشر جديدًا في موعده.'}
+    <span class="fresh stale">${'الجلب يفشل'}</span> ${'تعذّر الوصول إلى المصدر، والمعروض آخر قراءة ناجحة.'} <span class="fresh stale">${'مرفوضة بالفحص'}</span> ${'وصلت بيانات لم تجتز فحص السلامة فلم تُعتمد.'}
+    <span class="fresh ok">${'الجلب ناجح'}</span> ${'مصدر بلا موعد نشر معروف ولا حد عمر، فلا يُحكم عليه إلا بنجاح جلبه؛ والعدّ التنازلي عنده «—».'}
+    ${'العمر محسوب الآن من تاريخ آخر فترة (الشهر من آخر يوم فيه). الحالة كما سجّلها آخر تحديث للبيانات.'}</p>`;
+}
+const EST_SER = {
+  real_yield: {n: 'العائد الحقيقي 10 سنوات', val: v => nf2.format(v) + '%', err: v => nf1.format(v * 100) + ' bp'},
+  cot_managed_money: {n: 'Managed Money في COT', val: v => nf0.format(v), err: v => nf0.format(v)},
+  wgc_global_etf_flows: {n: 'تدفقات صناديق الذهب العالمية', val: v => '$' + nf1.format(v) + 'bn', err: v => '$' + nf1.format(v) + 'bn'},
+};
+const estHz = h => { const m = /^(\d+)([sdm])$/.exec(h || ''); return m ? `${{s: 'جلسات', d: 'أيام', m: 'أشهر'}[m[2]]}: ${bd(m[1])}` : '—'; };
+const estSigned = (f, v) => v == null ? '—' : bd(sg(v) + f(Math.abs(v)));
+/* the live record of one series: how many forecasts were scored against the official figure, and how they did */
+function estRec(k){
+  const rec = (DATA.estimate_record || {})[k], S = EST_SER[k];
+  if (!rec || !S || !Object.keys(rec).length) return `<p class="sub est-rec">${'السجل الحي'}: ${'لا تقييمات بعد. يبدأ مع أول رقم رسمي يصدر بعد تقدير مسجَّل.'}</p>`;
+  return Object.entries(rec).map(([h, s]) => `<p class="sub est-rec">${'السجل الحي'} (${'الأفق'} ${estHz(h)}): ${'عدد التقييمات'} ${bd(s.n)}، ${'متوسط الخطأ'} ${bd(S.err(s.mae))}${
+    s.mae_no_change == null ? '' : ` ${'مقابل'} ${bd(S.err(s.mae_no_change))} ${'لافتراض «لا تغيير»'}`}${s.direction_n ? `، ${'أصاب الاتجاه'} ${bd(s.direction_hits + ' / ' + s.direction_n)}` : ''}.</p>`).join('');
+}
+/* last scored forecasts against the official figures. While a series' estimate is withheld, so are its past figures here:
+   official minus error is the estimate itself. What stays: the official figure, the surprise and the direction. */
+function earlyHits(){
+  const rec = DATA.estimate_record || {}, N = EST().nowcasts || {};
+  const rows = Object.keys(EST_SER).filter(k => rec[k]).flatMap(k => Object.entries(rec[k]).flatMap(([h, s]) => (s.last || []).slice().reverse().map(x => ({k, h, x}))));
+  if (!rows.length) return `<p class="empty">${'لا تقييمات بعد. يُسجَّل كل تقدير وقت صدوره، ويُحاسَب مرة واحدة حين يصدر رقمه الرسمي.'}</p>`;
+  return `<div class="tablebox"><table data-hm="1"><thead><tr><th>${'السلسلة'}</th><th>${'الأفق'}</th><th>${'الهدف'}</th><th class="n">${'الرسمي'}</th><th class="n">${'التقدير'}</th><th class="n">${'الخطأ'}</th><th class="n">${'المفاجأة'}</th><th>${'الاتجاه'}</th></tr></thead><tbody>${
+    rows.map(({k, h, x}) => { const S = EST_SER[k], open = estShown(N[k] || {}), big = x.surprise != null && Math.abs(x.surprise) >= 2;
+      return `<tr><td>${S.n}</td><td>${estHz(h)}</td><td>${estDay(x.target)}</td><td class="n">${x.actual == null ? '—' : bd(S.val(x.actual))}</td>
+        <td class="n">${!open ? 'محجوب' : x.actual == null || x.error == null ? '—' : bd(S.val(x.actual - x.error))}</td><td class="n">${!open ? 'محجوب' : estSigned(S.err, x.error)}</td>
+        <td class="n${big ? ' down' : ''}">${x.surprise == null ? '—' : bd(sg(x.surprise) + nf1.format(Math.abs(x.surprise)) + 'σ')}</td>
+        <td>${x.direction_ok == null ? '—' : x.direction_ok ? 'أصاب' : 'أخطأ'}</td></tr>`; }).join('')}</tbody></table></div>
+  <p class="sub muted">${'الخطأ = الرسمي − التقدير. المفاجأة = الخطأ مقسومًا على الخطأ المعتاد للتقدير (1σ): قرب الصفر متوقع، وما بلغ 2σ فأكثر (بالأحمر) غير معتاد.'}
+    ${'الاتجاه: هل تحرك الرسمي عن آخر رقم قبله في الجهة التي قالها التقدير. «محجوب»: تقدير لم يجتز اختباره بعد، فلا يُعرض رقمه هنا ولا في بطاقته. يُحاسَب آخر تقدير سُجّل قبل صدور الرسمي، مرة واحدة.'}</p>`;
+}
+R.early = () => {
+  const stamp = DATA.data_utc || DATA.generated_utc;
+  let h = head('الرصد المبكر', 'ما وصل من البيانات وما تأخر، وما نقدّره قبل صدوره الرسمي، وكم أصاب تقديرنا حين صدر.', [stamp ? `${'البيانات حتى'} ${fStamp.format(new Date(stamp))}` : '']);
+  h += `<h4 class="layer">${'ساعة المصادر'}</h4>${earlyClock()}`;
+  h += `<h4 class="layer">${'الآن: آخر رقم رسمي والتقدير'}</h4>${estRealYield()}${estRec('real_yield')}${estCot()}${estRec('cot_managed_money')}${estWgc()}${estRec('wgc_global_etf_flows')}${estCb()}
+    <p class="sub muted">${estTag('estimate')} ${'رقم محسوب قبل صدور الرسمي. يُعرض فقط إن تفوّق خارج العينة على افتراض «لا تغيير»، وإلا يُكتب أنه قيد القياس بلا رقم.'}
+      ${estTag('base_rate')} ${'وصف لما حدث في الماضي، لا توقع للشهر القادم.'} ${'«الرسمي» هو آخر رقم نشرته الجهة نفسها، وبجانبه تاريخه وعمره.'}</p>`;
+  h += `<h4 class="layer">${'سجل الإصابة'} <small class="muted">${'آخر التقديرات مقابل الأرقام الرسمية'}</small></h4>${earlyHits()}`;
+  h += `<h4 class="layer">${'رصد مبكر في تبويبات أخرى'}</h4><p class="sub"><a href="#countries">${'احتياطي الصين من SAFE قبل IMF'}</a> (${'الدول'}) ·
+    <a href="#comex">${'ضغط التسليم في COMEX'}</a> (COMEX) · <a href="#f13">${'إفصاحات 13F قبل الملف المجمّع'}</a> (${'المؤسسات'}) · <a href="#cb">${'تغطية بيانات البنوك المركزية'}</a> (${'البنوك المركزية'})</p>`;
+  return h;
+};
+
 const TABS = () => [
-  ['ai', 'ملخص تقرير AI'], ['news', 'أخبار لحظية'], ['macro', 'العوائد والدولار'], ['gex', 'GEX (GLD)'], ['countries', 'الدول'], ['cb', 'البنوك المركزية'], ['banks', 'البنوك التجارية'],
+  ['ai', 'ملخص تقرير AI'], ['news', 'أخبار لحظية'], ['early', 'الرصد المبكر'], ['macro', 'العوائد والدولار'], ['gex', 'GEX (GLD)'], ['countries', 'الدول'], ['cb', 'البنوك المركزية'], ['banks', 'البنوك التجارية'],
   ['noncomm', 'COT Non-Commercial'], ['signals', 'مؤشر COT'], ['f13', 'المؤسسات (13F)'],
   ['comex', 'COMEX'], ['etf', 'صناديق ETF'], ['physical', 'السوق الفعلي'],
 ];

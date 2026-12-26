@@ -72,5 +72,24 @@ check('SAFE: only the month IMF does not have yet is returned, and IMF\'s series
 check('SAFE: once IMF has the month, nothing is added', safe([['2026-10-01', 2435], ['2026-11-01', 2456]], S3) === '[[],2]');
 check('SAFE: no SAFE data or no Chinese series gives nothing', run(`DATA = {countries: {}}; JSON.stringify(chinaSafe())`) === '[]' && run(`DATA = {countries: {CHN: [['2026-10-01', 1]]}}; JSON.stringify(chinaSafe())`) === '[]');
 
+// تبويب «الرصد المبكر» (المرحلة 2): عمر آخر فترة والعدّ التنازلي في ساعة المصادر
+vm.runInContext(['clkAge', 'clkLeft'].map(grab).join('\n'), ctx);
+at('2026-12-26T12:00:00Z');
+check('clock: a month is aged from its last day, whether written 2026-11 or 2026-11-01 in a monthly source',
+  run(`[clkAge('2026-11', 'monthly'), clkAge('2026-11-01', 'monthly'), clkAge('2026-11-01', 'daily'), clkAge('2026-12-24', 'daily'), clkAge(null, 'daily')]`).join() === '26,26,55,2,',
+  run(`[clkAge('2026-11', 'monthly'), clkAge('2026-11-01', 'monthly'), clkAge('2026-11-01', 'daily'), clkAge('2026-12-24', 'daily'), clkAge(null, 'daily')]`));
+check('clock: a source with a release schedule counts down to the release', run(`clkLeft({next_expected: '2026-12-30T20:30:00+00:00', max_age_days: null}, 5)`) === 'الإصدار القادم بعد 4 أيام و8 ساعات',
+  run(`clkLeft({next_expected: '2026-12-30T20:30:00+00:00', max_age_days: null}, 5)`));
+check('clock: otherwise it counts down to the age limit', run(`clkLeft({max_age_days: 6}, 2)`) === 'بقي 4 أيام على حد التأخر' && run(`clkLeft({max_age_days: 6}, 6)`) === 'بقي أقل من يوم على حد التأخر',
+  run(`clkLeft({max_age_days: 6}, 2)`));
+check('clock: past the limit says by how much', run(`clkLeft({max_age_days: 6}, 8)`) === 'تجاوز حد التأخر بـيومين', run(`clkLeft({max_age_days: 6}, 8)`));
+check('clock: no schedule and no limit, no countdown', run(`clkLeft({max_age_days: null}, 3)`) === '—' && run(`clkLeft({max_age_days: 6}, null)`) === '—');
+// المعيار م2-1 وم2-2 على نص الصفحة: التبويب الجديد لا يطلب شيئًا ولا يقرأ رقم التقدير إلا عبر بطاقات البوابة
+const early = html.slice(html.indexOf('early-signals tab (phase 2'), html.indexOf('const TABS = () => ['));
+check('early tab: found', early.length > 2000);
+check('early tab: makes no request and reads no status file', !/fetch\(|XMLHttpRequest|STATUS\b|PRICES\b/.test(early));
+check('early tab: never reads an estimate value itself; only the gated cards do', !/\.estimate\b|\.estimates\b(?!\s*\|\|)|\.value\b/.test(early.replace(/DATA\.estimates/g, '')));
+check('early tab: a withheld series hides the estimate and the error in the hit log', /!open \? 'محجوب'[^]*!open \? 'محجوب'/.test(early));
+
 console.log(`\n${fails} failure(s)`);
 process.exit(fails ? 1 : 0);
