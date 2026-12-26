@@ -21,6 +21,9 @@ from urllib.parse import urlparse
 
 HORIZON_DAYS, BAND = 14, 0.02          # تعريف سؤال التوقع نفسه (OUTLOOK_DAYS وOUTLOOK_BAND في fetch_gold.py)، لا يُغيَّر هنا
 HIDDEN = ("hidden_correlations", "hidden_nowcasts")
+# سياسة ما يصل إلى الحكم، وتدخل البصمة: تُغيَّر مع كل تغيير في أهلية البيانات أو تحويلها كي لا يختلط سجلان
+INPUT_POLICY = "2026-12-26: an estimate reaches the judge only when judge_eligible; none is"
+SHOWN = ("display_only", "judge_eligible")      # حالات التقدير التي تسمح بعرض رقمه (eligibility في fetch_gold.py)
 JUDGE_ONLY = ("your_track_record",)    # يراه الحكم، ولا يدخل جدول الصفحة
 NOWCAST_SECTIONS = {"cot_contracts": "cot_managed_money", "central_banks": "central_banks",
                     "global_gold_etfs_wgc_latest_month": "wgc_global_etf_flows", "fed_and_inflation": "cpi"}
@@ -125,8 +128,8 @@ WRITER_SCHEMA = {
 
 def pipeline_fingerprint(model, owner_prompt="", writer=AI_WRITER):
     """بصمة الإعداد كله (القسم 7: أي تعديل بعد التفعيل يعيد العدّاد): تعليمات الحكم ومخططه، ونموذج الحكم، ووضع الكاتب
-    وتعليماته ونموذجه، ونص fable.md كما يُرسل. تُكتب في سجل المختبر مع كل تقرير، فيُتحقق من التجميد."""
-    parts = [JUDGE_SYSTEM, json.dumps(JUDGE_SCHEMA, sort_keys=True), model, writer,
+    وتعليماته ونموذجه، ونص fable.md كما يُرسل، وسياسة البيانات المرسلة (لا قيمها: لقطة كل يوم لا تبدأ سجلًا جديدًا). تُكتب في سجل المختبر مع كل تقرير، فيُتحقق من التجميد."""
+    parts = [INPUT_POLICY, JUDGE_SYSTEM, json.dumps(JUDGE_SCHEMA, sort_keys=True), model, writer,
              WRITER_SYSTEM if writer == "model" else "", WRITER_MODEL if writer == "model" else "", owner_prompt]
     return hashlib.sha256("\n--\n".join(parts).encode("utf-8")).hexdigest()[:10]
 
@@ -445,29 +448,31 @@ def extend_table(table, audit, base):
     return t
 
 
-def early_table(digest):
-    """التقدير المبكر (البند 9، قرار Abdu في 8 ديسمبر: الحزمة ظاهرة): أرقام nowcast للتقارير المتأخرة، يكتبها الكود
-    برموز مع خطئها ودقتها التاريخية. الحكم لا يكتب منها رقمًا؛ وارتباطات الحزمة تبقى خارج الصفحة."""
-    nc = (digest or {}).get("hidden_nowcasts") or {}
+def early_table(estimates):
+    """التقدير المبكر في نص التقرير (البند 9، قرار Abdu في 8 ديسمبر): أرقام data.estimates نفسها التي تعرضها الصفحة، برموز
+    يملؤها الكود مع خطئها ودقتها. المرحلة 0 (26 ديسمبر): ما سمحت بوابة الأهلية بعرضه فقط، ومن خارج حمولة الحكم، فيُعرض
+    التقدير دون أن يراه النموذج."""
+    nc = (estimates or {}).get("nowcasts") or {}
+    shown = lambda k: nc[k] if (nc.get(k) or {}).get("status") in SHOWN else {}
     t = {}
-    c = nc.get("cot_managed_money") or {}
-    n, tr = c.get("nowcast") or {}, c.get("track_record_104w") or {}
-    if isinstance(n.get("net_estimate"), (int, float)) and tr.get("n") and n.get("error_1sd_contracts") is not None:
-        wk = c.get("next_cot_week_ending")
-        t["early.cot.net"] = {"v": round(n["net_estimate"]), "date": wk, "kind": "num"}
-        t["early.cot.change"] = {"v": f"{round(n.get('net_change_contracts') or 0):+,}", "date": wk, "kind": "text"}
-        t["early.cot.err"] = {"v": round(n["error_1sd_contracts"]), "date": wk, "kind": "num"}
+    c = shown("cot_managed_money")
+    n, tr = c.get("estimate") or {}, c.get("accuracy") or {}
+    if isinstance(n.get("value"), (int, float)) and tr.get("n") and n.get("error_1sd") is not None:
+        wk = n.get("as_of")
+        t["early.cot.net"] = {"v": round(n["value"]), "date": wk, "kind": "num"}
+        t["early.cot.change"] = {"v": f"{round(n.get('change') or 0):+,}", "date": wk, "kind": "text"}
+        t["early.cot.err"] = {"v": round(n["error_1sd"]), "date": wk, "kind": "num"}
         t["early.cot.hit"] = {"v": round(100 * (tr.get("direction_hit_rate") or 0)), "date": None, "kind": "num"}
         t["early.cot.n"] = {"v": tr["n"], "date": None, "kind": "num"}
-    w = nc.get("wgc_global_etf_flows") or {}
-    e = next((x for x in w.get("estimates") or [] if isinstance(x.get("global_flow_usd_bn_estimate"), (int, float))), None)
-    g = ((w.get("track_record") or {}).get("global") or {})
-    if e and e.get("global_error_1sd_usd_bn") is not None and g.get("direction_agreement"):
+    w = shown("wgc_global_etf_flows")
+    e = next((x for x in w.get("estimates") or [] if isinstance(x.get("value"), (int, float))), None)
+    g = w.get("accuracy") or {}
+    if e and e.get("error_1sd") is not None and g.get("n"):
         t["early.wgc.month"] = {"v": str(e.get("month") or ""), "date": None, "kind": "text"}
         bn = lambda x: _fmt({"v": float(x), "kind": "num"}) + " مليار دولار"   # الوحدة داخل الرمز: «مليار» كلمة عدد في البوابة
-        t["early.wgc.flow"] = {"v": bn(e["global_flow_usd_bn_estimate"]), "date": e.get("us_funds_through"), "kind": "text"}
-        t["early.wgc.err"] = {"v": bn(e["global_error_1sd_usd_bn"]), "date": None, "kind": "text"}
-        t["early.wgc.agree"] = {"v": str(g["direction_agreement"]), "date": None, "kind": "text"}
+        t["early.wgc.flow"] = {"v": bn(e["value"]), "date": e.get("data_through"), "kind": "text"}
+        t["early.wgc.err"] = {"v": bn(e["error_1sd"]), "date": None, "kind": "text"}
+        t["early.wgc.agree"] = {"v": f"{round((g.get('direction_hit_rate') or 0) * g['n'])}/{g['n']}", "date": None, "kind": "text"}
         t["early.wgc.partial"] = {"v": "، والشهر لم يكتمل" if e.get("month_complete") is False else "", "date": None, "kind": "text"}
     return t
 
@@ -475,7 +480,7 @@ def early_table(digest):
 def _early(sec, table):
     """نص خانة التقدير المبكر لقسم، برموز فقط."""
     if sec == "cot_contracts" and "early.cot.net" in table:
-        return ("صافي Managed Money المقدَّر للأسبوع المنتهي {date:early.cot.net}: {early.cot.net} عقدًا (التغيّر {early.cot.change}، "
+        return ("صافي Managed Money المقدَّر لمراكز {date:early.cot.net}: {early.cot.net} عقدًا (التغيّر {early.cot.change}، "
                 "الخطأ المعتاد ± {early.cot.err}، أصاب اتجاه التغيّر في {early.cot.hit}٪ من {early.cot.n} أسبوعًا)")
     if sec == "global_gold_etfs_wgc_latest_month" and "early.wgc.flow" in table:
         return ("تدفق صناديق الذهب العالمية المقدَّر لشهر {early.wgc.month} حتى {date:early.wgc.flow}: {early.wgc.flow} "
@@ -663,7 +668,7 @@ def writer_model_payload(judge, table, max_tokens=16000):
 
 # ---------------------------------------------------------------- التشغيل الكامل
 
-def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searches=5, now_utc=None):
+def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searches=5, now_utc=None, estimates=None):
     """يعيد (الصفحة بعد الملء أو None، سطر سجل المختبر، الحالة). call(system, user) يعيد ردًّا بشكل Messages API،
     ويمرّره المستدعي (طلبًا حقيقيًا من fetch_gold، أو ردًّا وهميًا في الاختبار). عند أي فشل: الصفحة None، ويبقى آخر تقرير سليم."""
     table = number_table(digest)
@@ -689,7 +694,7 @@ def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searc
            "judge_calls": calls, "baseline": base, "gate_judge": errs, "judge": judge, "rejected": rejected}
     if judge is None:
         return None, lab, {"ok": False, "stage": "gate_judge", "errors": errs, "calls": calls}
-    ext = {**extend_table(table, audit, base), **early_table(digest)}
+    ext = {**extend_table(table, audit, base), **early_table(estimates)}
     sig = (digest.get("statistical_direction_filter") or {}).get("signal")
     if sig:
         ext["statistical_direction_filter.signal"] = {"v": sig, "date": None, "kind": "text"}

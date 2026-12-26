@@ -8,6 +8,7 @@
 2) أرقام فقط: لا note ولا reading ولا how_to_fill ولا اسما حزمتي النموذج.
 3) الرقم الرسمي يحل محل التقدير: حين لا بيانات أحدث من الرسمي، لا تقدير.
 4) العزل: فشل الحساب يُبقي الحزمة السابقة ويُبلغ الفشل، ولا يمس بقية data.
+4 مكرر) بوابة الأهلية: ما يُعرض تفوّق على «لا تغيير» عند أفقه، ولا تقدير يصل إلى نموذج الحكم (المرحلة 0، 26 ديسمبر 2026).
 5) الحارس يكتشف الطفرات: إسقاط الوسم، أو إسقاط n، أو إضافة reading، أو اسم حزمة النموذج في data.json.
 6) حزمة التقرير الذكي (ai_digest) لم تتغير: اسماها القديمان ونص تعليماتها باقية (القاعدة 9 في fable.md قائمة).
 """
@@ -166,6 +167,78 @@ def official_replaces(d, prices, yahoo):
           "WGC: estimates only for months after the last published one")
 
 
+def gate(d, prices, yahoo):
+    """بوابة الأهلية (المرحلة 0، 26 ديسمبر 2026): الحالات الثلاث، وأسباب الحجب، وعزل نموذج الحكم."""
+    E, S = F.eligibility, F.estimate_score
+    good, flat = [(10.0, 9.0), (-8.0, -7.0)] * 20, [(10.0, 0.1), (-8.0, -0.1)] * 20
+    s = S(good)
+    check(s["n"] == 40 and s["mae"] == 1.0 and s["mae_no_change"] == 9.0 and round(s["gain"], 3) == 0.889 and len(s["gain_halves"]) == 2,
+          f"score: paired MAE against no change, whole sample and halves ({s})")
+    check(E("x", s) == {"status": "display_only", "reason": None, "vs_no_change": s}, "gate: a clear win is shown, and stays away from the judge")
+    check(E("x")["status"] == "research" and E("x", {})["reason"] == "small_sample", "gate: no measurement -> research (closed by default)")
+    check(E("x", S(good[:24]))["reason"] == "small_sample", "gate: 24 readings are not enough")
+    check(E("x", S(flat))["reason"] == "not_better", "gate: 1% better than no change is below the 5% threshold")
+    check(E("x", S([(100.0, 4.96)] * 40))["reason"] == "not_better" and E("x", S([(100.0, 5.0)] * 40))["status"] == "display_only",
+          "gate: 4.96% does not round up to 5%")
+    check(E("x", S([(10.0, 9.9)] * 30 + [(10.0, -1.0)] * 30))["reason"] == "not_better", "gate: good on average but worse in the second half -> withheld")
+    check(E("x", S([(0.0, 1.0)] * 40))["reason"] == "not_better", "gate: a reference with zero error grants no pass")
+    check(E("x", s, "horizon")["status"] == "research", "gate: a record of another horizon does not carry over")
+    allowed, F.JUDGE_ELIGIBLE = F.JUDGE_ELIGIBLE, ("x",)
+    check(allowed == () and E("x", s)["status"] == "judge_eligible" and E("x", S(flat))["status"] == "research",
+          "gate: the judge needs both the approved name and a pass; no name is approved today")
+    F.JUDGE_ELIGIBLE = allowed
+
+    n = F.estimates_pack(d)["nowcasts"]
+    check(n["real_yield"]["status"] == "display_only" and n["real_yield"]["vs_no_change"]["n"] == 250,
+          f"real yield: shown on its own record at the shown horizon ({n['real_yield'].get('vs_no_change')})")
+    check(F.nowcast_real_yield(d)["track_record_250d"]["horizon_sessions"] == n["real_yield"]["estimate"]["sessions_ahead"] == 2,
+          "real yield: accuracy is measured two sessions ahead, as shown, not one day scaled up")
+    check(n["cot_managed_money"]["status"] == "research" and n["cot_managed_money"]["estimate"]["value"] is not None,
+          f"COT: withheld ({n['cot_managed_money']['reason']}), and still computed and stored")
+    check((n["wgc_global_etf_flows"]["status"], n["wgc_global_etf_flows"]["reason"]) == ("research", "in_sample"), "WGC: withheld, in-sample accuracy")
+
+    # لا تسرب من المستقبل: تغيير الأرقام الرسمية التي لم تكن معروفة عند التقدير لا يغيّر التقدير نفسه (وهو يغيّر الفعلي)
+    def last_pair(fn, dd):
+        got, orig = [], F.estimate_score
+        F.estimate_score = lambda pairs: (got.append(pairs[-1]), orig(pairs))[1]
+        try:
+            fn(dd)
+        finally:
+            F.estimate_score = orig
+        return got[0]
+    cp = json.loads(json.dumps(d))
+    for r in cp["macro"]["real10"][-2:]:
+        r[1] += 5.0
+    a, b = last_pair(F.nowcast_real_yield, d), last_pair(F.nowcast_real_yield, cp)
+    check(a[1] == b[1] and a[0] != b[0], f"no look-ahead: the last real-yield forecast ignores the 2 unknown official values ({a} -> {b})")
+    cp = json.loads(json.dumps(d))
+    cp["cot_disagg"]["mm"][-1][1] += 90000
+    a, b = last_pair(F.nowcast_cot, d), last_pair(F.nowcast_cot, cp)
+    check(a[1] == b[1] and a[0] != b[0], "no look-ahead: the last COT forecast ignores the report it forecasts")
+
+    # جلسة جارية: ^TNX لليوم سعر لا إغلاق
+    today = dt.datetime.now(dt.timezone.utc).astimezone(F.NEW_YORK).date() + dt.timedelta(days=1)
+    install(prices, {**yahoo, "%5ETNX": {**yahoo["%5ETNX"], today.isoformat(): 99.0}})
+    check(F.estimates_pack(d)["nowcasts"]["real_yield"]["estimate"]["as_of"] < today.isoformat(), "real yield: an unfinished session is not used")
+    install(prices, yahoo)
+
+    # قيمة مميزة في كل تقدير: لا تصل إلى حزمة الحكم بأي حالة عرض، وتصل فقط بالاسم المعتمد والاجتياز معًا
+    fns = ("nowcast_real_yield", "nowcast_cot", "nowcast_wgc_etf")
+    saved = {f: getattr(F, f) for f in fns}
+    for status in ("research", "display_only", None):
+        for f in fns:
+            setattr(F, f, lambda dd, st=status: {"mark": 987654321, **({"eligibility": {"status": st}} if st else {})})
+        pack = F.nowcast_pack(d)
+        check("987654321" not in json.dumps(pack) and "central_banks" in pack and "cpi" in pack, f"judge pack: status {status} never reaches it")
+    F.JUDGE_ELIGIBLE = ("cot_managed_money",)
+    held = json.dumps(F.nowcast_pack(d))
+    F.nowcast_cot = lambda dd: {"mark": 987654321, "eligibility": {"status": "judge_eligible"}}
+    check("987654321" not in held and json.dumps(F.nowcast_pack(d)).count("987654321") == 1, "judge pack: an approved estimate enters only while it passes")
+    F.JUDGE_ELIGIBLE = allowed
+    for f, v in saved.items():
+        setattr(F, f, v)
+
+
 def isolation(d, prices, yahoo):
     prev = {"estimates": {"asof": "2026-12-01T00:00:00+00:00", "nowcasts": {"x": 1}}, "macro": d["macro"]}
     data = {**prev, "other": {"keep": True}}
@@ -187,6 +260,10 @@ def isolation(d, prices, yahoo):
     st = F.update_estimates(data, prev, state, "2026-12-05T13:00:00+00:00")
     check(st["ok"] and data["estimates"]["asof"] == "2026-12-05T13:00:00+00:00" and "nowcasts" in data["estimates"],
           "schedule: recomputed after 3 hours")
+    st["checked"] = "2026-12-05T13:00:00+00:00"
+    data = {**d, **prev}
+    F.update_estimates(data, prev, {"estimates": dict(st)}, "2026-12-05T13:30:00+00:00", new_report=True)
+    check(data["estimates"]["asof"] == "2026-12-05T13:30:00+00:00", "schedule: recomputed at once when an official report lands")
     install(prices, yahoo, offline=True)
     data = {**d, **prev}
     st = F.update_estimates(data, prev, {}, "2026-12-05T13:00:00+00:00")
@@ -245,6 +322,7 @@ def main():
     kinds_and_accuracy(ep)
     numbers_only(ep)
     official_replaces(d, prices, yahoo)
+    gate(d, prices, yahoo)
     isolation(d, prices, yahoo)
     guard_mutations(ep)
     digest_unchanged(d)

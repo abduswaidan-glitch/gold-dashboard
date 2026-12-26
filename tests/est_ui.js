@@ -53,8 +53,13 @@ async function open(b, file, width, tab){
           const src = c.k in (est.nowcasts || {}) ? est.nowcasts[c.k] : est[c.k];
           check(!c.missing, `${tag}: ${c.k} shown in its tab`);
           if (c.missing) continue;
-          check(c.tags.includes(src.kind) && c.text.includes(TAG[src.kind]), `${tag}: ${c.k} carries its label «${TAG[src.kind]}»`);
+          if (src.kind !== 'estimate' || src.status === 'display_only') check(c.tags.includes(src.kind) && c.text.includes(TAG[src.kind]), `${tag}: ${c.k} carries its label «${TAG[src.kind]}»`);
           if (src.kind === 'estimate') {
+            if (src.status !== 'display_only' && src.status !== 'judge_eligible') {   // بوابة الأهلية (المرحلة 0): لا رقم ولا دقة، بل السبب
+              check(/الرقم المقدَّر لا يُعرض/.test(c.text) && !c.acc && !c.tags.includes('estimate'), `${tag}: ${c.k} withheld with its reason, no number and no accuracy`);
+              check(/عمره/.test(c.text), `${tag}: ${c.k} still shows the official figure and its age`);
+              continue;
+            }
             check(new RegExp(`n=${src.accuracy.n}\\b`).test(c.acc) && /دقة الاتجاه المقيسة/.test(c.acc)
               && (src.accuracy.out_of_sample ? /خارج العينة/ : /داخل العينة/).test(c.acc),
               `${tag}: ${c.k} shows its measured accuracy with n=${src.accuracy.n} and sample type`);
