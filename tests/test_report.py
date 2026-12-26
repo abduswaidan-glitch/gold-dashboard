@@ -124,6 +124,8 @@ def fresh(tmp, state_ai_fail=None):
     ai = d.get("ai") or {}
     if (ai.get("latest") or {}).get("date", "") >= SCENARIO_DAY0:
         hist = [r for r in ai.get("history") or [] if r.get("date", "") < SCENARIO_DAY0]
+        # المنصة تحتفظ بآخر 14 تقريرًا، وقد لا يبقى فيها أقدم من السيناريو: نؤرّخ أقدمها بالجمعة التي قبله
+        hist = hist or [{**ai["history"][0], "date": "2026-11-13", "generated_utc": "2026-11-13T14:05:00+00:00"}]
         ai["history"], ai["latest"] = hist, hist[-1]
         json.dump(d, open("data.json", "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))   # صيغة المنصة نفسها
     p = os.path.join(tmp, "data", "state.json")
