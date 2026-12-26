@@ -179,12 +179,12 @@ check("statistics: the interval stays inside zero and one", F.direction_test({"a
 
 ser, g = momentum
 jumped, factor = {}, 1.0
-for i, (d, *_) in enumerate(ser):                    # gold jumps 50% on the session right after every signal day
-    if i >= 60 and (i - 60) % 20 == 0:
+for i, (d, *_) in enumerate(ser):                    # gold jumps 50% on each of the three sessions after every signal day
+    if i >= 60 and (i - 60) % 20 in (0, 1, 2):
         factor *= 1.5
     jumped[d] = g[d] * factor
 strip = lambda r: {k: v for k, v in r.items() if k not in ("since", "until")}
-check("entry: the move on the session after the signal day is not part of the outcome", strip(F.residual_test(ser, jumped)["20"]) == strip(t_mom["20"])
+check("entry: the moves up to the third session after the signal day are not part of the outcome", strip(F.residual_test(ser, jumped)["20"]) == strip(t_mom["20"])
       and F.residual_test(ser, jumped)["20"]["gold_up_rate"] < 0.9, F.residual_test(ser, jumped)["20"])
 # an observation whose forward window has not closed yet is left out, not scored against the last price
 check("forward window: an unfinished one is not scored", F.residual_test(ser[:80], {k: v for k, v in g.items() if k <= ser[79][0]})["20"]["n"] ==
@@ -194,7 +194,7 @@ check("forward window: an unfinished one is not scored", F.residual_test(ser[:80
 import json
 check("wiring: not sent to the AI report", "ZZMARK" not in json.dumps(F.ai_digest({"residual_strength": {"marker": "ZZMARK"}}), default=str)
       and "residual" not in open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ai_pipeline.py"), encoding="utf-8").read())
-check("spec: the registered values", (F.RESID_FIT, F.RESID_SUMS, F.RESID_TEST["windows"], F.RESID_TEST["ahead_days"], F.RESID_TEST["entry_lag"], F.RESID_TEST["alpha"], F.RESID_TEST["min_n"]) == (120, (5, 20, 60), (20, 60), 14, 1, 0.05, 30) and "step" not in F.RESID_TEST)
+check("spec: the registered values", (F.RESID_FIT, F.RESID_SUMS, F.RESID_TEST["windows"], F.RESID_TEST["ahead_days"], F.RESID_TEST["entry_lag"], F.RESID_TEST["alpha"], F.RESID_TEST["min_n"]) == (120, (5, 20, 60), (20, 60), 14, 3, 0.05, 30) and "step" not in F.RESID_TEST)
 check("existing measure: the shared regression still serves correlation_pack", "betas = _ols2" in inspect.getsource(F.correlation_pack))
 
 print(f"{fails} failure(s)")
