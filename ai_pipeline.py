@@ -55,6 +55,52 @@ AUDIT_SECTIONS = ("gold_price_usd_oz", "cot_contracts", "futures_positioning", "
                   "fed_and_inflation", "comex_vaults", "gld_options_gamma", "institutions_13f_latest_quarter",
                   "statistical_direction_filter")
 
+# المرحلة 6 من «الرصد المبكر»: المدخل الأصلي الذي يعتمد عليه كل قسم يصل التقرير. قسمان يشتركان في مدخل دليل واحد لا تأكيدان
+# (تضخم التعادل = العائد الاسمي ناقص الحقيقي؛ تدفقات WGC مجموع حيازات الصناديق نفسها؛ قراءة OI الأسبوعية من تقرير COT).
+# قسم غير مذكور هنا يُعدّ مدخل نفسه، واختبار يفشل إن أضاف fetch_gold.ai_digest قسمًا بلا سطر.
+DEPENDS_ON = {
+    "central_banks": ("official_reserves",), "country_moves_latest_month": ("official_reserves",),
+    "cot_contracts": ("cftc_cot",), "futures_positioning": ("cftc_cot", "cme_open_interest"),
+    "comex_vaults": ("cme_warehouse_stocks",),
+    "comex_deliveries_last_day": ("cme_delivery_notices",), "comex_deliveries_month_to_date": ("cme_delivery_notices",),
+    "gold_etfs": ("gold_etf_holdings",), "global_gold_etfs_wgc_latest_month": ("gold_etf_holdings",),
+    "institutions_13f_latest_quarter": ("sec_13f",),
+    "gold_price_usd_oz": ("gold_price",), "gold_trend_and_base_rates": ("gold_price",), "volume_profile": ("gold_price",),
+    "statistical_direction_filter": ("gold_price", "gld_options"), "gld_options_gamma": ("gld_options",),
+    "comex_minus_london_usd_oz": ("gold_price", "london_spot"), "shanghai_premium_usd_oz": ("shanghai_price", "london_spot"),
+    "us_10y_real_yield_tips_pct": ("tips_real_yield",), "us_10y_nominal_yield_pct": ("nominal_yield",),
+    "us_10y_breakeven_inflation_pct": ("tips_real_yield", "nominal_yield"),
+    "dollar_index_dxy": ("dollar_index",), "vix": ("vix",), "nasdaq100_futures_nq": ("nasdaq_futures",),
+    "forced_selling_monitor": ("gold_price", "nasdaq_futures", "vix", "tips_real_yield"),
+    "fed_and_inflation": ("fed_and_cpi",), "economic_calendar": ("economic_calendar",),
+    "weekly_expert_brief": ("expert_brief",), "live_wire": ("news_wire",),
+    "hidden_correlations": ("gold_price", "tips_real_yield", "dollar_index"), "hidden_nowcasts": ("platform_estimates",),
+    "your_track_record": ("ai_lab_log",),
+}
+_deps = lambda sec: set(DEPENDS_ON.get(sec, (sec,)))
+
+
+def context_sections(audit):
+    """الأقسام التي هي «سياق لا محرّك»: ما دقّق الكود عمره فوجده أقدم من الأفق، وكل قسم كل مداخله مداخل أقسام قديمة
+    وليس أيٌّ منها مدخل قسم دُقّق فلم يكن قديمًا (تغيّر احتياطيات الدول من بيانات البنوك المركزية نفسها)."""
+    rows = audit.get("rows") or []
+    old = {r["section"] for r in rows if r["status"] == "older_than_horizon"}
+    stale = set().union(*map(_deps, old)) - set().union(*(_deps(r["section"]) for r in rows if r["section"] not in old))
+    return old | {s for s in DEPENDS_ON if _deps(s) <= stale}
+
+
+def shared_inputs(drivers):
+    """لكل محرّك: رقم أول محرّك أعلى منه باتجاه (up أو down) يشاركه مدخلًا أصليًا، أو None. محرّك بلا اتجاه ليس تأكيدًا
+    فلا يُحسب ولا يُقارَن به. أي مدخل مشترك يكفي (تحفّظ: قد يعدّ دليلين مستقلّين جزئيًا دليلًا واحدًا، ولا يعدّ دليلًا مرتين)."""
+    out, seen = [], []
+    for i, d in enumerate(drivers):
+        deps = _deps(d.get("section")) if d.get("direction") in ("up", "down") else set()
+        out.append(next((j for j, s in seen if s & deps), None))
+        if deps:
+            seen.append((i, deps))
+    return out
+
+
 JUDGE_SYSTEM = """You are the judging stage of the daily gold report on the "Gold Flows" dashboard. Return JSON only, matching the
 given schema. Write no narrative: a separate stage writes the page text.
 Inputs: the platform data table (every number has an id), the code's data audit (age of each input, source conflicts,
@@ -76,6 +122,10 @@ Rules:
   section key followed by its field (us_10y_real_yield_tips_pct.value, central_banks.change_1m_t) or by a group inside it
   (fed_and_inflation.cpi, futures_positioning.oi_1w); a bare section key
   such as us_10y_real_yield_tips_pct is not an id and fails the check. A grade-3 news item may not be the top driver's only evidence.
+  Give each driver its direction for gold over those 14 days: up, down or unclear. A section listed in
+  code_audit.context_sections is older than the horizon: it is context, so a driver that names it, or cites any id from
+  it, has direction unclear; up or down there fails the check. code_audit.depends_on names the underlying input of each
+  section: sections that share an input are one piece of evidence, not separate confirmations, and the code counts them once.
 - probabilities: your reading of up / flat / down for the close 14 calendar days after today's close (flat = within
   ±2%). Integers that sum to exactly 100. In one sentence, say why they differ from the base rate, or that they equal it.
 - flip: in words, the condition that would change your reading.
@@ -320,8 +370,9 @@ def judge_text(resp):
     return text, None
 
 
-def gate_judge(resp, table, sections):
-    """فحص مخرج الحكم بالكود (القسم 5، المرحلة 2). يعيد (الكائن، قائمة الأخطاء). لا تعديل صامت: أي خطأ يرفض المخرج."""
+def gate_judge(resp, table, sections, context=()):
+    """فحص مخرج الحكم بالكود (القسم 5، المرحلة 2). يعيد (الكائن، قائمة الأخطاء). لا تعديل صامت: أي خطأ يرفض المخرج.
+    context: أقسام «السياق» (context_sections): محرّك يسمّي أحدها أو يستشهد بمعرّف منه لا يحمل اتجاه up أو down."""
     text, err = judge_text(resp)
     if err:
         return None, [err]
@@ -356,6 +407,9 @@ def gate_judge(resp, table, sections):
         bad = [e for e in d.get("evidence_ids") or [] if e not in ok_ids]
         if bad or not d.get("evidence_ids"):
             errs.append(f"drivers[{i}]:evidence")
+        if d.get("direction") in ("up", "down") and (d.get("section") in context or any(
+                re.split(r"[.\[]", str(e))[0] in context for e in d.get("evidence_ids") or [])):
+            errs.append(f"drivers[{i}]:context_section_needs_direction_unclear")
     if drivers:
         ev = drivers[0].get("evidence_ids") or []
         strong = [e for e in ev if e in table or (e.startswith("news[") and e in ok_ids
@@ -394,7 +448,7 @@ def _evidence_hint(resp, table):
             if ex else "")
 
 
-def run_judge(call, system, user, table, sections, rejected=None):
+def run_judge(call, system, user, table, sections, rejected=None, context=()):
     """طلب الحكم، وإعادة واحدة فقط إن فشلت البوابة (طلب جديد بالإعداد نفسه وسطر يسمّي الفحص الفاشل والأدلة المرفوضة، لا إعادة لرد
     النموذج، فلا تُمرَّر كتل thinking). كل طلب يُحسب من سقف AI_RETRY_MAX اليومي عند المستدعي: يعيد عدد الطلبات.
     rejected (قائمة اختيارية): يُضاف إليها لكل محاولة مرفوضة فحوصها الفاشلة ومخرج الحكم، لسجل المختبر وحده."""
@@ -404,7 +458,7 @@ def run_judge(call, system, user, table, sections, rejected=None):
                                         + "." + hint + " Return a corrected JSON object.")
         resp = call(system, user + note)
         calls += 1
-        out, errs = gate_judge(resp, table, sections)
+        out, errs = gate_judge(resp, table, sections, context)
         if out is not None:
             return out, [], calls
         hint = _evidence_hint(resp, table)
@@ -502,8 +556,8 @@ def writer_template(judge, table, audit, base, prev=None):
     summary = ("الاحتمالات الرسمية لإغلاق الذهب بعد {const.horizon_days} يومًا تقويميًا (حركة أكبر من {const.band_pct}٪): "
                "صعود {baseline.up}٪، عرضي {baseline.flat}٪، هبوط {baseline.down}٪، وهي المعدل التاريخي "
                f"(n = {{baseline.n}}). أقوى محرك في ترتيب نموذج الحكم اليوم: {top}. قراءة النموذج لا تدخل هذه الاحتمالات.")
-    lines = []
-    for d in drivers:
+    lines, shared = [], shared_inputs(drivers)
+    for d, same in zip(drivers, shared):
         sec = d["section"]
         r = status.get(sec)
         dated = _first(table, sec)
@@ -514,7 +568,8 @@ def writer_template(judge, table, audit, base, prev=None):
                 when += "، أقدم من أفق التوقع (سياق)"
         early = _early(sec, table) if sec in NOWCAST_SECTIONS else "لا تقدير مبكر"
         basis = "رقم رسمي" if d.get("basis") == "official" else "تقدير"
-        lines.append(f"{L(sec)} ({basis}؛ {when}؛ التقدير المبكر: {early}): {d.get('why') or ''}".strip())
+        once = "" if same is None else f"؛ يعتمد على المدخل نفسه الذي يعتمد عليه «{L(drivers[same]['section'])}»، فلا يُعدّ تأكيدًا مستقلًا"
+        lines.append(f"{L(sec)} ({basis}؛ {when}؛ التقدير المبكر: {early}{once}): {d.get('why') or ''}".strip())
     audit_lines = []
     for r in audit.get("rows") or []:
         if r["status"] == "older_than_horizon":
@@ -691,8 +746,10 @@ def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searc
     system = JUDGE_SYSTEM.replace("{search_rule}", (
         f"Use web search (up to {max_searches} searches) only for today's gold-relevant events." if max_searches else
         "Web search is off today: return news as an empty array and rest every driver on table ids.")) + "\n\n--- owner's standing instructions ---\n" + owner_prompt
-    user = json.dumps({"today": today.isoformat(), "data": digest, "code_audit": audit, "base_rate_14d": base},
-                      ensure_ascii=False)
+    context = context_sections(audit)
+    user = json.dumps({"today": today.isoformat(), "data": digest, "base_rate_14d": base,
+                       "code_audit": {**audit, "context_sections": sorted(context & sections),
+                                      "depends_on": {s: sorted(_deps(s)) for s in sorted(sections)}}}, ensure_ascii=False)
     rejected = []
     input_sha = hashlib.sha256(user.encode("utf-8")).hexdigest()[:16]      # بصمة ما أُرسل فعلًا، تُطابَق مع اللقطة المحفوظة
     # الحكم يرى الملخص لا الجدول: دليل السبب أي مسار موجود في قسم عام، رقمًا أو نصًّا (قراءة oi_daily_reads[i].read مثلًا)؛
@@ -701,7 +758,7 @@ def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searc
     # 8 ديسمبر: Kimi استشهد بمجموعات حقيقية (fed_and_inflation.cpi، oi_daily_reads، top_buyers) فرُفض التقريران أول مرة.
     # المجموعة في قسم عام دليل قائم يمكن التحقق منه؛ القسم وحده يبقى مرفوضًا، والحزمة المخفية خارج الأقسام
     leaves.update({p: {} for sec in sections for p in _nodes(digest[sec], sec)})
-    judge, errs, calls = run_judge(call, system, user, {**leaves, **table}, sections, rejected)
+    judge, errs, calls = run_judge(call, system, user, {**leaves, **table}, sections, rejected, context)
     stamp = (now_utc or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
     lab = {"date": today.isoformat(), "generated_utc": stamp, "model": model, "fingerprint": fp, "writer": AI_WRITER,
            "judge_calls": calls, "input_sha256": input_sha, "baseline": base, "gate_judge": errs, "judge": judge, "rejected": rejected}
@@ -717,9 +774,11 @@ def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searc
     if ferrs:
         return None, lab, {"ok": False, "stage": "gate_final", "errors": ferrs, "calls": calls}
     filled = fill(page, ext)
+    directional = [s for d, s in zip(judge["drivers"], shared_inputs(judge["drivers"])) if d.get("direction") in ("up", "down")]
     filled["status"] = {"date": today.isoformat(), "model": model, "fingerprint": fp, "writer": AI_WRITER,
                         "older_than_horizon": sum(r["status"] == "older_than_horizon" for r in audit["rows"]),
                         "missing": len(audit["missing"]), "conflicts": len(audit["conflicts"]),
+                        "directional_drivers": len(directional), "independent_drivers": sum(s is None for s in directional),
                         "checks": "pass"}
     filled["_state"] = {"drivers": [{"section": d["section"]} for d in judge.get("drivers") or []], "audit": audit}
     return filled, lab, {"ok": True, "stage": "published", "errors": [], "calls": calls}
