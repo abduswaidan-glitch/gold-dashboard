@@ -91,7 +91,7 @@ t_mom, t_flip, t_noise = (F.residual_test(*x) for x in (momentum, flip, noise))
 check("test: persistent unexplained moves read as continuation in the 20-session window", t_mom["20"]["verdict"] == "continuation" and t_mom["20"]["balanced_accuracy"] > 0.7, t_mom["20"])
 check("test: alternating ones read as reversal", t_flip["20"]["verdict"] == "reversal" and t_flip["20"]["balanced_accuracy"] < 0.3, t_flip["20"])
 # unrelated signals: over 2000 random histories, a verdict in either window must stay near the 5% the test allows
-# (the unpooled standard error gives 6.6% on these same histories and fails this check)
+# (the unpooled standard error gave 132 of these 2000 before the entry lag was added, and fails this check)
 false_alarms = sum(any(v["verdict"] != "none" for v in F.residual_test(*crafted(lambda sign, rnd: rnd.choice((1, -1)), seed=1000 + k)).values()) for k in range(2000))
 check("test: unrelated signals give a verdict in about 5% of histories, not more", 60 < false_alarms < 110, false_alarms)
 check("test: both windows reported with count, base rate, interval, halves and both p-values",
@@ -122,11 +122,20 @@ check("halves: opposite halves give no verdict although the whole sample is sign
 few = F.residual_test(momentum[0][:100], momentum[1])["20"]
 check("test: too little data says so instead of a number", few["verdict"] == "none" and few.get("why") == "too_few" and "balanced_accuracy" not in few, few)
 
-# 7) the forward window is 14 calendar days, taken from the first session on or after it
+# 7) entry is the close of the session after the signal day (the day's yield is not known at its close);
+#    the forward window is 14 calendar days from entry, taken from the first session on or after it
 ser, g = momentum
 d0 = ser[59][0]
 target = (dt.date.fromisoformat(d0) + dt.timedelta(days=14)).isoformat()
 check("forward window: 14 calendar days is the 10th session after a weekday", sorted(g).index(min(k for k in g if k >= target)) - sorted(g).index(d0) == 10)
+jumped, factor = {}, 1.0
+for i, (d, *_) in enumerate(ser):                    # gold jumps 50% on the session right after every signal day
+    if i >= 60 and (i - 60) % 20 == 0:
+        factor *= 1.5
+    jumped[d] = g[d] * factor
+strip = lambda r: {k: v for k, v in r.items() if k not in ("since", "until")}
+check("entry: the move on the session after the signal day is not part of the outcome", strip(F.residual_test(ser, jumped)["20"]) == strip(t_mom["20"])
+      and F.residual_test(ser, jumped)["20"]["gold_up_rate"] < 0.9, F.residual_test(ser, jumped)["20"])
 # an observation whose forward window has not closed yet is left out, not scored against the last price
 check("forward window: an unfinished one is not scored", F.residual_test(ser[:80], {k: v for k, v in g.items() if k <= ser[79][0]})["20"]["n"] ==
       F.residual_test(ser[:80], g)["20"]["n"] - 1, (F.residual_test(ser[:80], {k: v for k, v in g.items() if k <= ser[79][0]})["20"], F.residual_test(ser[:80], g)["20"]))
@@ -134,7 +143,7 @@ check("forward window: an unfinished one is not scored", F.residual_test(ser[:80
 # 8) research display only: nothing of it in the report pack, and the spec is fixed in code
 check("wiring: not sent to the AI report", "residual_strength" not in inspect.getsource(F.ai_digest)
       and "residual" not in open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ai_pipeline.py"), encoding="utf-8").read())
-check("spec: the registered values", (F.RESID_FIT, F.RESID_SUMS, F.RESID_TEST["windows"], F.RESID_TEST["ahead_days"], F.RESID_TEST["alpha"]) == (120, (5, 20, 60), (20, 60), 14, 0.05) and "step" not in F.RESID_TEST)
+check("spec: the registered values", (F.RESID_FIT, F.RESID_SUMS, F.RESID_TEST["windows"], F.RESID_TEST["ahead_days"], F.RESID_TEST["entry_lag"], F.RESID_TEST["alpha"]) == (120, (5, 20, 60), (20, 60), 14, 1, 0.05) and "step" not in F.RESID_TEST)
 check("existing measure: the shared regression still serves correlation_pack", "betas = _ols2" in inspect.getsource(F.correlation_pack))
 
 print(f"{fails} failure(s)")

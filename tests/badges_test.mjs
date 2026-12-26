@@ -123,12 +123,13 @@ vm.runInContext('var nf0 = new Intl.NumberFormat("en", {maximumFractionDigits: 0
 const rs = run(`DATA = {residual_strength: {kind: 'indicator', as_of: '2026-12-24', fit_sessions: 120, r2: 0.31, r2_range_60d: [0.22, 0.41],
   sums: {'5': {gold_pct: 1.2, explained_pct: 0.4, residual_pct: 0.8}, '20': {gold_pct: 3.1, explained_pct: 1.0, residual_pct: 2.1}, '60': {gold_pct: 9, explained_pct: 2.5, residual_pct: 6.5}},
   betas: {real_yield: -7.9, dollar: -0.52}, betas_range_60d: {real_yield: [-9.1, -6.2], dollar: [-0.7, -0.4]},
-  test: {ahead_days: 14, alpha: 0.05, windows: {'20': {n: 190, verdict: 'none', gold_up_rate: 0.61, balanced_accuracy: 0.52, ci95: [0.45, 0.59], halves: [0.5, 0.54], p: 0.6, p_holm: 1},
+  test: {ahead_days: 14, alpha: 0.05, windows: {'20': {n: 190, since: '2018-09-20', until: '2026-11-25', verdict: 'none', gold_up_rate: 0.61, balanced_accuracy: 0.52, ci95: [0.45, 0.59], halves: [0.5, 0.54], p: 0.6, p_holm: 1},
     '60': {n: 3, verdict: 'none', why: 'too_few'}}}}}; residHTML()`);
 check('residual: tagged as an indicator, not an estimate', rs.includes('data-kind="indicator">مؤشر<') && !rs.includes('>تقدير<'), rs.slice(0, 200));
 check('residual: R2 and its range beside the numbers, three windows', rs.includes('R² = 0.31') && rs.includes('0.22 – 0.41') && rs.includes('+0.8%') && rs.includes('+2.1%') && rs.includes('+6.5%'));
 check('residual: the test shows verdict, count, interval and both halves', rs.includes('لم يثبت شيء') && rs.includes('>190<') && rs.includes('<td>61%</td><td>52%</td>') && rs.includes('45% إلى 59%') && rs.includes('50% · 54%'));
 check('residual: a window with too few observations shows its count and no number', /60 جلسة<\/td><td><b>لم يثبت شيء<\/b><\/td>\s*<td>3<\/td><td>—<\/td><td>—<\/td><td>—<\/td><td>—<\/td>/.test(rs), rs.split('<tbody>')[2]);
+check('residual: the sample period, the drift inside the unexplained part, and that the verdict is recomputed', rs.includes('2018-09-20') && rs.includes('2026-11-25') && rs.includes('ميل الذهب الثابت') && rs.includes('قد يتغير'));
 check('residual: states its limits and names no actor', rs.includes('لا ينسبه إلى أي جهة') && !/البنوك|الصين|مركزي|ملاذ|آسيو/.test(rs));
 check('residual: no data, no card; an unknown verdict is escaped', run(`DATA = {}; residHTML()`) === '' &&
   run(`DATA = {residual_strength: {kind: 'indicator', as_of: '2026-12-24', r2: 0.1, sums: {}, test: {windows: {'20': {n: 1, verdict: '<b>'}}}}}; residHTML()`).includes('&lt;b&gt;'));

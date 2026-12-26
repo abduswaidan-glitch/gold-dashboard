@@ -3937,7 +3937,11 @@ RESID_FIT = 120          # جلسات تُقدَّر عليها المعاملا
 RESID_SUMS = (5, 20, 60) # 5 للعرض؛ 20 و60 هما النافذتان المختبَرتان
 RESID_TEST = {
     "windows": (20, 60),  # الإشارة: مجموع الجزء غير المفسَّر في آخر 20 جلسة، وفي آخر 60
-    "ahead_days": 14,     # النتيجة: تغير الذهب من إغلاق اليوم إلى إغلاق أول جلسة عند أو بعد 14 يومًا تقويميًا
+    "ahead_days": 14,     # النتيجة: تغير الذهب من إغلاق الدخول إلى إغلاق أول جلسة عند أو بعد 14 يومًا تقويميًا منه
+    # تعديل معلن بعد التشغيل الأول (26 ديسمبر، ملاحظة «المحاسب GOLD»، قاعدة وقت التوفر ق8 في الخطة): عائد اليوم يُنشر
+    # مساءه أو في اليوم التالي، فالإشارة حتى يوم t لا تُعرف عند إغلاقه. الدخول صار إغلاق الجلسة التالية. قُرّر قبل
+    # رؤية نتيجته، ونتيجة المواصفة الأولى (الدخول عند إغلاق t) مسجلة في docs/OPERATIONS.md.
+    "entry_lag": 1,
     # العيّنة: مشاهدة كل نافذة كاملة (كل 20 جلسة للأولى وكل 60 للثانية)، فلا تتداخل إشارتان ولا نتيجتان،
     # ونطاق الثقة الطبيعي لا يضيق بتكرار المعلومة نفسها. الثمن عدد أقل.
     "alpha": 0.05,        # دلالة على مستوى العائلة، بتصحيح Holm على النافذتين
@@ -3980,9 +3984,12 @@ def residual_test(series, gold):
         for i in range(first, len(series), w):
             day = series[i][0]
             signal = sum(x[1] - x[2] for x in series[i - w + 1:i + 1])
-            j = bisect.bisect_left(dates, (dt.date.fromisoformat(day) + dt.timedelta(days=T["ahead_days"])).isoformat())
-            if j < len(dates) and signal and gold[dates[j]] != gold[day]:
-                obs.append((signal > 0, gold[dates[j]] > gold[day], day))
+            e = bisect.bisect_right(dates, day) + T["entry_lag"] - 1
+            if e >= len(dates):
+                continue
+            j = bisect.bisect_left(dates, (dt.date.fromisoformat(dates[e]) + dt.timedelta(days=T["ahead_days"])).isoformat())
+            if j < len(dates) and signal and gold[dates[j]] != gold[dates[e]]:      # إشارة صفرية أو سعر لم يتغير: لا اتجاه يُحسب
+                obs.append((signal > 0, gold[dates[j]] > gold[dates[e]], day))
         pairs = [(s, f) for s, f, _ in obs]
         whole, halves = score(pairs), [score(pairs[:len(pairs) // 2]), score(pairs[len(pairs) // 2:])]
         if not whole or not all(halves):
@@ -4024,7 +4031,7 @@ def residual_strength(gold, ry, dxy):
             "betas_range_60d": {"real_yield": [round(min(x[3] for x in recent), 2), round(max(x[3] for x in recent), 2)],
                                 "dollar": [round(min(x[4] for x in recent), 2), round(max(x[4] for x in recent), 2)]},
             "r2_range_60d": [round(min(x[5] for x in recent), 2), round(max(x[5] for x in recent), 2)],
-            "test": {"ahead_days": RESID_TEST["ahead_days"], "alpha": RESID_TEST["alpha"],
+            "test": {"ahead_days": RESID_TEST["ahead_days"], "entry_lag": RESID_TEST["entry_lag"], "alpha": RESID_TEST["alpha"],
                      "windows": residual_test(series, gold)}}
 
 
