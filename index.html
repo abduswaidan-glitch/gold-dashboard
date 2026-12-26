@@ -1456,6 +1456,30 @@ ABOUT.comex = () => [
   ['التحديث', 'يومي بعد إغلاق السوق. CME تنشر لقطة اليوم فقط، لذلك يُبنى السجل يومًا بيوم منذ أول تشغيل.'],
   ['الحدود', 'حركة الذهب بين الخزائن لا تعني بالضرورة شراءً أو بيعًا؛ قد تكون نقلًا لملكية قائمة أو تحويلًا بين Registered وEligible.'],
 ];
+/* COMEX delivery pressure (phase 4 of the early-signals plan): a descriptive indicator, never a forecast.
+   Open contracts of the next delivery month (100 oz each) against registered stock, read against the previous cycle
+   at the same number of sessions before first notice, because most contracts roll before that day. */
+function deliveryPressure(){
+  const d = DATA.delivery_pressure;
+  if (!d) return '';
+  const moz = v => `${bd(nf1.format(v / 1e6))} ${'مليون أونصة'}`, oz = v => `${bd(nf0.format(v))} ${'أونصة'}`, pct = r => bd(nf0.format(r * 100) + '%'), day = s => fDay.format(toDate(s));
+  const p = d.prev || {}, f = d.flows, name = c => bd(esc(c));
+  const cell = (label, v, sub) => `<div class="cell"><h4>${label}</h4><div class="cv">${v}</div><div class="cs">${sub}</div></div>`;
+  let h = `<h4 class="layer">${'مؤشر ضغط التسليم'} <small class="muted">${'مؤشر وصفي لا توقّع'} · ${'بيانات'} ${day(d.asof)}</small></h4>`;
+  h += `<div class="cells">${cell(`${'عقود'} ${name(d.contract)} ${'المفتوحة'}`, `${bd(nf0.format(d.oi))} ${'عقد'}`, `= ${moz(d.oz)} (${'العقد 100 أونصة'})`)}${
+    cell('المخزون المسجَّل (Registered)', moz(d.registered_oz), `${'تقرير'} ${day(d.registered_date)}`)}${
+    cell('العقود ÷ المسجَّل', pct(d.ratio), `${'بقي'} ${bd(d.sessions_left)} ${'جلسة على أول يوم إشعار'} (${day(d.first_notice)})`)}</div>`;
+  const cmp = p.same
+    ? `${'دورة'} ${name(p.contract)} ${'عند العدد نفسه من الجلسات قبل أول إشعارها'}: ${pct(p.same[3])} (${bd(nf0.format(p.same[2]))} ${'عقد'}).`
+    : p.first
+      ? `${'المقارنة بدورة'} ${name(p.contract)} ${'غير متاحة بعد'}: ${'سجلّنا لذلك العقد يبدأ قبل أول إشعاره بـ'}${bd(p.first[1])} ${'جلسات، فتبدأ المقارنة عندما يبقى على أول إشعار'} ${name(d.contract)} ${'العدد نفسه أو أقل'}.`
+      : `${'لا سجلّ بعد لدورة سابقة تُقارَن بها'}.`;
+  const eve = p.eve ? ` ${'عشية أول إشعار'} ${name(p.contract)} ${'بقي'} ${bd(nf0.format(p.eve[2]))} ${'عقد'} = ${pct(p.eve[3])} ${'من المسجَّل'}.` : '';
+  h += `<p class="sub">${cmp}${eve}</p>`;
+  if (f) h += `<p class="sub">${'المسجَّل بين'} ${day(f.from)} ${'و'}${day(f.to)}: ${'خرج من الخزائن'} ${oz(f.left)} ${'ودخلها'} ${oz(f.arrived)}. ${'ونُقل إلى «مؤهَّل»'} ${oz(f.to_eligible)} ${'وعاد منه'} ${oz(f.from_eligible)}؛ ${'النقل بين الفئتين يبقى داخل الخزائن ولا يُحسب سحبًا'}.</p>`;
+  h += `<p class="sub muted">${'كيف يُقرأ: معظم العقود تُرحَّل إلى شهر لاحق قبل أول يوم إشعار، فالنسبة تهبط طبيعيًا مع اقتراب الموعد. لذلك تُقارَن بالدورة السابقة عند العدد نفسه من الجلسات، لا بقيمتها المطلقة. الحدود: السجل يسمح بدورة سابقة واحدة، وعدّ الجلسات يتجاهل العطل الرسمية، والمؤشر لا يدخل التقرير الذكي.'}</p>`;
+  return h;
+}
 R.comex = () => {
   const id = 'comex', p = state.period[id], c = DATA.comex || {};
   const reg = c.registered || [], eli = c.eligible || [], tot = c.total || [];
@@ -1472,6 +1496,7 @@ R.comex = () => {
   h += controls(id, false);
   const words = ['دخول ذهب', 'خروج ذهب'];
   h += `<div class="figs">${figure('الإجمالي', tot, p, words)}${figure('Registered', reg, p, words)}${figure('Eligible', eli, p, words)}</div>`;
+  h += deliveryPressure();
   return h;
 };
 
