@@ -1697,7 +1697,7 @@ const MACRO_P = () => [['1y', 'سنة'], ['3y', '3 سنوات'], ['all', 'منذ
    each item carries its kind (estimate / base_rate / measurement); an estimate shows the last official figure, its date
    and age, then the estimate with its error and its measured direction accuracy with n and window. Numbers only. */
 const EST = () => DATA.estimates || {};
-const EST_TAG = {estimate: 'تقدير', base_rate: 'معدل تاريخي، لا تقدير', measurement: 'قياس'};
+const EST_TAG = {estimate: 'تقدير', base_rate: 'معدل تاريخي، لا تقدير', measurement: 'قياس', indicator: 'مؤشر'};
 const estTag = k => `<span class="est-tag" data-kind="${esc(k)}">${EST_TAG[k] || esc(k)}</span>`;
 const estDay = d => !d ? '—' : d.length === 7 ? fMonth.format(toDate(d + '-01')) : fDay.format(toDate(d));
 const estAge = d => { if (!d) return '';
@@ -1782,6 +1782,28 @@ function estCorr(){
   return h;
 }
 
+// القوة المتبقية للذهب (المرحلة 5 من «الرصد المبكر»): مؤشر مع R² ونتيجة اختباره، بلا إسناد الجزء غير المفسَّر لأي جهة
+const RESID_VERDICT = {continuation: 'استمرار', reversal: 'انعكاس', none: 'لم يثبت شيء'};
+function residHTML(){
+  const x = DATA.residual_strength; if (!x || !x.sums) return '';
+  const num = v => bd((v > 0 ? '+' : v < 0 ? '−' : '') + nf2.format(Math.abs(v))), rng = a => a ? `${num(a[0])} ${'إلى'} ${num(a[1])}` : '—';
+  const pc = v => bd(nf0.format(v * 100) + '%'), B = x.betas || {}, BR = x.betas_range_60d || {}, T = x.test || {};
+  const test = Object.entries(T.windows || {}).map(([w, v]) => `<tr><td>${bd(esc(w))} ${'جلسة'}</td><td><b>${RESID_VERDICT[v.verdict] || esc(v.verdict)}</b></td>
+    <td>${bd(+v.n || 0)}</td>${v.balanced_accuracy == null ? '<td>—</td><td>—</td><td>—</td><td>—</td>'
+      : `<td>${pc(v.gold_up_rate)}</td><td>${pc(v.balanced_accuracy)}</td><td>${pc(v.ci95[0])} ${'إلى'} ${pc(v.ci95[1])}</td><td>${v.halves.map(pc).join(' · ')}</td>`}</tr>`).join('');
+  return `<div class="brief est" data-est="residual_strength"><h3>${'القوة المتبقية للذهب'} ${estTag(x.kind)}</h3>
+    <p class="sub">${'حركة الذهب التي لا يفسّرها العائد الحقيقي والدولار. معاملات كل يوم من الـ'} ${bd(+x.fit_sessions || 0)} ${'جلسة السابقة له فقط.'} ${'حتى'} ${bd(fDay.format(toDate(x.as_of)))}.</p>
+    <div class="est-scroll"><table><thead><tr><th>${'الجلسات'}</th><th>${'حركة الذهب'}</th><th>${'المفسَّر'}</th><th>${'غير المفسَّر'}</th></tr></thead><tbody>
+    ${Object.entries(x.sums).map(([n, v]) => `<tr><td>${bd(esc(n))}</td><td>${sPCT(v.gold_pct)}</td><td>${sPCT(v.explained_pct)}</td><td><b>${sPCT(v.residual_pct)}</b></td></tr>`).join('')}
+    </tbody></table></div>
+    <p class="sub"><b>${bd('R² = ' + nf2.format(x.r2))}</b> (${'مداه في 60 جلسة'} ${x.r2_range_60d ? bd(nf2.format(x.r2_range_60d[0]) + ' – ' + nf2.format(x.r2_range_60d[1])) : '—'}). ${'كلما انخفض، قلّ ما يفسّره النموذج وصار «غير المفسَّر» قريبًا من حركة الذهب نفسها.'}</p>
+    <p class="sub">${'استقرار المعاملات (مداها في 60 جلسة)'}: ${'الذهب % لكل نقطة مئوية في العائد الحقيقي'} ${num(B.real_yield)} (${rng(BR.real_yield)})، ${'ولكل 1% في الدولار'} ${num(B.dollar)} (${rng(BR.dollar)}).</p>
+    ${test ? `<h4>${'هل يستمر الجزء غير المفسَّر أم ينعكس؟'}</h4>
+    <div class="est-scroll"><table><thead><tr><th>${'نافذة الإشارة'}</th><th>${'الحكم'}</th><th>${'عدد المشاهدات'}</th><th>${'صعد الذهب بعدها'}</th><th>${'الدقة المتوازنة'}</th><th>${'نطاق الثقة 95%'}</th><th>${'النصفان'}</th></tr></thead><tbody>${test}</tbody></table></div>
+    <p class="sub">${'الاختبار: اتجاه الذهب في الـ'} ${bd(+T.ahead_days || 0)} ${'يومًا التالية بعد جزء غير مفسَّر موجب أو سالب، بمشاهدة واحدة لكل نافذة كاملة فلا تتداخل. الدقة المتوازنة تساوي 50% حين لا علاقة، أيًّا كانت نسبة صعود الذهب: فوقها استمرار وتحتها انعكاس. الحكم يحتاج دلالة بعد تصحيح Holm واتفاق نصفَي العيّنة. المواصفة سُجّلت قبل تشغيله.'}</p>` : ''}
+    <p class="sub"><b>${'مؤشر، لا تقدير ولا توصية.'}</b> ${'لا يحدد سبب الجزء غير المفسَّر ولا ينسبه إلى أي جهة. نموذج بعاملين فقط، ومعاملاته تتغير مع الوقت.'}</p></div>`;
+}
+
 R.macro = () => {
   const m = DATA.macro || {}, r = m.real10 || [];
   let h = head('محرّكات الماكرو: العوائد والدولار',
@@ -1810,6 +1832,7 @@ R.macro = () => {
   h += usdCotHTML(DATA.usd_cot, m.dxy || []);
   // الارتباطات من data.estimates بعتبة الدلالة، بدل قراءة «الطبيعي/الملاذ» السابقة (الدليل 2.1 البند 9)
   h += estCorr();
+  h += residHTML();
   h += liqHTML();
   const P = state.macroP || '1y', from = P === 'all' ? '0000' : new Date(Date.now() - (P === '1y' ? 365 : 1095) * 864e5).toISOString().slice(0, 10);
   h += chips('macrop', MACRO_P(), P);
