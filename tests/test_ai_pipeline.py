@@ -495,6 +495,10 @@ check(st6["ok"] and page6["status"]["directional_drivers"] == 3 and page6["statu
       f"run: two drivers on the same input count as one confirmation {page6 and page6['status']}")
 check("فلا يُعدّ تأكيدًا مستقلًا" in page6["drivers"][1] and ap.LABELS["us_10y_real_yield_tips_pct"] in page6["drivers"][1]
       and "مستقلًا" not in page6["drivers"][0] and "مستقلًا" not in page6["drivers"][2], "page: the repeated driver says which driver it repeats")
+two["drivers"][1]["direction"] = "up"
+page6b, _, st6b = ap.run(g6, rows, TODAY, fake([resp(two)]), "claude-opus-5-5", now_utc=dt.datetime(2026, 12, 5, 14, tzinfo=dt.timezone.utc))
+check(st6b["ok"] and "متعاكسان" in page6b["drivers"][1] and "مستقلًا" not in page6b["drivers"][1] and page6b["status"]["independent_drivers"] == 2,
+      "page: two drivers on one input pointing opposite ways are called opposite, not a repeated confirmation")
 
 # ---------------------------------------------------------------- اختبار المتغيرات الثلاثة (المرحلة 6 من «الرصد المبكر»)
 # بيانات اصطناعية فقط: مواعيد نشر COT الاستثنائية، وعدم استعمال مراكز قبل نشرها، وعدم تداخل المشاهدات، والحكم بجهته.

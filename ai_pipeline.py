@@ -22,7 +22,8 @@ from urllib.parse import urlparse
 HORIZON_DAYS, BAND = 14, 0.02          # تعريف سؤال التوقع نفسه (OUTLOOK_DAYS وOUTLOOK_BAND في fetch_gold.py)، لا يُغيَّر هنا
 HIDDEN = ("hidden_correlations", "hidden_nowcasts")
 # سياسة ما يصل إلى الحكم، وتدخل البصمة: تُغيَّر مع كل تغيير في أهلية البيانات أو تحويلها كي لا يختلط سجلان
-INPUT_POLICY = "2026-12-26: an estimate reaches the judge only when judge_eligible; none is"
+INPUT_POLICY = ("2026-12-26: an estimate reaches the judge only when judge_eligible; none is. "
+                "code_audit carries context_sections and depends_on (change this line with DEPENDS_ON or the context rule)")
 SHOWN = ("display_only", "judge_eligible")      # حالات التقدير التي تسمح بعرض رقمه (eligibility في fetch_gold.py)
 JUDGE_ONLY = ("your_track_record",)    # يراه الحكم، ولا يدخل جدول الصفحة
 NOWCAST_SECTIONS = {"cot_contracts": "cot_managed_money", "central_banks": "central_banks",
@@ -568,7 +569,8 @@ def writer_template(judge, table, audit, base, prev=None):
                 when += "، أقدم من أفق التوقع (سياق)"
         early = _early(sec, table) if sec in NOWCAST_SECTIONS else "لا تقدير مبكر"
         basis = "رقم رسمي" if d.get("basis") == "official" else "تقدير"
-        once = "" if same is None else f"؛ يعتمد على المدخل نفسه الذي يعتمد عليه «{L(drivers[same]['section'])}»، فلا يُعدّ تأكيدًا مستقلًا"
+        once = "" if same is None else (f"؛ يعتمد على المدخل نفسه الذي يعتمد عليه «{L(drivers[same]['section'])}»، " + (
+            "فلا يُعدّ تأكيدًا مستقلًا" if drivers[same].get("direction") == d.get("direction") else "وهما متعاكسان في الاتجاه"))
         lines.append(f"{L(sec)} ({basis}؛ {when}؛ التقدير المبكر: {early}{once}): {d.get('why') or ''}".strip())
     audit_lines = []
     for r in audit.get("rows") or []:
