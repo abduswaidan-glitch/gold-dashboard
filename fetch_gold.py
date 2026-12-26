@@ -383,11 +383,14 @@ def safe_gold_table(html_text):
     oz_row = next((r for r in rows if any("万盎司" in c for c in r)), None)
     if not months or not oz_row:
         raise RuntimeError("SAFE: the reserve table or its gold quantity row was not found")
-    vals = [c for c in oz_row[1:]]                          # الخلية الأولى عنوان الصف
+    vals = [re.sub(r"[\s,，]+", "", c) for c in oz_row[1:]]   # الخلية الأولى عنوان الصف
+    odd = [c for c in vals if c and not re.fullmatch(r"\d+万盎司", c)]
+    if odd:                                                 # خلية غير فارغة بصيغة غير متوقعة: فشل، لا شهر يسقط بصمت
+        raise RuntimeError(f"SAFE: unexpected gold quantity cell {odd[0][:30]!r}")
     out = {}
     for i, m in enumerate(months):
         pair = vals[2 * i:2 * i + 2]
-        nums = {int(x.group(1)) for x in (re.fullmatch(r"(\d+)万盎司", c) for c in pair) if x}
+        nums = {int(c[:-3]) for c in pair if c}
         if len(nums) > 1:
             raise RuntimeError(f"SAFE: the two columns of {m} disagree {sorted(nums)}")
         if nums:
@@ -416,7 +419,8 @@ def fetch_safe():
         try:
             oz.update(safe_gold_table(page))
         except RuntimeError as e:
-            if y == max(pages):
+            # صفحة أحدث سنة تفشل المصدر، إلا صفحة السنة الجديدة في يناير وفبراير قبل أول رقم فيها والسنة السابقة مقروءة
+            if y == max(pages) and not (oz and y == year and dt.date.today().month <= 2):
                 raise
             log("SAFE", y, _err(e))
     if not oz:

@@ -95,6 +95,37 @@ def raises(fn):
 check("gold quantity row" in raises(lambda: F.safe_gold_table(table(2026, OZ26).replace("万盎司", "oz"))), "table: no quantity row -> clear failure")
 check("disagree" in raises(lambda: F.safe_gold_table(table(2026, OZ26).replace("<td>7894万盎司</td><td>7894万盎司</td>", "<td>7894万盎司</td><td>7984万盎司</td>"))),
       "table: the two columns of a month disagree -> failure, not a guess")
+loose = table(2026, OZ26).replace("<td>7894万盎司</td><td>7894万盎司</td>", "<td><span>7,894</span>\n<span>万盎司</span></td><td>7894&nbsp;万盎司</td>")
+check(F.safe_gold_table(loose).get("2026-11-01") == 78_940_000, "table: spaces, commas and split markup inside a cell do not drop the month")
+check("unexpected" in raises(lambda: F.safe_gold_table(table(2026, OZ26).replace("<td>7894万盎司</td><td>7894万盎司</td>", "<td>约7894万盎司</td><td></td>"))),
+      "table: a non-empty cell in an unknown form -> failure, the month is not dropped silently")
+
+
+def fetch_on(day, pages):
+    class D(real_date):
+        @classmethod
+        def today(cls):
+            return day
+    old, F.dt.date = dict(PAGES), D
+    PAGES.update(pages)
+    try:
+        return F.fetch_safe()["china_safe"]["series"]
+    finally:
+        F.dt.date = real_date
+        PAGES.clear()
+        PAGES.update(old)
+
+
+T26, DEC26 = F.SAFE_HOST + "/safe/2026/0206/27116.html", real_date(2026, 12, 26)
+check("gold quantity row" in raises(lambda: fetch_on(DEC26, {T26: table(2026, OZ26).replace("万盎司", "oz")})),
+      "fetch: a broken table on the newest year's page fails the source, last year's data alone is not passed off as current")
+Y27 = {F.SAFE_INDEX: INDEX + '<a href="/safe/2027/0105/28001.html">官方储备资产（2027年）</a>',
+       F.SAFE_HOST + "/safe/2027/0105/28001.html": table(2027, []),
+       T26: table(2026, OZ26 + [7950])}
+jan = fetch_on(real_date(2027, 1, 10), Y27)
+check(len(jan) == 12 and jan[-1] == ["2026-12-01", round(79_500_000 * F.OZ_KG)],
+      "fetch: in January a new year's page with no figure yet does not block December from last year's page")
+check(raises(lambda: fetch_on(real_date(2027, 3, 10), Y27)) != "", "fetch: the same empty page in March is a failure")
 PAGES[F.SAFE_INDEX] = "<html>maintenance</html>"
 check("index" in raises(F.fetch_safe), "fetch: an index without the yearly pages -> clear failure")
 
