@@ -857,13 +857,15 @@ CME_VOL_URL = "https://www.cmegroup.com/CmeWS/mvc/Volume/Details/F/437/{}/P"    
 
 
 def fetch_oi_daily():
-    """الـ Open Interest اليومي لعقود GC من نشرة CME اليومية؛ أسرع من تقرير COT الأسبوعي بثلاثة أيام."""
+    """الـ Open Interest اليومي لعقود GC من نشرة CME اليومية؛ أسرع من تقرير COT الأسبوعي بثلاثة أيام.
+    النشرة نفسها تفصّل العقود المفتوحة لكل شهر عقد، فتُحفظ أقرب الأشهر لمؤشر ضغط التسليم (المرحلة 4 من «الرصد المبكر»)."""
     hist = load(OI_DAILY, [])
-    have = {h[0] for h in hist}
+    months = load(OI_MONTHS, {})
+    have = {h[0] for h in hist} & set(months)
     errors, added = [], 0
     day = dt.date.today()
     # السجل القصير يُكمَّل حتى ~25 جلسة (لقراءة 15 جلسة)، ثم يكفي آخر أسبوع؛ وحدّ للطلبات في التشغيل الواحد
-    depth, asked = (40 if len(hist) < 20 else 8), 0
+    depth, asked = (40 if min(len(hist), len(months)) < 20 else 8), 0
     for back in range(1, depth):
         d = day - dt.timedelta(days=back)
         if d.weekday() > 4 or d.isoformat() in have or asked >= 30:
@@ -877,14 +879,107 @@ def fetch_oi_daily():
             if oi:
                 hist.append([d.isoformat(), int(oi), int(vol or 0)])
                 added += 1
+            by_month = {m["month"]: int(num(m.get("atClose")) or 0) for m in (j.get("monthData") or [])[:6] if m.get("month")}
+            if by_month:
+                months[d.isoformat()] = by_month
         except Exception as e:
             errors.append(f"{d}: {str(e)[:80]}")
     hist = sorted({h[0]: h for h in hist}.values())[-260:]
     if not hist:
         raise RuntimeError("CME daily OI: " + (" | ".join(errors) or "no data")[:240])
     save(OI_DAILY, hist)
+    save(OI_MONTHS, dict(sorted(months.items())[-200:]))
     log(f"CME daily OI ok: {len(hist)} days, latest {hist[-1]}" + (f" ({len(errors)} days failed)" if errors else ""))
     return {"oi_daily": hist[-120:]}
+
+
+# ---------------------------------------------------------------- ضغط تسليم COMEX (المرحلة 4 من «الرصد المبكر»)
+# مؤشر وصفي لا توقّع: عقود شهر التسليم القادم المفتوحة (العقد 100 أونصة) مقابل المخزون المسجَّل الجاهز للتسليم،
+# مقارنةً بالدورة السابقة عند العدد نفسه من الجلسات قبل أول يوم إشعار، لأن معظم العقود تُرحَّل قبل ذلك اليوم.
+OI_MONTHS = os.path.join("data", "oi_months.json")
+GC_DELIVERY = (2, 4, 6, 8, 10, 12)                          # أشهر التسليم النشطة لعقد الذهب
+GC_OZ = 100                                                 # أونصات العقد الواحد
+MONTH_ABBR = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+
+
+def first_notice(year, month):
+    """أول يوم إشعار لعقد GC: آخر يوم عمل من الشهر السابق لشهر التسليم.
+    shortcut: يتجاهل العطل الرسمية فيخطئ يومًا إن وقعت عطلة آخر الشهر، يُستبدل بتقويم CME عند أول خطأ."""
+    d = dt.date(year, month, 1) - dt.timedelta(days=1)
+    while d.weekday() > 4:
+        d -= dt.timedelta(days=1)
+    return d
+
+
+def sessions_between(a, b):
+    """أيام العمل بعد a حتى b. shortcut: يتجاهل العطل الرسمية كما في first_notice، فالعدد تقريبي وقد تنزاح مقارنة الدورتين يومًا أو يومين."""
+    n = 0
+    while a < b:
+        a += dt.timedelta(days=1)
+        n += a.weekday() < 5
+    return n
+
+
+def registered_flows(deps, days=20):
+    """ما جرى للمخزون المسجَّل في آخر `days` تقريرًا، بالأونصات، لكل مستودع ويوم على حدة:
+    انخفاض المسجَّل الذي قابله ارتفاع «المؤهَّل» في المستودع نفسه واليوم نفسه نقلٌ بين الفئتين يبقى داخل الخزائن، والباقي خرج منها فعلًا."""
+    dates = sorted({r[0] for s in deps.values() for r in s})[-(days + 1):]
+    if len(dates) < 2:
+        return None
+    kg = {"to_eligible": 0.0, "left": 0.0, "from_eligible": 0.0, "arrived": 0.0}
+    for s in deps.values():
+        s = sorted(s)
+        days = [r[0] for r in s]
+
+        def at(day):                                        # مستودع لم يظهر بعد أو اختفى من التقرير: رصيده صفر؛ ويوم ناقص في الوسط: آخر رصيد
+            i = bisect.bisect_right(days, day) - 1
+            return (0, 0) if i < 0 or day > days[-1] else s[i][1:3]
+        for d0, d1 in zip(dates, dates[1:]):
+            a, b = at(d0), at(d1)
+            dr, de = b[0] - a[0], b[1] - a[1]
+            if dr < 0:
+                t = min(-dr, max(de, 0))
+                kg["to_eligible"] += t
+                kg["left"] += -dr - t
+            elif dr > 0:
+                t = min(dr, max(-de, 0))
+                kg["from_eligible"] += t
+                kg["arrived"] += dr - t
+    return {"from": dates[0], "to": dates[-1], **{k: round(v / OZ_KG) for k, v in kg.items()}}
+
+
+def delivery_pressure(months, comex, today):
+    """عقود شهر التسليم القادم مقابل المسجَّل، ومقارنتها بالدورة السابقة عند العدد نفسه من الجلسات قبل أول إشعار."""
+    reg = sorted(comex.get("registered") or [])
+    reg_days = [r[0] for r in reg]
+
+    def cycle(y, m):
+        name, fnd = f"{MONTH_ABBR[m - 1]} {y}", first_notice(y, m)
+        rows = []
+        for day in sorted(months):
+            oi, i = (months[day] or {}).get(name), bisect.bisect_right(reg_days, day) - 1
+            if oi is None or i < 0 or day >= fnd.isoformat():
+                continue                                    # بعد أول إشعار يصير المتبقي «قائمًا للتسليم»: قراءة أخرى
+            oz = reg[i][1] / OZ_KG
+            rows.append([day, sessions_between(dt.date.fromisoformat(day), fnd), oi, round(oi * GC_OZ / oz, 4), round(oz), reg[i][0]])
+        return {"contract": name, "first_notice": fnd.isoformat(), "rows": rows}
+
+    y, m = today.year, today.month
+    cycles = [(yy, mm) for yy in (y - 1, y, y + 1) for mm in GC_DELIVERY]
+    nxt = next(i for i, c in enumerate(cycles) if first_notice(*c) > today)
+    cur, prev = cycle(*cycles[nxt]), cycle(*cycles[nxt - 1])
+    if not cur["rows"]:
+        return None
+    day, left, oi, ratio, reg_oz, reg_day = cur["rows"][-1]
+    near = min(prev["rows"], key=lambda r: abs(r[1] - left), default=None)
+    return {"asof": day, "contract": cur["contract"], "first_notice": cur["first_notice"], "sessions_left": left,
+            "oi": oi, "oz": oi * GC_OZ, "registered_oz": reg_oz, "registered_date": reg_day, "ratio": ratio,
+            "series": [r[:4] for r in cur["rows"][-40:]],
+            "prev": {"contract": prev["contract"], "first_notice": prev["first_notice"],
+                     "same": near[:4] if near and abs(near[1] - left) <= 1 else None,
+                     "first": prev["rows"][0][:4] if prev["rows"] else None,
+                     "eve": prev["rows"][-1][:4] if prev["rows"] and prev["rows"][-1][1] <= 2 else None},
+            "flows": registered_flows(comex.get("depositories") or {})}
 
 
 # ---------------------------------------------------------------- CME COMEX
@@ -5842,6 +5937,13 @@ def main():
             data["positioning"] = pos
     except Exception as e:
         log("positioning FAILED:", _err(e))
+    data.pop("delivery_pressure", None)                     # لا تبقى قراءة قديمة من الملف السابق إن تعذّر الحساب
+    try:
+        dp = delivery_pressure(load(OI_MONTHS, {}), data.get("comex") or {}, dt.datetime.fromisoformat(now).date())
+        if dp:
+            data["delivery_pressure"] = dp
+    except Exception as e:
+        log("delivery pressure FAILED:", _err(e))
     try:
         data["direction_filter"] = direction_filter(data)
         stable_zone_ids(data["direction_filter"], state)
