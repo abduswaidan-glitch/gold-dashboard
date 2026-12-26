@@ -478,13 +478,26 @@ check(st6["ok"] and st6["calls"] == 2 and "context_section_needs_direction_uncle
       f"run: an old section cited as direction is rejected, named in the retry note and logged {st6}")
 sent = json.loads(calls[0])["code_audit"]
 check("central_banks" in sent["context_sections"] and sent["depends_on"]["futures_positioning"] == ["cftc_cot", "cme_open_interest"]
-      and set(sent["depends_on"]) == sections and not set(sent["depends_on"]) & set(ap.HIDDEN + ap.JUDGE_ONLY),
+      and set(sent["depends_on"]) == sections and not set(sent["depends_on"]) & set(ap.HIDDEN + ap.JUDGE_ONLY)
+      and set(sent["context_sections"]) <= sections and "country_moves_latest_month" in ap.context_sections(json.loads(calls[0])["code_audit"]),
       "run: the judge is sent the context sections and the input of every section it may name")
 check("code_audit.context_sections" in ap.JUDGE_SYSTEM and "code_audit.depends_on" in ap.JUDGE_SYSTEM, "judge instructions name both rules")
-many = [drv("us_10y_real_yield_tips_pct", ry, "down"), drv("us_10y_breakeven_inflation_pct", ry, "down"), drv("us_10y_nominal_yield_pct", ry, "down"),
-        drv("cot_contracts", ry, "up"), drv("futures_positioning", ry, "up"), drv("dollar_index_dxy", ry, "unclear"),
-        drv("gold_etfs", ry, "up"), drv("global_gold_etfs_wgc_latest_month", ry, "unclear"), drv("no_such_section", ry, "up"), drv("no_such_section", ry, "down"), drv("another_unknown", ry, "up")]
+own = lambda sec, direction: drv(sec, sec + ".x", direction)
+many = [own("us_10y_real_yield_tips_pct", "down"), own("us_10y_breakeven_inflation_pct", "down"), own("us_10y_nominal_yield_pct", "down"),
+        own("cot_contracts", "up"), own("futures_positioning", "up"), own("dollar_index_dxy", "unclear"),
+        own("gold_etfs", "up"), own("global_gold_etfs_wgc_latest_month", "unclear"), own("no_such_section", "up"), own("no_such_section", "down"), own("another_unknown", "up")]
 check(ap.shared_inputs(many) == [None, 0, 1, None, 3, None, None, None, None, 8, None], f"shared inputs: {ap.shared_inputs(many)}")
+check(ap.shared_inputs([own("us_10y_real_yield_tips_pct", "down"), own("us_10y_nominal_yield_pct", "down"), own("us_10y_breakeven_inflation_pct", "down")]) == [None, None, 0],
+      "shared inputs: a driver that repeats two higher drivers names the first; in this order two of the three are independent")
+check(ap.shared_inputs([drv("us_10y_real_yield_tips_pct", ry, "down"), drv("dollar_index_dxy", ry, "up")]) == [None, 0],
+      "shared inputs: a driver citing another section's number shares that section's input")
+check(ap.shared_inputs([drv("vix", "news[0]", "up"), drv("gold_etfs", "news[0]", "up")]) == [None, None], "shared inputs: a news item is not a shared input")
+for bad in ("Up", None):
+    o, e = ap.gate_judge(resp(judge_obj(drivers=[drv("cot_contracts", "cot_contracts.managed_money.net", "unclear"), drv("us_10y_real_yield_tips_pct", ry, bad)])), table, sections, ctx)
+    check(o is None and e == ["drivers[1]:direction"], f"gate: a driver's direction must be up, down or unclear ({bad!r}) {e}")
+hand = {"rows": [{"section": "us_10y_real_yield_tips_pct", "status": "older_than_horizon"}, {"section": "vix", "status": "undated"}]}
+check(ap.context_sections(hand) == {"us_10y_real_yield_tips_pct"},
+      f"context: a section with one fresh input of two is not context, and an undated section is not old {ap.context_sections(hand)}")
 check(ap.shared_inputs([drv("gold_etfs", ry, "unclear"), drv("global_gold_etfs_wgc_latest_month", ry, "up")]) == [None, None],
       "shared inputs: a driver without direction is not a confirmation, so nothing repeats it")
 two = judge_obj(drivers=[drv("us_10y_real_yield_tips_pct", ry, "down"), drv("us_10y_breakeven_inflation_pct", "us_10y_real_yield_tips_pct.value", "down"),
@@ -499,6 +512,16 @@ two["drivers"][1]["direction"] = "up"
 page6b, _, st6b = ap.run(g6, rows, TODAY, fake([resp(two)]), "claude-opus-5-5", now_utc=dt.datetime(2026, 12, 5, 14, tzinfo=dt.timezone.utc))
 check(st6b["ok"] and "متعاكسان" in page6b["drivers"][1] and "مستقلًا" not in page6b["drivers"][1] and page6b["status"]["independent_drivers"] == 2,
       "page: two drivers on one input pointing opposite ways are called opposite, not a repeated confirmation")
+four = judge_obj(drivers=[drv("cot_contracts", "cot_contracts.managed_money.net", "up"), drv("us_10y_real_yield_tips_pct", ry, "unclear"),
+                          drv("us_10y_real_yield_tips_pct", ry, "down"), drv("us_10y_breakeven_inflation_pct", ry, "down")])
+page6c, _, st6c = ap.run(g6, rows, TODAY, fake([resp(four)]), "claude-opus-5-5", now_utc=dt.datetime(2026, 12, 5, 14, tzinfo=dt.timezone.utc))
+check(st6c["ok"] and page6c["status"]["directional_drivers"] == 3 and page6c["status"]["independent_drivers"] == 2
+      and "مستقلًا" in page6c["drivers"][3] and ap.LABELS["cot_contracts"] not in page6c["drivers"][3] and "مستقلًا" not in page6c["drivers"][2],
+      f"page: an unclear driver is not counted, and the note names the driver that is repeated, not the top one {page6c and page6c['status']}")
+apart = judge_obj(drivers=[drv("cot_contracts", "cot_contracts.managed_money.net", "up"), drv("us_10y_real_yield_tips_pct", ry, "down")])
+page6d, _, st6d = ap.run(g6, rows, TODAY, fake([resp(apart)]), "claude-opus-5-5", now_utc=dt.datetime(2026, 12, 5, 14, tzinfo=dt.timezone.utc))
+check(st6d["ok"] and (page6d["status"]["directional_drivers"], page6d["status"]["independent_drivers"]) == (2, 2) and not any("مستقلًا" in x or "متعاكسان" in x for x in page6d["drivers"]),
+      f"page: two drivers on different inputs are two independent confirmations {page6d and page6d['status']}")
 
 # ---------------------------------------------------------------- اختبار المتغيرات الثلاثة (المرحلة 6 من «الرصد المبكر»)
 # بيانات اصطناعية فقط: مواعيد نشر COT الاستثنائية، وعدم استعمال مراكز قبل نشرها، وعدم تداخل المشاهدات، والحكم بجهته.
@@ -518,6 +541,14 @@ check(F.cot_release_of("2025-11-04") == ("2025-12-09", "cftc_notice") and F.cot_
       and len(F.COT_RELEASE_EXCEPTIONS) == 20 and sum(k.startswith("2025") for k in F.COT_RELEASE_EXCEPTIONS) == 13
       and all(dt.date.fromisoformat(v) > dt.date.fromisoformat(k) + dt.timedelta(days=5) for k, v in F.COT_RELEASE_EXCEPTIONS.items()),
       "cot releases: thirteen shutdown dates of 2025 and seven of 2023, each later than the usual three days")
+check(" ".join(f"{k[2:]}>{v[5:]}" for k, v in sorted(F.COT_RELEASE_EXCEPTIONS.items())) ==
+      "23-01-31>02-24 23-02-07>03-03 23-02-14>03-08 23-02-21>03-10 23-02-28>03-14 23-03-07>03-16 23-03-14>03-21 "
+      "25-09-30>11-19 25-10-07>11-21 25-10-14>11-25 25-10-21>12-02 25-10-28>12-05 25-11-04>12-09 25-11-10>12-10 25-11-18>12-12 "
+      "25-11-25>12-15 25-12-02>12-17 25-12-09>12-19 25-12-16>12-23 25-12-23>12-29" and F.COT_RELEASE_UNKNOWN == ("2018-12-24", "2019-02-26"),
+      "cot releases: every date of the two CFTC notices, and the backlog period")
+check(gt.cot_known("2024-12-23") == "2024-12-30" and gt.cot_known("2018-12-24") is None and gt.cot_known("2019-02-26") is None
+      and gt.cot_known("2018-12-18") == "2018-12-24" and gt.cot_known("2019-03-05") == "2019-03-11",
+      "cot known: Monday positions wait a full week, and the backlog period is closed at both ends")
 check(gt.cot_known("2025-11-04") == "2025-12-09" and gt.cot_known("2024-06-04") == "2024-06-10" and gt.cot_known("2019-01-08") is None
       and gt.cot_known("2025-11-11") is None and gt.cot_known("2023-02-06") is None and gt.cot_known("2025-09-23") == "2025-09-29",
       "cot known: the notice date, else the Monday after; unknown inside the 2018-19 backlog or off the notice's own dates")
@@ -527,6 +558,9 @@ flat = {d: 1.0 for d in wd}
 jump = {d: 100.0 if d < "2025-11-12" else 150.0 if d <= "2025-12-10" else 140.0 for d in wd}
 one = gt.observations([["2025-10-28", 100, 50], ["2025-11-04", 120, 50]], flat, flat, jump)["cot_managed_money"]
 check(one == [(True, False, "2025-11-04")], f"shutdown: positions of 4 November 2025 enter only after 9 December {one}")
+check(gt.observations([["2025-10-28", 100, 50], ["2025-11-04", 120, 90]], flat, flat, jump)["cot_managed_money"] == [(False, False, "2025-11-04")]
+      and gt.observations([["2025-10-28", 100, 50], ["2025-11-04", 110, 60]], flat, flat, jump)["cot_managed_money"] == [],
+      "cot signal: longs up but shorts up more is a negative signal, and an unchanged net position is no signal")
 early = {**jump, **{d: 100.0 for d in wd if "2025-12-09" < d <= "2025-12-10"}}       # سعر 10 ديسمبر هو سعر الدخول
 check(gt.observations([["2025-10-28", 100, 50], ["2025-11-04", 120, 50]], flat, flat, early)["cot_managed_money"] == [(True, True, "2025-11-04")],
       "shutdown: the entry is the first close after the release day")
@@ -540,9 +574,17 @@ gaps = [(dt.date.fromisoformat(b[2]) - dt.date.fromisoformat(a[2])).days for a, 
 check(len(obs) == 10 and set(gaps) == {14} and all(o[1] for o in obs) and obs[0][2] == tues[1], f"weekly: every second report, outcomes do not overlap {len(obs)} {gaps}")
 check([o[0] for o in obs] == [False] * 10 and all(mm[tues.index(o[2])][1] > mm[tues.index(o[2])][2] for o in obs),
       "weekly: the signal is the sign of the change in the net position, not of the position")
-late = {d: 1.0 for d in wd if d >= tues[10]}
-check(gt.observations(mm, late, late, up)["cot_managed_money"][0][2] >= tues[10], "period: the three variables start where the yield and dollar series start")
+late, full = {d: 1.0 for d in wd if d >= tues[10]}, {d: 1.0 for d in wd}
+check(all(gt.observations(mm, a, b, up)["cot_managed_money"][0][2] >= tues[10] for a, b in ((late, late), (late, full), (full, late))),
+      "period: COT starts where the later of the yield and dollar series starts")
+# عطلة في جلسة الدخول: الدخول يتأخر يومًا، فيقع دخول التقرير بعد التالي على 13 يومًا فقط ويُترك. البعد يُقاس بين الدخولين
+alt = [[d, 1000 + (20 if i % 2 else 0), 50] for i, d in enumerate(tues)]
+shut = {d: v for d, v in up.items() if d != (dt.date.fromisoformat(tues[1]) + dt.timedelta(days=7)).isoformat()}
+check([o[2] for o in gt.observations(alt, full, full, shut)["cot_managed_money"]][:3] == [tues[1], tues[4], tues[6]]
+      and [o[2] for o in gt.observations(alt, full, full, up)["cot_managed_money"]][:3] == [tues[1], tues[3], tues[5]],
+      "no overlap: fourteen days are counted between entries, so an entry delayed by a holiday pushes the next one out")
 check(gt.observations([[tues[0], 1, 0], ["2026-12-15", 2, 0]], flat, flat, {**up, "2026-12-30": 1.0, "2027-01-20": 2.0, "2027-01-27": 3.0})["cot_managed_money"] == []
+      and gt.observations([[tues[0], 1, 0], ["2026-12-14", 2, 0]], flat, flat, {**up, "2026-12-30": 1.0, "2027-01-20": 2.0, "2027-01-27": 3.0})["cot_managed_money"] == []
       and len(gt.observations([[tues[0], 1, 0], ["2026-12-08", 2, 0]], flat, flat, {**up, "2026-12-30": 1.0, "2027-01-20": 2.0, "2027-01-27": 3.0})["cot_managed_money"]) == 1,
       "weekly only: positions under the twice-weekly schedule are left out")
 # العائد الحقيقي: إشارة كل 20 جلسة، والذهب يعاكسها في الـ 14 يومًا بعد الدخول. الدولار بلا علاقة. COT بلا بيانات كافية
@@ -563,15 +605,30 @@ check(res["real_yield_20d"]["verdict"] == "opposite" and res["real_yield_20d"]["
 check(res["dollar_20d"]["verdict"] == "none" and abs(res["dollar_20d"]["balanced_accuracy"] - 0.5) < 0.01 and res["dollar_20d"]["p_holm"] == 1.0, f"three variables: an unrelated variable gives none {res['dollar_20d']}")
 check(res["cot_managed_money"] == {"n": 10, "verdict": "none", "why": "too_few"} and set(res) == {"cot_managed_money", "real_yield_20d", "dollar_20d"},
       f"three variables: all three are reported, also the one without enough data {res['cot_managed_money']}")
-moved = {d: v for d, v in gold.items()}
-for j in range(21, len(wd), 20):                      # قفزة في جلسة الدخول نفسها لا تدخل النتيجة
-    moved = {d: v * (3 if d >= wd[j] else 1) for d, v in moved.items()}
-check(gt.observations([], real, dxy, moved)["real_yield_20d"] == gt.observations([], real, dxy, gold)["real_yield_20d"],
-      "entry: the close of the session after the signal day, so that session's move is outside the outcome")
+def jumped(k):                                        # الذهب يتضاعف ثلاثًا في الجلسة رقم k بعد كل يوم إشارة
+    marks, out, f = {wd[j] for j in range(20 + k, len(wd), 20)}, {}, 1.0
+    for d in wd:
+        f *= 3 if d in marks else 1
+        out[d] = gold[d] * f
+    return out
+
+
+base = gt.observations([], real, dxy, gold)
+check(gt.observations([], real, dxy, jumped(3))["real_yield_20d"] == base["real_yield_20d"] and gt.observations([], real, dxy, jumped(4))["real_yield_20d"] != base["real_yield_20d"],
+      "entry: the yield enters at the close of the third session after the signal day (its source is up to two business days late)")
+check(gt.observations([], real, dxy, jumped(1))["dollar_20d"] == base["dollar_20d"] and gt.observations([], real, dxy, jumped(2))["dollar_20d"] != base["dollar_20d"],
+      "entry: the dollar enters at the close of the session after the signal day")
+tail = lambda s: {d: v for d, v in s.items() if d >= wd[1000]}
+check([gt.observations([], a, b, gold)[n][0][2] for a, b in ((tail(real), dxy), (real, tail(dxy))) for n in ("real_yield_20d", "dollar_20d")] == [wd[1020]] * 4,
+      "period: the yield and the dollar both start where the later series starts")
+none = gt.run({"macro": {"dxy": list(dxy.items())}, "cot_disagg": {"mm": mixed}}, {"daily": list(gold.items())})
+check(all(v == {"n": 0, "verdict": "none", "why": "too_few"} for v in none.values()) and len(none) == 3, f"run: a missing series gives no observations and no error {none}")
 bend = {d: 2.0 + (0.03 * min(i, 10) - 0.01 * max(0, min(i, 20) - 10)) for i, d in enumerate(wd[:60])}     # صعود ثم تراجع أصغر داخل 20 جلسة
 check(gt.observations([], bend, {d: 100.0 for d in wd[:60]}, {d: 1000.0 + i for i, d in enumerate(wd[:60])})["real_yield_20d"] == [(True, True, wd[20])],
       "yield: the signal is the change over the whole 20 sessions")
-check(gt.GATE_TEST == {"ahead_days": 14, "alpha": 0.05, "min_n": 30, "sessions": 20, "entry_lag": 1} and gt.WEEKLY_BEFORE == "2026-12-14",
+check(gt.observations([], {d: 2.0 for d in wd[:60]}, {d: 50 * v for d, v in bend.items()}, {d: 1000.0 + i for i, d in enumerate(wd[:60])})["dollar_20d"] == [(True, True, wd[20])],
+      "dollar: a higher dollar over the 20 sessions is a positive signal")
+check(gt.GATE_TEST == {"ahead_days": 14, "alpha": 0.05, "min_n": 30, "sessions": 20, "entry_lag": 1, "real_yield_lag": 3} and gt.WEEKLY_BEFORE == "2026-12-14",
       "spec: the registered values")
 
 

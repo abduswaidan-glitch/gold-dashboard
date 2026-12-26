@@ -19,6 +19,11 @@ GATE_TEST = {
     "min_n": 30,          # أقل من ذلك: لا حكم ولا رقم
     "sessions": 20,       # العائد الحقيقي والدولار: التغير في 20 جلسة، ومشاهدة واحدة لكل 20 جلسة
     "entry_lag": 1,       # الدخول إغلاق الجلسة التالية لليوم الذي عُرفت فيه المعلومة
+    # تعديل معلن بعد التشغيل الأول (26 ديسمبر، ملاحظة «المبرمج GOLD»، قاعدة وقت التوفر ق8): مصدر المنصة للعائد الحقيقي (FRED)
+    # يتأخر يوم عمل إلى يومين وينشر بعد إغلاق الذهب (fetch_gold.nowcast_real_yield)، فقيمة يوم t لم تكن معروفة للمنصة عند
+    # إغلاق الجلسة التالية. افتراض متحفظ مكتوب، لا وقت نشر مقيس: تصل قبل إغلاق ثالث جلسة بعده، والدخول ذلك الإغلاق.
+    # للعائد الحقيقي وحده (الدولار سعر سوق لحظي). قُرّر قبل رؤية نتيجته، ونتيجة التشغيل الأول مسجلة في docs/OPERATIONS.md.
+    "real_yield_lag": 3,
     # الفترة واحدة للثلاثة: من أول يوم تتوفر فيه سلسلتا العائد الحقيقي والدولار معًا.
     # COT: الإشارة تغير صافي Managed Money (Long ناقص Short) عن التقرير السابق، للتقارير الأسبوعية فقط (مراكز قبل بدء
     #   الإصدارين الأسبوعيين). يوم المعرفة: تاريخ النشر في COT_RELEASE_EXCEPTIONS إن وُجد، وإلا الإثنين التالي لأسبوع
@@ -51,8 +56,8 @@ def cot_known(positions):
 def observations(mm, real10, dxy, gold):
     """{اسم المتغير: [(إشارة موجبة؟، صعد الذهب؟، يوم الإشارة)]} بمواصفة GATE_TEST. mm = صفوف [تاريخ، Long، Short، ...]."""
     T, dates = GATE_TEST, sorted(gold)
-    since = max(min(real10), min(dxy))
-    move = lambda day: F.forward_move(dates, gold, day, T["entry_lag"], T["ahead_days"])
+    since = max(min(real10, default="9999"), min(dxy, default="9999"))      # سلسلة غائبة: لا مشاهدة، لا خطأ
+    move = lambda day, lag=T["entry_lag"]: F.forward_move(dates, gold, day, lag, T["ahead_days"])
     cot, last_entry = [], None
     for prev, row in zip(mm, mm[1:]):
         known = cot_known(row[0]) if since <= row[0] < WEEKLY_BEFORE else None
@@ -65,11 +70,12 @@ def observations(mm, real10, dxy, gold):
             cot.append((signal > 0, rose, row[0]))
             last_entry = dates[e]
     named = {"cot_managed_money": cot}
-    for name, series, change in (("real_yield_20d", real10, lambda a, b: b - a), ("dollar_20d", dxy, lambda a, b: b / a - 1)):
+    for name, series, change, lag in (("real_yield_20d", real10, lambda a, b: b - a, T["real_yield_lag"]),
+                                      ("dollar_20d", dxy, lambda a, b: b / a - 1, T["entry_lag"])):
         ds = [d for d in sorted(series) if d >= since]
         named[name] = obs = []
         for i in range(T["sessions"], len(ds), T["sessions"]):
-            signal, rose = change(series[ds[i - T["sessions"]]], series[ds[i]]), move(ds[i])
+            signal, rose = change(series[ds[i - T["sessions"]]], series[ds[i]]), move(ds[i], lag)
             if signal and rose is not None:
                 obs.append((signal > 0, rose, ds[i]))
     return named

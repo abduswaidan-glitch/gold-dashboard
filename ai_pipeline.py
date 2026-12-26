@@ -92,10 +92,13 @@ def context_sections(audit):
 
 def shared_inputs(drivers):
     """لكل محرّك: رقم أول محرّك أعلى منه باتجاه (up أو down) يشاركه مدخلًا أصليًا، أو None. محرّك بلا اتجاه ليس تأكيدًا
-    فلا يُحسب ولا يُقارَن به. أي مدخل مشترك يكفي (تحفّظ: قد يعدّ دليلين مستقلّين جزئيًا دليلًا واحدًا، ولا يعدّ دليلًا مرتين)."""
+    فلا يُحسب ولا يُقارَن به. مداخل المحرّك مداخل قسمه ومداخل أقسام أدلته من الجدول (الأخبار ليست قسمًا). أي مدخل مشترك
+    يكفي: العدّ متحفظ ويتبع ترتيب المحرّكات (عائد حقيقي ثم تعادل ثم اسمي = مستقل واحد؛ حقيقي ثم اسمي ثم تعادل = اثنان)؛
+    قد يعدّ دليلين مستقلّين جزئيًا دليلًا واحدًا، ولا يعدّ دليلًا مرتين."""
     out, seen = [], []
     for i, d in enumerate(drivers):
-        deps = _deps(d.get("section")) if d.get("direction") in ("up", "down") else set()
+        own = [d.get("section")] + [p for p in (re.split(r"[.\[]", str(e))[0] for e in d.get("evidence_ids") or []) if p != "news"]
+        deps = set().union(*map(_deps, own)) if d.get("direction") in ("up", "down") else set()
         out.append(next((j for j, s in seen if s & deps), None))
         if deps:
             seen.append((i, deps))
@@ -408,6 +411,8 @@ def gate_judge(resp, table, sections, context=()):
         bad = [e for e in d.get("evidence_ids") or [] if e not in ok_ids]
         if bad or not d.get("evidence_ids"):
             errs.append(f"drivers[{i}]:evidence")
+        if d.get("direction") not in ("up", "down", "unclear"):
+            errs.append(f"drivers[{i}]:direction")
         if d.get("direction") in ("up", "down") and (d.get("section") in context or any(
                 re.split(r"[.\[]", str(e))[0] in context for e in d.get("evidence_ids") or [])):
             errs.append(f"drivers[{i}]:context_section_needs_direction_unclear")
