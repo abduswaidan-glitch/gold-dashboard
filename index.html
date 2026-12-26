@@ -578,11 +578,43 @@ function etToUtc(dateStr, h, mi){
   return new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate(), h + off, mi));
 }
 const addDays = (d, n) => new Date(toDate(d).getTime() + n * 864e5).toISOString().slice(0, 10);
-/* release of a COT report: data as of Tuesday, published Friday 15:30 New York time (or later after a holiday) */
+/* release of a COT report (20 Dec 2026): from the official CFTC schedule in DATA.cot_schedule. Twice a week since 16 Dec 2026:
+   Wednesday = Monday's positions, Friday = Wednesday's, 15:30 New York; holiday delays are in the schedule. Before it: Tuesday's
+   positions on Friday, and the moment we first saw the report when it came within 4 days */
+const COT_REL = () => { const m = {}; ((DATA.cot_schedule || {}).releases || []).forEach(([r, p]) => { m[p] = r; }); return m; };
+const COT_BASIS = {late: 'متأخر عن جدول CFTC', early: 'قبل موعده في جدول CFTC', off_schedule: 'خارج جدول CFTC'};
 function cotRelease(src, d){
-  const seen = ((DATA.releases || {})[src] || {})[d], sched = etToUtc(addDays(d, 3), 15, 30);
+  /* first, what was recorded when these positions arrived: CFTC's own update time (rowsUpdatedAt) and its basis */
+  const lab = (DATA.cot_releases || {})[d];
+  if (lab && lab.utc) return {when: new Date(lab.utc), observed: false, sched: lab.listed ? etToUtc(lab.listed, 15, 30) : null,
+    official: true, basis: lab.basis, note: COT_BASIS[lab.basis] || ''};
+  if (lab && lab.basis === 'off_schedule') return {when: null, observed: false, sched: null, basis: 'off_schedule', note: COT_BASIS.off_schedule};
+  const r = COT_REL()[d];
+  if (r) return {when: etToUtc(r, 15, 30), observed: false, sched: etToUtc(r, 15, 30), official: true};
+  const wd = toDate(d).getUTCDay(), seen = ((DATA.releases || {})[src] || {})[d], sched = etToUtc(addDays(d, wd === 2 ? 3 : 2), 15, 30);
   if (seen){ const s = new Date(seen); if (s - sched < 4 * 864e5) return {when: s, observed: true, sched}; }
   return {when: sched, observed: false, sched};
+}
+/* weekly comparison by positions date: the record nearest to (date - 7 x weeks) within 3 days, never "the previous release" */
+function weekBack(recs, i, weeks = 1){
+  if (!recs || i == null || i <= 0) return null;
+  const target = toDate(recs[i][0]).getTime() - weeks * 7 * 864e5;
+  let best = null;
+  for (let j = i - 1; j >= 0; j--){
+    const gap = (toDate(recs[j][0]).getTime() - target) / 864e5;
+    if (gap < -3) break;
+    if (Math.abs(gap) <= 3 && (best == null || Math.abs(gap) < best[0])) best = [Math.abs(gap), j];
+  }
+  return best ? best[1] : null;
+}
+/* freshness of COT from the schedule: stale only when a listed release has passed without its positions here */
+function cotFresh(src){
+  const x = (DATA.cot_schedule || {})[src], due = (DATA.cot_schedule || {}).last_due;
+  if (!x) return '';
+  const missed = due && due.release > x.release && Date.now() >= etToUtc(due.release, 15, 30).getTime();
+  return `<span class="fresh ${missed ? 'stale' : 'ok'}" title="${'جدول CFTC الرسمي، ومراقبة كل تحديث لما يُنشر خارجه'}">${missed
+    ? `${'فاته إصدار'} ${fDay.format(toDate(due.release))}`
+    : 'محدَّث تلقائيًا ✓'}</span>`;
 }
 function seenAt(src, d){ const s = ((DATA.releases || {})[src] || {})[d]; return s ? new Date(s) : null; }
 function untilText(t){
@@ -696,9 +728,13 @@ function rankedList(title, rows, k, maxAbs, monthly, nameFn){
 
 /* release / next-report chips */
 function cotChips(src, recs){
-  const d = last(recs)[0], r = cotRelease(src, d), next = etToUtc(addDays(d, 10), 15, 30);
-  return [`${'آخر تقرير صدر'}: ${fRel.format(r.when)}`, `${'بيانات المراكز كما في'} ${fDay.format(toDate(d))}`,
-    `${'التقرير القادم'}: ${fRel.format(next)}، ${untilText(next)}`.replace('، ', isAr() ? '، ' : ', ')];
+  const d = last(recs)[0], r = cotRelease(src, d), n = (DATA.cot_schedule || {}).next;
+  const out = [`${'آخر تقرير صدر'}: ${r.when ? fRel.format(r.when) : 'وقت النشر غير معروف'}${r.note ? ` (${r.note})` : ''}`,
+    `${'بيانات المراكز كما في'} ${fDay.format(toDate(d))}`];
+  if (n){ const t = new Date(n.utc);
+    out.push(`${'التقرير القادم'}: ${fRel.format(t)} (${'مراكز'} ${fDay.format(toDate(n.positions))})، ${untilText(t)}`.replace('، ', isAr() ? '، ' : ', ')); }
+  else out.push(`${'التقرير القادم'}: ${'جدول CFTC المحفوظ انتهى؛ يلزم نسخ الجديد'}`);
+  return out;
 }
 function seenChip(src, d){ const s = seenAt(src, d); return s ? `${'رُصد'}: ${fRel.format(s)}` : ''; }
 const dailyNext = () => `${'التقرير القادم'}: ${'كل يوم عمل، ويُفحص المصدر كل 3 ساعات'}`;
@@ -726,12 +762,14 @@ function flowModel(series, gross){
 }
 
 function lsModel(recs){
-  const r = (recs || []).slice(-(WINDOW + 4)), pts = [];
-  for (let i = 1; i < r.length; i++){
-    const [d, l, s, sp] = r[i], [, pl, ps, psp] = r[i - 1];
+  const all = recs || [], off = Math.max(0, all.length - (WINDOW + 1)), pts = [];
+  for (let i = Math.max(1, off); i < all.length; i++){
+    const [d, l, s, sp] = all[i], [, pl, ps, psp] = all[i - 1];
     const net = l - s, pnet = pl - ps, delta = net - pnet;
+    const j1 = weekBack(all, i, 1), j3 = weekBack(all, i, 3), nAt = j => j == null ? null : all[j][1] - all[j][2];
     pts.push({d, buy:l, sell:s, line:net, delta, pct: pnet ? delta / Math.abs(pnet) * 100 : null,
-      d3: i >= 3 ? net - (r[i - 3][1] - r[i - 3][2]) : null, dl: l - pl, ds: s - ps, sp: sp || 0, dsp: (sp || 0) - (psp || 0), rec: r[i]});
+      d3: i >= 3 ? net - (all[i - 3][1] - all[i - 3][2]) : null, dl: l - pl, ds: s - ps, sp: sp || 0, dsp: (sp || 0) - (psp || 0), rec: all[i],
+      w1: j1 == null ? null : net - nAt(j1), w1from: j1 == null ? null : all[j1][0], w3: j3 == null ? null : net - nAt(j3), w3from: j3 == null ? null : all[j3][0]});
   }
   return pts.slice(-WINDOW);
 }
@@ -789,7 +827,7 @@ function reportView(id, title, pts, cfg){
   const legend = `<div class="legend"><span><i style="background:var(--buy)"></i>${cfg.buy}</span><span><i style="background:var(--sell)"></i>${cfg.sell}</span>${cfg.line ? `<span><i style="background:var(--ink)"></i>${cfg.line}</span>` : ''}${pv.length >= 2 ? `<span><i class="lg-price"></i>${'سعر الذهب (GC)'}</span>` : ''}</div>`;
   const cells = cfg.cells(p, si, pts).map(c => `<div class="cell"><h4>${c.label}</h4><div class="cv">${c.v}</div><div class="cs">${c.sub || ''}</div></div>`).join('');
   const list = pts.map((q, i) => ({q, i})).reverse().map(({q, i}) =>
-    `<button class="rep" data-act="sel" data-rv="${esc(id)}" data-i="${i}" aria-pressed="${i === si}"><span>${cfg.rel ? fList.format(cfg.rel(q.d).when) : (monthly ? fMonth.format(toDate(q.d)) : fList.format(toDate(q.d)))}</span><span class="${cls(q.delta)}">${cfg.sfmt(q.delta)}</span></button>`).join('');
+    `<button class="rep" data-act="sel" data-rv="${esc(id)}" data-i="${i}" aria-pressed="${i === si}"><span>${cfg.rel ? (cfg.rel(q.d).when ? fList.format(cfg.rel(q.d).when) : fList.format(toDate(q.d))) : (monthly ? fMonth.format(toDate(q.d)) : fList.format(toDate(q.d)))}</span><span class="${cls(q.delta)}">${cfg.sfmt(q.delta)}</span></button>`).join('');
   return `<div class="rv" id="rv-${esc(id)}">
     <h3 class="rv-title">${title}</h3>${legend}
     <div class="rv-plot">${svg}<div class="ticks">${ticks}</div><div class="tt" dir="${isAr() ? 'rtl' : 'ltr'}" hidden></div></div>
@@ -802,7 +840,8 @@ function reportView(id, title, pts, cfg){
 function relLine(cfg, d, monthly){
   if (cfg.rel){
     const r = cfg.rel(d);
-    return `${'صدر'}: <b>${fRel.format(r.when)}</b>${r.observed ? '' : ` <span class="muted">(${'الموعد الرسمي'})</span>`}
+    const how = r.note ? r.note : r.basis === undefined && !r.observed ? 'الموعد الرسمي' : r.official ? 'جدول CFTC' : '';
+    return `${'صدر'}: <b>${r.when ? fRel.format(r.when) : 'وقت النشر غير معروف'}</b>${how ? ` <span class="muted">(${how})</span>` : ''}
       · ${'البيانات كما في'} ${fmtD(d, monthly)}`;
   }
   const seen = cfg.src ? seenAt(cfg.src, d) : null;
@@ -813,7 +852,8 @@ function panelHTML(id, i){
   const m = RVM[id]; if (!m) return '';
   const q = m.pts[i], c = m.cfg;
   const row = (k, v, cl) => `<div><span>${k}</span><b class="${cl}">${v}</b></div>`;
-  let h = `<div class="tt-d">${c.rel ? `${'صدر'} ${fList.format(c.rel(q.d).when)} <small class="muted">(${'بيانات'} ${fList.format(toDate(q.d))})</small>` : fmtD(q.d, c.monthly)}</div>`;
+  const rl = c.rel ? c.rel(q.d) : null;
+  let h = `<div class="tt-d">${rl ? `${'صدر'} ${rl.when ? fList.format(rl.when) : '—'}${rl.note ? ` · ${rl.note}` : ''} <small class="muted">(${'بيانات'} ${fList.format(toDate(q.d))})</small>` : fmtD(q.d, c.monthly)}</div>`;
   const gpRow = q.gp != null ? row('سعر الذهب', USD(q.gp), 'gold') : '';
   if (c.panel) return h + c.panel(q, row) + gpRow;
   h += row(c.buy, c.fmt(q.buy), 'up');
@@ -821,7 +861,10 @@ function panelHTML(id, i){
   if (c.extra) h += c.extra(q);
   h += row(c.pctLabel || 'نسبة التغير', q.pct == null ? '—' : sPCT(q.pct), 'ink');
   h += row(c.deltaLabel || 'الدلتا', c.sfmt(q.delta), 'orange');
-  h += row('دلتا آخر 3 تقارير', q.d3 == null ? '—' : c.sfmt(q.d3), q.d3 >= 0 ? 'blue' : 'down');
+  if ('w1' in q){                       /* COT: weekly by positions date, since one release is no longer one week */
+    h += row(`${'تغير الصافي خلال أسبوع'}${q.w1from ? ` (${'منذ'} ${fList.format(toDate(q.w1from))})` : ''}`, q.w1 == null ? '—' : c.sfmt(q.w1), q.w1 >= 0 ? 'blue' : 'down');
+    h += row(`${'خلال 3 أسابيع'}${q.w3from ? ` (${'منذ'} ${fList.format(toDate(q.w3from))})` : ''}`, q.w3 == null ? '—' : c.sfmt(q.w3), q.w3 >= 0 ? 'blue' : 'down');
+  } else h += row('دلتا آخر 3 تقارير', q.d3 == null ? '—' : c.sfmt(q.d3), q.d3 >= 0 ? 'blue' : 'down');
   return h + gpRow;
 }
 
@@ -963,7 +1006,7 @@ const star = b => GLOBAL_BANKS.has(b) ? ' ★' : '';
 ABOUT.banks = () => [
   ['ماذا يعرض؟', 'ثلاث نوافذ رسمية على نشاط البنوك في الذهب: مراكز Swap Dealers في تقرير COT، وتسليمات الذهب الفعلي في COMEX لكل بنك بالاسم، وحيازات خزائن البنوك في COMEX.'],
   ['المصادر وطريقة الحساب', 'COT من واجهة CFTC الرسمية لعقود COMEX Gold (الرمز 088691). التسليمات من تقرير CME اليومي Issues and Stops (ملف PDF نقرؤه آليًا)، والعقد = 100 أونصة ≈ 3.11 كغ. الخزائن من تقرير CME اليومي Gold Warehouse Stocks لكل مستودع على حدة.'],
-  ['التحديث', 'COT أسبوعي يصدر الجمعة عن بيانات الثلاثاء. التسليمات والخزائن يومية بعد إغلاق السوق، ويُبنى سجلهما يومًا بيوم منذ أول تشغيل.'],
+  ['التحديث', 'COT يصدر مرتين أسبوعيًا منذ 16 ديسمبر 2026: الأربعاء بمراكز الإثنين، والجمعة بمراكز الأربعاء، الساعة 3:30 مساءً بتوقيت نيويورك، والعطل الرسمية تؤخره حسب جدول CFTC. التسليمات والخزائن يومية بعد إغلاق السوق، ويُبنى سجلهما يومًا بيوم منذ أول تشغيل.'],
   ['الحدود', 'COT لا يسمّي البنوك. التسليمات تشمل حسابات العملاء (Customer) إلى جانب حساب البنك (House). والخزنة تحفظ ذهب البنك وعملائه معًا.'],
 ];
 
@@ -976,9 +1019,9 @@ R.banks = () => {
     const dis = DATA.cot_disagg || {}, recs = state.cotCat === 'prod' ? dis.prod : dis.swap;
     h += sourceWarn('cot');
     if (!recs || !recs.length) return h + noData();
-    h += `<div class="meta">${cotChips('cot', recs).map(c => `<span class="chip">${c}</span>`).join('')}${fresh(last(recs)[0], 11)}</div>`;
+    h += `<div class="meta">${cotChips('cot', recs).map(c => `<span class="chip">${c}</span>`).join('')}${cotFresh('cot')}</div>`;
     h += chips('cotcat', [['swap', 'Swap Dealers (البنوك الكبرى)'], ['prod', 'Producer/Merchant']], state.cotCat);
-    h += reportView('cot-' + state.cotCat, `آخر ${WINDOW} تقريرًا أسبوعيًا`, lsModel(recs), ctCfg({rel: d => cotRelease('cot', d),
+    h += reportView('cot-' + state.cotCat, `آخر ${WINDOW} تقريرًا`, lsModel(recs), ctCfg({rel: d => cotRelease('cot', d),
       buy: 'Long (شراء)', sell: 'Short (بيع)', line: 'صافي المركز',
       pctLabel: 'نسبة تغير الصافي', deltaLabel: 'دلتا الصافي', extra: lsExtra, cells: lsCells(state.cotCat === 'prod')}));
     return h;
@@ -1054,16 +1097,16 @@ R.banks = () => {
 
 /* ---------- COT Non-Commercial ---------- */
 ABOUT.noncomm = () => [
-  ['ماذا يعرض؟', 'مراكز فئة Non-Commercial في عقود الذهب، أي صناديق التحوط ومديري الأموال والمضاربين الكبار: Long شراء، وShort بيع، وSpread مراكز متقابلة. ومعها الصافي ودلتاه لآخر 20 أسبوعًا.'],
-  ['المصدر وطريقة الحساب', 'تقرير CFTC Legacy لعقود COMEX Gold (الرمز 088691) من الواجهة الرسمية. الصافي = Long − Short. الدلتا = تغير الصافي عن التقرير السابق، ودلتا آخر 3 تقارير = تغيره خلال ثلاثة أسابيع.'],
-  ['التحديث وتواريخ التقارير', 'تقرير COT يرصد المراكز كما كانت عند إغلاق يوم الثلاثاء، وتنشره CFTC يوم الجمعة الساعة 3:30 مساءً بتوقيت نيويورك. لذلك يُعرض كل تقرير بتاريخ نشره (الجمعة)، ومعه تاريخ بياناته (الثلاثاء). يبدأ الفحص من موعد النشر ويتكرر كل ساعة حتى يظهر التقرير، فيُسجَّل وقت ظهوره الفعلي. التقرير الحادي والعشرون يخرج من المخطط تلقائيًا.'],
+  ['ماذا يعرض؟', 'مراكز فئة Non-Commercial في عقود الذهب، أي صناديق التحوط ومديري الأموال والمضاربين الكبار: Long شراء، وShort بيع، وSpread مراكز متقابلة. ومعها الصافي ودلتاه لآخر 20 تقريرًا.'],
+  ['المصدر وطريقة الحساب', 'تقرير CFTC Legacy لعقود COMEX Gold (الرمز 088691) من الواجهة الرسمية. الصافي = Long − Short. الدلتا = تغير الصافي عن التقرير السابق. التغير خلال أسبوع وخلال 3 أسابيع يُقاس من أقرب تقرير قبل 7 و21 يومًا من تاريخ المراكز، لأن التقرير السابق لم يعد قبل أسبوع.'],
+  ['التحديث وتواريخ التقارير', 'منذ 16 ديسمبر 2026 تنشر CFTC تقرير COT مرتين أسبوعيًا الساعة 3:30 مساءً بتوقيت نيويورك: الأربعاء بمراكز الإثنين، والجمعة بمراكز الأربعاء، والعطل الرسمية تؤخر النشر يومًا أو يومين كما في جدولها. قبل ذلك كانت مراكز الثلاثاء تُنشر الجمعة. يُعرض كل تقرير بتاريخ نشره ومعه تاريخ مراكزه. يبدأ الفحص في موعد النشر من الجدول الرسمي ويتكرر في كل تحديث حتى يظهر، ولا فحص بين موعدين. التقرير الحادي والعشرون يخرج من المخطط تلقائيًا.'],
   ['الحدود', 'التصنيف تضعه CFTC بحسب نشاط المتداول المعلن، وقد تقع بعض المراكز في فئة غير متوقعة.'],
 ];
 
 R.noncomm = () => {
   const recs = DATA.noncomm || [];
   let h = head('COT Non-Commercial: المضاربون الكبار', '',
-    recs.length ? ['أسبوعي', ...cotChips('cot_legacy', recs)] : [], 'cot_legacy', recs.length ? fresh(last(recs)[0], 11) : '');
+    recs.length ? ['مرتين أسبوعيًا', ...cotChips('cot_legacy', recs)] : [], 'cot_legacy', recs.length ? cotFresh('cot_legacy') : '');
   h += about('noncomm', ABOUT.noncomm());
   if (!recs.length) return h + noData();
   const Lr = last(recs), net = Lr[1] - Lr[2], oi = Lr[4];
@@ -1071,7 +1114,7 @@ R.noncomm = () => {
     <div class="fig"><h3>${'صافي المركز (Long − Short)'}</h3><div class="v ${cls(net)}">${sCT(net)}</div><div class="sub">≈ ${sTN(net * CONTRACT_KG)}</div></div>
     <div class="fig"><h3>${'Long من إجمالي العقود المفتوحة'}</h3><div class="v">${oi ? bd(nf1.format(Lr[1] / oi * 100) + '%') : '—'}</div><div class="sub">Open Interest ${CT(oi)}</div></div>
     <div class="fig"><h3>${'Short من إجمالي العقود المفتوحة'}</h3><div class="v">${oi ? bd(nf1.format(Lr[2] / oi * 100) + '%') : '—'}</div><div class="sub">${'العقد = 100 أونصة ≈ 3.11 كغ'}</div></div></div>`;
-  h += reportView('noncomm', `آخر ${WINDOW} تقريرًا أسبوعيًا`, lsModel(recs), ctCfg({rel: d => cotRelease('cot_legacy', d),
+  h += reportView('noncomm', `آخر ${WINDOW} تقريرًا`, lsModel(recs), ctCfg({rel: d => cotRelease('cot_legacy', d),
     buy: 'Long (شراء)', sell: 'Short (بيع)', line: 'صافي المركز',
     pctLabel: 'نسبة تغير الصافي', deltaLabel: 'دلتا الصافي', extra: lsExtra, cells: lsCells(false)}));
   return h + posHTML();
@@ -1117,7 +1160,7 @@ function posHTML(){
   } else h += `<p class="explain">${'لا تتوفر بيانات CME اليومية حاليًا.'}</p>`;
   // الطبقة ٢: التأكيد
   const w = q.who, GN = {mm: 'Managed Money (صناديق)', swap: 'Swap Dealers (بنوك)', prod: 'المنتجون والتجار'};
-  h += `<h4 class="layer">${'٢. التأكيد: من فعلها؟'} <small class="muted">${`COT أسبوعي حتى ${fDay.format(toDate(q.oi_1w.to))}`} · ${ct(q.oi_1w.oi)} ${'عقدًا مفتوحًا'}</small></h4>
+  h += `<h4 class="layer">${'٢. التأكيد: من فعلها؟'} <small class="muted">${`COT حتى مراكز ${fDay.format(toDate(q.oi_1w.to))}`} · ${ct(q.oi_1w.oi)} ${'عقدًا مفتوحًا'}</small></h4>
     <div class="tablebox"><table class="pos-t">${TH('الفترة', P, ['Open Interest', 'hm'], ['Spread', 'hm'], 'بلا Spread', RD)}<tbody>
     ${[['آخر أسبوع', q.oi_1w], ['آخر 3 أسابيع', q.oi_3w]].map(([lb, x]) =>
       `<tr><td>${lb}<div class="sub muted">${range(x)}</div></td><td class="n">${sPCT(x.price_pct)}</td><td class="n hm">${sct(x.oi_change)}</td><td class="n hm">${x.spread_change != null ? sct(x.spread_change) : '—'}</td><td class="n"><b>${x.oi_change_dir != null ? c2(x.oi_change_dir) : '—'}</b></td><td class="n">${rd(x.read)}</td></tr>`).join('')}
@@ -1125,7 +1168,7 @@ function posHTML(){
     ${w ? `<div class="tablebox"><table class="pos-t">${TH('من غيّر مراكزه في آخر أسبوع', 'Long', 'Short', ['Spread', 'hm'], 'الصافي')}<tbody>
       ${['mm', 'swap', 'prod'].filter(k => w[k]).map(k => `<tr><td>${GN[k]}</td><td class="n">${c2(w[k].long)}</td><td class="n">${c2(w[k].short)}</td><td class="n hm">${sct(w[k].spread)}</td><td class="n"><b>${c2(w[k].net)}</b></td></tr>`).join('')}</tbody></table></div>` : ''}
     <p class="explain">${'مراكز Spread (شراء شهر وبيع شهر آخر) ترفع Open Interest بلا رهان على الاتجاه، فتُطرح قبل الحكم. الرقم اليومي من CME لا يفصلها، ولهذا تأتي هذه الطبقة للتأكيد.'}</p>`;
-  if ((q.oi_series || []).length > 10) h += `<details class="more"><summary>${'الرسم الأسبوعي: Open Interest مقابل سعر الذهب (سنتان)'}</summary>${dualChart('Open Interest مقابل سعر الذهب (أسبوعي)',
+  if ((q.oi_series || []).length > 10) h += `<details class="more"><summary>${'الرسم: Open Interest مقابل سعر الذهب في تقارير COT (سنتان)'}</summary>${dualChart('Open Interest مقابل سعر الذهب (تقارير COT)',
     q.oi_series.map(x => [x[0], x[1]]), q.oi_series.map(x => [x[0], x[2]]), {aName: 'Open Interest', bName: 'الذهب (GC)', aFmt: ct, bFmt: v => USD(v)})}</details>`;
   const c = q.mm_cost;
   if (c){ const rd = c.recent_pnl_pct == null ? '' : c.recent_pnl_pct < 0 ? 'من اشترى في آخر 13 أسبوعًا يخسر الآن: البيع منه قطع خسائر لا جني أرباح.'
@@ -1174,8 +1217,9 @@ const SIG_CATS = () => {
     {id:'prod', recs: d.prod || [], type:'comm', name: 'Producer/Merchant (المنتجون والتجار)'},
   ].filter(c => c.recs.length > 10);
 };
-function cotIndexAt(recs, endIdx, weeks){
-  const r = recs.slice(Math.max(0, endIdx - weeks + 1), endIdx + 1), nets = r.map(x => x[1] - x[2]);
+function cotIndexAt(recs, endIdx, weeks){        /* window by time (weeks before the positions date), not by row count */
+  const from = toDate(recs[endIdx][0]).getTime() - weeks * 7 * 864e5;
+  const r = recs.slice(0, endIdx + 1).filter(x => toDate(x[0]).getTime() > from), nets = r.map(x => x[1] - x[2]);
   const lo = Math.min(...nets), hi = Math.max(...nets), cur = nets[nets.length - 1];
   return {idx: hi === lo ? 50 : (cur - lo) / (hi - lo) * 100, lo, hi, cur, n: r.length};
 }
@@ -1192,13 +1236,13 @@ ABOUT.signals = () => [
   ['ماذا يعرض؟', 'مؤشر COT لأربع فئات: أين يقع صافي مركز كل فئة الآن داخل نطاقه خلال آخر 3 سنوات، من 0 (أدنى مستوى) إلى 100 (أعلى مستوى)، مع المؤشر نفسه على مدى 6 أشهر.'],
   ['طريقة الحساب', 'مؤشر COT = (الصافي الآن − أدنى صافٍ خلال المدة) ÷ (أعلى صافٍ − أدنى صافٍ) × 100. القراءة 90 فما فوق أو 10 فما دون منطقة تطرف. البيانات من تقريري CFTC الأسبوعيين Disaggregated وLegacy المستعملين في الأقسام الأخرى.'],
   ['كيف تقرؤه؟', 'القراءة وصف لموضع صافي مركز الفئة داخل نطاقه: 100 أعلى صافٍ خلال المدة، و0 أدناه. ماذا فعل الذهب بعد كل دخول إلى منطقة 90 فما فوق أو 10 فما دون في الماضي يظهر في جدول الاختبار التاريخي أسفل التبويب.'],
-  ['الحدود', 'المؤشر يقيس التموضع فقط، ويتحدث أسبوعيًا مع تقرير COT.'],
+  ['الحدود', 'المؤشر يقيس التموضع فقط، ويتحدث مع كل تقرير COT (مرتين أسبوعيًا منذ 16 ديسمبر 2026). نافذتا 3 سنوات و6 أشهر بالزمن لا بعدد التقارير.'],
 ];
 
 R.signals = () => {
   const cats = SIG_CATS();
   let h = head('مؤشر التطرف في COT', '', cats.length ? ['نطاق 3 سنوات', ...cotChips('cot', cats[0].recs)] : [], 'cot',
-    cats.length ? fresh(last(cats[0].recs)[0], 11) : '');
+    cats.length ? cotFresh('cot') : '');
   h += about('signals', ABOUT.signals());
   h += estCot();
   if (!cats.length) return h + noData();
@@ -1210,7 +1254,7 @@ R.signals = () => {
   const hot = scored.filter(c => c.k3.idx >= 90 || c.k3.idx <= 10);
   h += `<div class="brief"><h3>${'الخلاصة الآن'}</h3><p>${hot.length
     ? hot.map(c => `<b>${c.name}</b>: <span class="${c.txt[1]}">${c.txt[0]}</span> (${'المؤشر'} ${bd(nf0.format(c.k3.idx))}).`).join(' ')
-    : 'لا توجد فئة في منطقة تطرف هذا الأسبوع؛ كل الفئات ضمن نطاقها المعتاد خلال 3 سنوات.'}</p></div>`;
+    : 'لا توجد فئة في منطقة تطرف في آخر تقرير؛ كل الفئات ضمن نطاقها المعتاد خلال 3 سنوات.'}</p></div>`;
   h += `<div class="gauges">${scored.map(c => `<button class="gauge" data-act="sig" data-v="${c.id}" aria-pressed="${c.id === state.sig}">
       <h3>${c.name}</h3><div class="gv">${bd(nf0.format(c.k3.idx))}<small style="font-size:14px;color:var(--muted)"> / 100</small></div>
       <div class="gbar"><b style="left:${c.k6.idx.toFixed(1)}%"></b><i style="left:${c.k3.idx.toFixed(1)}%"></i></div>
@@ -1220,7 +1264,7 @@ R.signals = () => {
     <p class="explain">${'الخط الأسود موضع مؤشر 3 سنوات، والدائرة موضع مؤشر 6 أشهر. المنطقة الحمراء (0–10) والخضراء (90–100) منطقتا التطرف.'}</p>`;
   const c = scored.find(x => x.id === state.sig), offset = c.recs.length;
   const pts = lsModel(c.recs).map(q => { const idx = c.recs.findIndex(r => r[0] === q.d); return {...q, k3: cotIndexAt(c.recs, idx, 156).idx, k6: cotIndexAt(c.recs, idx, 26).idx}; });
-  h += reportView('sig-' + c.id, `${c.name}: ${`آخر ${WINDOW} أسبوعًا`}`, pts, ctCfg({rel: d => cotRelease(c.id === 'nc' ? 'cot_legacy' : 'cot', d),
+  h += reportView('sig-' + c.id, `${c.name}: ${`آخر ${WINDOW} تقريرًا`}`, pts, ctCfg({rel: d => cotRelease(c.id === 'nc' ? 'cot_legacy' : 'cot', d),
     buy: 'Long (شراء)', sell: 'Short (بيع)', line: 'صافي المركز',
     pctLabel: 'نسبة تغير الصافي', deltaLabel: 'دلتا الصافي',
     extra: q => `<div><span>${'مؤشر COT (3 سنوات)'}</span><b>${bd(nf0.format(q.k3))}</b></div><div><span>${'مؤشر COT (6 أشهر)'}</span><b>${bd(nf0.format(q.k6))}</b></div>`,
@@ -1575,6 +1619,7 @@ ABOUT.macro = () => [
   ['ماذا يعرض؟', 'المحرّكات الكبرى لسعر الذهب: العائد الحقيقي لسندات الخزانة الأمريكية لأجل 10 سنوات (TIPS)، والعائد الاسمي، والتضخم المتوقع (Breakeven)، ومؤشر الدولار DXY، مع مقارنة الذهب بكل منها والارتباط بينهما.'],
   ['المصادر', 'بنك الاحتياطي الفيدرالي في سانت لويس (FRED): DFII10 للعائد الحقيقي، وDGS10 للعائد الاسمي، وT10YIE للتضخم المتوقع. ومؤشر الدولار DXY من Yahoo Finance. البيانات يومية منذ 2018.'],
   ['كيف تقرؤه؟', 'الأرقام كما هي، مع تاريخ كل منها. جدول الارتباط يعرض معامل تغيرات الذهب اليومية مع كل عامل على 20 و60 و250 جلسة، وما تحت عتبة الدلالة قد يكون صدفة. الارتباط ليس سببية. والعائد الحقيقي يظهر معه تقدير مبكر موسوم «تقدير» مع دقته المقيسة حتى يصدر رقم FRED.'],
+  ['تمركز الدولار (COT)', 'من تقريري CFTC لعقود مؤشر الدولار في ICE (الرمز 098662): Non-Commercial من تقرير Legacy (سجل منذ 2012)، وLeveraged Funds وAsset Managers من تقرير Traders in Financial Futures. يصدر مع تقرير الذهب في المواعيد نفسها، ويُجلب برمز العقد لأن CFTC غيّرت اسم السوق في فبراير 2022. قياس يُعرض كما هو، ولا يدخل في أي إشارة ولا في التقرير الذكي.'],
   ['الحدود', 'FRED تنشر قيمة اليوم في صباح اليوم التالي عادةً. الارتباط محسوب على التغيرات اليومية لأيام التداول المشتركة، ويتغير مع الوقت ولا يصلح وحده للتنبؤ. الارتباطات والتقديرات تُحسب كل 3 ساعات تقريبًا.'],
 ];
 const MACRO_P = () => [['1y', 'سنة'], ['3y', '3 سنوات'], ['all', 'منذ 2018']];
@@ -1612,9 +1657,9 @@ function estCot(){
   const e = (EST().nowcasts || {}).cot_managed_money; if (!e) return '';
   const o = e.official || {}, x = e.estimate, ct = v => v == null ? '—' : bd(nf0.format(v)) + ' ' + U.ct();
   return `<div class="brief est" data-est="cot_managed_money"><h3>${'Managed Money: صافي المركز في تقرير COT القادم'}</h3>
-    ${estOff('الرسمي (CFTC، أسبوع ينتهي)', ct(o.value), o.as_of)}
+    ${estOff('الرسمي (CFTC، مراكز)', ct(o.value), o.as_of)}
     ${x ? `<div class="est-row">${estTag(e.kind)}<b>${ct(x.value)}</b><span>${'التغير'}: ${sCT(x.change)} ${bd('±' + nf0.format(x.error_1sd))}</span>
-      <span class="sub">${'أسبوع ينتهي'} ${estDay(x.as_of)} · ${'البيانات حتى'} ${estDay(x.data_through)}${x.covers_full_week ? '' : ` · ${'الأسبوع لم يكتمل'}`}</span></div>`
+      <span class="sub">${'مراكز'} ${estDay(x.as_of)}${x.release ? ` (${'تصدر'} ${estDay(x.release)})` : ''} · ${'البيانات حتى'} ${estDay(x.data_through)}${x.covers_full_week ? '' : ` · ${'لم تكتمل الفترة حتى تاريخ المراكز'}`}</span></div>`
       : `<div class="est-row sub">${'لا تقدير الآن.'}</div>`}
     ${estAcc(e.accuracy, U.ct())}
     <p class="sub">${'تقدير من تغيّر السعر وOpen Interest اليومي في CME. يحل محله تقرير CFTC حين يصدر.'}</p></div>`;
@@ -1689,6 +1734,7 @@ R.macro = () => {
   h += `<p class="explain">${'الألوان من منظور الذهب: الأخضر يعني تغيرًا داعمًا للذهب (عائد أو دولار أدنى)، والأحمر ضاغطًا عليه.'}</p>`;
   h += estRealYield();
   h += fedHTML(m.fed);
+  h += usdCotHTML(DATA.usd_cot, m.dxy || []);
   // الارتباطات من data.estimates بعتبة الدلالة، بدل قراءة «الطبيعي/الملاذ» السابقة (الدليل 2.1 البند 9)
   h += estCorr();
   h += liqHTML();
@@ -1703,6 +1749,36 @@ R.macro = () => {
     {aName: 'الذهب (GC)', bName: 'DXY', invertB: true, aFmt: gUSD, bFmt: v => bd(nf2.format(v))});
   return h;
 };
+
+/* ---------- dollar positioning: CFTC COT for U.S. Dollar Index futures (21 Dec 2026, Abdu's request) ----------
+   display only: not in any signal, estimate or AI report until the lab test shows it adds something for gold. Facts only on
+   the page (runbook 2.1: no "untested" status tags); the 0-100 reading describes where the net sits inside its 3-year range
+   (sigText), never a direction */
+function usdCotHTML(u, dx){
+  const s = u && u.summary, nc = s && s.noncomm;
+  if (!nc) return '';
+  const rel = cotRelease('cot_usd', nc.positions_date);
+  const since = f => f ? ` <small class="muted">(${'منذ'} ${fDay.format(toDate(f))})</small>` : '';
+  const chg = (x, w) => x['net_change_' + w] == null ? '—' : sCT(x['net_change_' + w]) + since(x['net_change_' + w + '_from']);
+  const where = ix => ix ? `${bd(ix.value)}/100 · ${sigText('spec', ix.value)[0]}` : '—';
+  const fig = (title, x, extra) => !x ? '' : `<div class="fig"><h3>${title}</h3><div class="v">${sCT(x.net)}</div>
+      <div class="sub">${'خلال أسبوع'}: ${chg(x, '1w')}</div><div class="sub">${'خلال 4 أسابيع'}: ${chg(x, '4w')}</div>
+      <div class="sub">${'موضع الصافي خلال 3 سنوات'}: ${where(x.index_3y)}</div>${extra || ''}</div>`;
+  let h = `<h3 class="rv-title">${'تمركز المضاربين في الدولار (CFTC COT)'} ${cotFresh('cot_usd')}</h3>`;
+  h += sourceWarn('cot_usd');
+  h += `<p class="sub">${'مراكز'} ${fDay.format(toDate(nc.positions_date))}${rel && rel.when ? ` · ${'صدرت'} ${fDay.format(rel.when)}` : ''}${rel && rel.note ? ` · ${rel.note}` : ''} · ${'عقود مؤشر الدولار في ICE، الرمز'} ${bd(esc(u.code))}</p>`;
+  h += `<div class="figs">${fig('Non-Commercial (المضاربون الكبار)', nc,
+      `<div class="sub">${'الصافي من العقود المفتوحة'}: ${nc.net_pct_oi == null ? '—' : bd(nf1.format(nc.net_pct_oi) + '%')} · Open Interest ${CT(nc.oi)}</div>`)}
+    ${fig('Leveraged Funds (صناديق التحوط)', s.lev)}
+    ${fig('Asset Managers (مديرو الأصول)', s.am)}</div>`;
+  h += `<p class="explain">${'الصافي = Long − Short بالعقود. الرقم من 0 إلى 100 يصف موضع الصافي الآن بين أدنى صافٍ (0) وأعلاه (100) خلال 3 سنوات، ولا يقول إلى أين يتجه الدولار. عقد مؤشر الدولار سوق صغير، فلا يمثّل كل الرهانات على الدولار، وقد تختلف الفئات فيما بينها.'}</p>`;
+  const from = new Date(Date.now() - 1095 * 864e5).toISOString().slice(0, 10);
+  const net = (u.noncomm || []).filter(r => r[0] >= from).map(r => [r[0], r[1] - r[2]]);
+  if (net.length > 20 && dx.length) h += dualChart('صافي Non-Commercial في الدولار مقابل DXY (3 سنوات)', net, dx.filter(x => x[0] >= from),
+    {aName: 'صافي Non-Commercial', bName: 'DXY', aFmt: v => sCT(v), bFmt: v => bd(nf2.format(v)),
+     note: 'المحوران مختلفان: الصافي بالعقود، وDXY بنقاط المؤشر. التزامن بين الخطين ليس سببية.'});
+  return h;
+}
 
 /* ---------- Fed & inflation ---------- */
 function fedHTML(f){
@@ -2047,8 +2123,8 @@ function digestText(){
     `${'أكبر البائعين'}: ${mv.slice(-6).reverse().filter(x => x[1] < 0).map(x => `${nameOf(x[0])} ${sT(x[1])}`).join('، ') || '-'}`, '');
   const cats = SIG_CATS();
   if (cats.length){ out.push(`## COT (${fDay.format(toDate(last(cats[0].recs)[0]))})`);
-    cats.forEach(c => { const r = c.recs, n = r.map(x => x[1] - x[2]), i = r.length - 1;
-      out.push(`${c.name}: Long ${nf0.format(r[i][1])}, Short ${nf0.format(r[i][2])}, ${'الصافي'} ${sC(n[i])} (${'أسبوع'} ${sC(n[i] - n[i - 1])}, ${'3 أسابيع'} ${sC(n[i] - n[i - 3])}) | COT Index 3y ${nf0.format(cotIndexAt(r, i, 156).idx)}, 6m ${nf0.format(cotIndexAt(r, i, 26).idx)}`); });
+    cats.forEach(c => { const r = c.recs, n = r.map(x => x[1] - x[2]), i = r.length - 1, j1 = weekBack(r, i, 1), j3 = weekBack(r, i, 3), wk = j => j == null ? '—' : sC(n[i] - n[j]);
+      out.push(`${c.name}: Long ${nf0.format(r[i][1])}, Short ${nf0.format(r[i][2])}, ${'الصافي'} ${sC(n[i])} (${'أسبوع'} ${wk(j1)}, ${'3 أسابيع'} ${wk(j3)}) | COT Index 3y ${nf0.format(cotIndexAt(r, i, 156).idx)}, 6m ${nf0.format(cotIndexAt(r, i, 26).idx)}`); });
     out.push(''); }
   const com = DATA.comex || {}, tot = com.total || [];
   if (tot.length){ const ch = n => tot.length > n ? sT(last(tot)[1] - tot[tot.length - 1 - n][1]) : '-';
@@ -2154,7 +2230,7 @@ function renderTop(){
   document.getElementById('title').textContent = 'تدفقات الذهب';
   document.getElementById('tagline').textContent = 'تتبّع حركة الذهب العالمية: الدول والبنوك والمؤسسات والأسواق';
   document.title = 'تدفقات الذهب';
-  document.getElementById('foot').innerHTML = `<b>${'تنبيه'}:</b> ${'محتوى تعليمي وليس نصيحة استثمارية.'} ` + 'المصادر: IMF IRFCL، وCFTC COT (Legacy وDisaggregated)، وCME (مخزون COMEX وتقرير Issues and Stops وOpen Interest اليومي)، وSPDR وiShares، وSEC Form 13F، وWorld Gold Council، وLBMA، وبورصة شنغهاي للذهب، وFRED، وTradytics، وForexFactory، وFinancialJuice (عبر منصة الاقتصاد الكلي)، وYahoo Finance، وFrankfurter. تتحدّث المنصة كل 30 دقيقة في أيام التداول، ويُفحص كل مصدر قرب موعد تقريره ويُعرض بتاريخ نشره الحقيقي، ويُكتب التقرير الذكي (<!--a:model-->moonshotai/kimi-k3.1-pro<!--/a--> عبر OpenRouter) كل يوم عمل الساعة <!--a:report_time-->9:00<!--/a--> بتوقيت نيويورك.';
+  document.getElementById('foot').innerHTML = `<b>${'تنبيه'}:</b> ${'محتوى تعليمي وليس نصيحة استثمارية.'} ` + 'المصادر: IMF IRFCL، وCFTC COT (Legacy وDisaggregated وTFF)، وCME (مخزون COMEX وتقرير Issues and Stops وOpen Interest اليومي)، وSPDR وiShares، وSEC Form 13F، وWorld Gold Council، وLBMA، وبورصة شنغهاي للذهب، وFRED، وTradytics، وForexFactory، وFinancialJuice (عبر منصة الاقتصاد الكلي)، وYahoo Finance، وFrankfurter. تتحدّث المنصة كل 30 دقيقة في أيام التداول، ويُفحص كل مصدر قرب موعد تقريره ويُعرض بتاريخ نشره الحقيقي، ويُكتب التقرير الذكي (<!--a:model-->moonshotai/kimi-k3.1-pro<!--/a--> عبر OpenRouter) كل يوم عمل الساعة <!--a:report_time-->9:00<!--/a--> بتوقيت نيويورك.';
 }
 
 /* "live" pill: green pulsing dot + time since the last automatic check (amber after 3 hours, red after 6) */
