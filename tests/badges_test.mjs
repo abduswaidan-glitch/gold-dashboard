@@ -72,5 +72,39 @@ check('SAFE: only the month IMF does not have yet is returned, and IMF\'s series
 check('SAFE: once IMF has the month, nothing is added', safe([['2026-10-01', 2435], ['2026-11-01', 2456]], S3) === '[[],2]');
 check('SAFE: no SAFE data or no Chinese series gives nothing', run(`DATA = {countries: {}}; JSON.stringify(chinaSafe())`) === '[]' && run(`DATA = {countries: {CHN: [['2026-10-01', 1]]}}; JSON.stringify(chinaSafe())`) === '[]');
 
+// تبويب «الرصد المبكر» (المرحلة 2): عمر آخر فترة والعدّ التنازلي في ساعة المصادر
+vm.runInContext(['clkAge', 'clkLeft'].map(grab).join('\n'), ctx);
+at('2026-12-26T12:00:00Z');
+check('clock: a month is aged from its last day, whether written 2026-11 or 2026-11-01 in a monthly source',
+  run(`[clkAge('2026-11', 'monthly'), clkAge('2026-11-01', 'monthly'), clkAge('2026-11-01', 'daily'), clkAge('2026-12-24', 'daily'), clkAge(null, 'daily')]`).join() === '26,26,55,2,',
+  run(`[clkAge('2026-11', 'monthly'), clkAge('2026-11-01', 'monthly'), clkAge('2026-11-01', 'daily'), clkAge('2026-12-24', 'daily'), clkAge(null, 'daily')]`));
+check('clock: a source with a release schedule counts down to the release', run(`clkLeft({next_expected: '2026-12-30T20:30:00+00:00', max_age_days: null}, 5)`) === 'الإصدار القادم بعد 4 أيام و8 ساعات',
+  run(`clkLeft({next_expected: '2026-12-30T20:30:00+00:00', max_age_days: null}, 5)`));
+check('clock: otherwise it counts down to the age limit', run(`clkLeft({max_age_days: 6}, 2)`) === 'بقي 4 أيام على حد التأخر' && run(`clkLeft({max_age_days: 6}, 6)`) === 'بقي أقل من يوم على حد التأخر',
+  run(`clkLeft({max_age_days: 6}, 2)`));
+check('clock: past the limit says by how much', run(`clkLeft({max_age_days: 6}, 8)`) === 'تجاوز حد التأخر بـيومين', run(`clkLeft({max_age_days: 6}, 8)`));
+check('clock: no schedule and no limit, no countdown', run(`clkLeft({max_age_days: null}, 3)`) === '—' && run(`clkLeft({max_age_days: 6}, null)`) === '—');
+// المعيار م2-1 وم2-2 على نص الصفحة: التبويب الجديد لا يطلب شيئًا ولا يقرأ رقم التقدير إلا عبر بطاقات البوابة
+const early = html.slice(html.indexOf('early-signals tab (phase 2'), html.indexOf('const TABS = () => ['));
+check('early tab: found', early.length > 2000);
+check('early tab: makes no request and reads no status file', !/fetch\(|XMLHttpRequest|STATUS\b|PRICES\b/.test(early));
+check('early tab: never reads an estimate value itself; only the gated cards do', !/\.estimate\b|\.estimates\b(?!\s*\|\|)|\.value\b/.test(early.replace(/DATA\.estimates/g, '')));
+check('clock: a period that is not a date has no age instead of crashing the tab', run(`[clkAge('2026-Q3', 'quarterly'), clkAge('n/a', 'daily')]`).join() === ',');
+// يشغّل السجل الحي وسجل الإصابة أنفسهما بسلسلة محجوبة: لا رقم يكشف التقدير (التقدير 2.07، الخطأ 3.0 bp، المفاجأة 0.6σ)
+const block = html.slice(html.indexOf('const EST_SER = {'), html.indexOf('/* the central-bank card is a base rate')).replace(/^const /gm, 'var ');
+vm.runInContext(`var bd = x => String(x), esc = x => String(x), estDay = d => String(d), nf0 = new Intl.NumberFormat('en'), nf1 = new Intl.NumberFormat('en', {minimumFractionDigits: 1, maximumFractionDigits: 1}),
+  nf2 = new Intl.NumberFormat('en', {minimumFractionDigits: 2, maximumFractionDigits: 2});\n` + ['sg', 'EST', 'estShown'].map(grab).join('\n') + '\n' + block, ctx);
+const rec = `{real_yield: {'2s': {n: 1, mae: 0.03, mae_no_change: 0.05, direction_hits: 1, direction_n: 1, last: [{target: '2026-12-22', actual: 2.10, error: 0.03, baseline_error: 0.05, surprise: 0.6, direction_ok: true}]}},
+  wgc_global_etf_flows: {'1m': {n: 1, mae: 0.4, mae_no_change: 0.9, direction_hits: 0, direction_n: 1, last: [{target: '2026-11', actual: -1.2, error: -0.4, baseline_error: -0.9, surprise: -1.1, direction_ok: false}]}}}`;
+const shown = st => run(`DATA = {estimate_record: ${rec}, estimates: {nowcasts: {real_yield: {status: '${st}'}, wgc_global_etf_flows: {status: 'display_only'}}}}; estRec('real_yield') + earlyHits()`);
+const held = shown('research'), open = shown('display_only');
+const ryRows = t => t.split('<tr>').filter(r => r.includes('العائد الحقيقي')).join('') + t.slice(0, t.indexOf('<div'));
+check('withheld: no error, average error, estimate or surprise of the series anywhere', !/3\.0 bp|5\.0 bp|2\.07|0\.6σ/.test(ryRows(held)) && (ryRows(held).match(/محجوب/g) || []).length >= 4, ryRows(held));
+check('withheld: the official figure, the count and the direction stay', ryRows(held).includes('2.10%') && ryRows(held).includes('عدد التقييمات 1') && ryRows(held).includes('أصاب'));
+check('shown: the same series shows its estimate, error, surprise and average error', ['2.07%', '+3.0 bp', '+0.6σ', '3.0 bp', '5.0 bp'].every(s => ryRows(open).includes(s)), ryRows(open));
+check('hit log: a negative flow reads −$1.2bn, and an estimate above the official figure has a negative error', held.includes('−$1.2bn') && held.includes('−$0.4bn') && held.includes('−$0.8bn') && held.includes('−1.1σ'), held.slice(-900));
+check('hit log: newest target first across series', held.indexOf('2026-12-22') < held.indexOf('2026-11') && held.indexOf('2026-12-22') > 0);
+check('record: nothing scored yet says so with the series name', run(`DATA = {}; estRec('cot_managed_money')`).includes('Managed Money') && run(`DATA = {}; earlyHits()`).includes('لا تقييمات بعد'));
+
 console.log(`\n${fails} failure(s)`);
 process.exit(fails ? 1 : 0);
