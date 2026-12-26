@@ -442,5 +442,75 @@ if p2:
     check("PRIVATE" not in blob2 and "nowcast" not in blob2.lower(), "early: no pack name or note text on the page")
 
 
+# ---------------------------------------------------------------- اختبار المتغيرات الثلاثة (المرحلة 6 من «الرصد المبكر»)
+# بيانات اصطناعية فقط: مواعيد نشر COT الاستثنائية، وعدم استعمال مراكز قبل نشرها، وعدم تداخل المشاهدات، والحكم بجهته.
+import fetch_gold as F  # noqa: E402
+import gate_test as gt  # noqa: E402
+
+
+def weekdays(start, n):
+    out, d = [], dt.date.fromisoformat(start)
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d += dt.timedelta(days=1)
+    return out
+
+
+check(F.cot_release_of("2025-11-04") == ("2025-12-09", "cftc_notice") and F.cot_release_of("2023-02-07") == ("2023-03-03", "cftc_notice")
+      and len(F.COT_RELEASE_EXCEPTIONS) == 20 and sum(k.startswith("2025") for k in F.COT_RELEASE_EXCEPTIONS) == 13
+      and all(dt.date.fromisoformat(v) > dt.date.fromisoformat(k) + dt.timedelta(days=5) for k, v in F.COT_RELEASE_EXCEPTIONS.items()),
+      "cot releases: thirteen shutdown dates of 2025 and seven of 2023, each later than the usual three days")
+check(gt.cot_known("2025-11-04") == "2025-12-09" and gt.cot_known("2024-06-04") == "2024-06-10" and gt.cot_known("2019-01-08") is None
+      and gt.cot_known("2025-11-11") is None and gt.cot_known("2023-02-06") is None and gt.cot_known("2025-09-23") == "2025-09-29",
+      "cot known: the notice date, else the Monday after; unknown inside the 2018-19 backlog or off the notice's own dates")
+# مراكز 4 نوفمبر 2025 نُشرت 9 ديسمبر: الذهب قفز بين التاريخين ثم هبط. الدخول قبل النشر كان سيسجّل صعودًا
+wd = weekdays("2025-06-02", 200)
+flat = {d: 1.0 for d in wd}
+jump = {d: 100.0 if d < "2025-11-12" else 150.0 if d <= "2025-12-10" else 140.0 for d in wd}
+one = gt.observations([["2025-10-28", 100, 50], ["2025-11-04", 120, 50]], flat, flat, jump)["cot_managed_money"]
+check(one == [(True, False, "2025-11-04")], f"shutdown: positions of 4 November 2025 enter only after 9 December {one}")
+early = {**jump, **{d: 100.0 for d in wd if "2025-12-09" < d <= "2025-12-10"}}       # سعر 10 ديسمبر هو سعر الدخول
+check(gt.observations([["2025-10-28", 100, 50], ["2025-11-04", 120, 50]], flat, flat, early)["cot_managed_money"] == [(True, True, "2025-11-04")],
+      "shutdown: the entry is the first close after the release day")
+# تقارير أسبوعية عادية: الإشارة تغير الصافي، والدخول الثلاثاء التالي للنشر، ولا تتداخل نتيجتان
+wd = weekdays("2024-01-01", 260)
+up = {d: 100.0 + i for i, d in enumerate(wd)}
+tues = [d for d in wd if dt.date.fromisoformat(d).weekday() == 1][:20]
+mm = [[d, 100 + (10 * i if i % 2 else -10 * i), 50] for i, d in enumerate(tues)]
+obs = gt.observations(mm, {d: 1.0 for d in wd}, {d: 1.0 for d in wd}, up)["cot_managed_money"]
+gaps = [(dt.date.fromisoformat(b[2]) - dt.date.fromisoformat(a[2])).days for a, b in zip(obs, obs[1:])]
+check(len(obs) == 10 and set(gaps) == {14} and all(o[1] for o in obs) and obs[0][2] == tues[1], f"weekly: every second report, outcomes do not overlap {len(obs)} {gaps}")
+check([o[0] for o in obs] == [(mm[tues.index(o[2])][1] - mm[tues.index(o[2]) - 1][1]) > 0 for o in obs] and len({o[0] for o in obs}) == 1,
+      "weekly: the signal is the sign of the change in the net position")
+late = {d: 1.0 for d in wd if d >= tues[10]}
+check(gt.observations(mm, late, late, up)["cot_managed_money"][0][2] >= tues[10], "period: the three variables start where the yield and dollar series start")
+check(gt.observations([[tues[0], 1, 0], ["2026-12-15", 2, 0]], flat, flat, {**up, "2026-12-30": 1.0, "2027-01-20": 2.0})["cot_managed_money"] == [],
+      "weekly only: positions under the twice-weekly schedule are left out")
+# العائد الحقيقي: إشارة كل 20 جلسة، والذهب يعاكسها في الـ 14 يومًا بعد الدخول. الدولار بلا علاقة. COT بلا بيانات كافية
+wd = weekdays("2015-01-05", 2600)
+sgn = lambda b: 1 if b % 2 == 0 else -1
+real, dxy, gold = {wd[0]: 2.0}, {wd[0]: 100.0}, {wd[0]: 1000.0}
+for j in range(1, len(wd)):
+    b = (j - 1) // 20
+    real[wd[j]] = real[wd[j - 1]] + 0.01 * sgn(b)
+    dxy[wd[j]] = dxy[wd[j - 1]] * (1.001 if b % 4 < 2 else 0.999)
+    k = (j - 2) % 20                                  # الخطوات 2..11 بعد يوم الإشارة هي نافذة النتيجة
+    gold[wd[j]] = gold[wd[j - 1]] * (1 - 0.005 * sgn(b - 1) if b >= 1 and k < 10 else 1.0)
+res = gt.run({"macro": {"real10": list(real.items()), "dxy": list(dxy.items())}, "cot_disagg": {"mm": mm}}, {"daily": list(gold.items())})
+check(res["real_yield_20d"]["verdict"] == "opposite" and res["real_yield_20d"]["n"] == 129 and res["real_yield_20d"]["balanced_accuracy"] == 0.0,
+      f"three variables: gold moving against the yield change is found as opposite {res['real_yield_20d']}")
+check(res["dollar_20d"]["verdict"] == "none" and abs(res["dollar_20d"]["balanced_accuracy"] - 0.5) < 0.01 and res["dollar_20d"]["p_holm"] == 1.0, f"three variables: an unrelated variable gives none {res['dollar_20d']}")
+check(res["cot_managed_money"] == {"n": 10, "verdict": "none", "why": "too_few"} and set(res) == {"cot_managed_money", "real_yield_20d", "dollar_20d"},
+      f"three variables: all three are reported, also the one without enough data {res['cot_managed_money']}")
+moved = {d: v for d, v in gold.items()}
+for j in range(21, len(wd), 20):                      # قفزة في جلسة الدخول نفسها لا تدخل النتيجة
+    moved = {d: v * (3 if d >= wd[j] else 1) for d, v in moved.items()}
+check(gt.observations([], real, dxy, moved)["real_yield_20d"] == gt.observations([], real, dxy, gold)["real_yield_20d"],
+      "entry: the close of the session after the signal day, so that session's move is outside the outcome")
+check(gt.GATE_TEST == {"ahead_days": 14, "alpha": 0.05, "min_n": 30, "sessions": 20, "entry_lag": 1} and gt.WEEKLY_BEFORE == "2026-12-14",
+      "spec: the registered values")
+
+
 print(f"\n{len(FAILS)} failed" if FAILS else "\nall passed")
 sys.exit(1 if FAILS else 0)

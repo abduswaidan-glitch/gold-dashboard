@@ -486,6 +486,21 @@ def cot_positions_of(release):
 
 
 COT_RELEASE_OF = {cot_positions_of(r): r for r in COT_RELEASES}
+# إصدارات خالف موعدها قاعدة «الثلاثاء + 3 أيام» بأكثر من عطلة (المرحلة 6 من «الرصد المبكر»، قاعدة وقت التوفر ق8):
+# تاريخ المراكز -> تاريخ النشر كما أعلنته CFTC في صفحة COT Historical Special Announcements (قُرئت 26 ديسمبر 2026).
+# 13 موعدًا لتوقف الحكومة في 2025 (جدول إشعار 9 ديسمبر 2025؛ ما بعد 9 ديسمبر فيه «مواعيد مقصودة»)، و7 لحادثة ION في
+# 2023 (إشعارات 24 فبراير إلى 21 مارس 2023، كل منها يسمّي التقرير الذي صدر يومها).
+COT_RELEASE_EXCEPTIONS = {
+    "2025-09-30": "2025-11-19", "2025-10-07": "2025-11-21", "2025-10-14": "2025-11-25", "2025-10-21": "2025-12-02",
+    "2025-10-28": "2025-12-05", "2025-11-04": "2025-12-09", "2025-11-10": "2025-12-10", "2025-11-18": "2025-12-12",
+    "2025-11-25": "2025-12-15", "2025-12-02": "2025-12-17", "2025-12-09": "2025-12-19", "2025-12-16": "2025-12-23",
+    "2025-12-23": "2025-12-29",
+    "2023-01-31": "2023-02-24", "2023-02-07": "2023-03-03", "2023-02-14": "2023-03-08", "2023-02-21": "2023-03-10",
+    "2023-02-28": "2023-03-14", "2023-03-07": "2023-03-16", "2023-03-14": "2023-03-21",
+}
+# توقف 2018–2019: CFTC أعلنت قاعدة (تقرير كل ثلاثاء وجمعة من 1 فبراير 2019 حتى اللحاق) لا موعدًا لكل تقرير. لا يُخترع موعد:
+# مراكز هذه الفترة (أول وآخر تاريخ) لا تدخل أي اختبار تاريخي.
+COT_RELEASE_UNKNOWN = ("2018-12-24", "2019-02-26")
 
 
 def cot_release_of(positions, labels=None):
@@ -497,6 +512,8 @@ def cot_release_of(positions, labels=None):
         return dt.datetime.fromisoformat(lab["utc"]).astimezone(NEW_YORK).date().isoformat(), lab.get("basis", "schedule")
     if positions in COT_RELEASE_OF:
         return COT_RELEASE_OF[positions], "schedule"
+    if positions in COT_RELEASE_EXCEPTIONS:
+        return COT_RELEASE_EXCEPTIONS[positions], "cftc_notice"
     p = dt.date.fromisoformat(positions)
     return (p + dt.timedelta(days=3 if p.weekday() == 1 else 2)).isoformat(), "rule"
 
