@@ -620,6 +620,7 @@ function seenAt(src, d){ const s = ((DATA.releases || {})[src] || {})[d]; return
 function untilText(t){
   const ms = t - Date.now(); if (ms <= 0) return 'متوقع الآن؛ يُفحص كل ساعة حتى يظهر';
   const h = Math.floor(ms / 36e5), d = Math.floor(h / 24);
+  if (!h) return 'بعد أقل من ساعة';
   return d ? `بعد ${daysAr(d, true)}${h % 24 ? ` و${hoursAr(h % 24)}` : ''}` : `بعد ${hoursAr(h)}`;
 }
 const hoursAr = n => n <= 1 ? 'ساعة' : n === 2 ? 'ساعتين' : `${n} ${n <= 10 ? 'ساعات' : 'ساعة'}`;
@@ -1644,9 +1645,9 @@ const estAcc = (a, unit) => !a || a.direction_hit_rate == null ? '' :
 const estShown = e => e.status === 'display_only' || e.status === 'judge_eligible';
 const EST_WHY = {horizon: 'قيد القياس: لا سجل بعد لفترة بهذا الطول', small_sample: 'قيد القياس: القراءات المسجلة قليلة',
   in_sample: 'قيد القياس: دقته محسوبة داخل العينة فقط', not_better: 'لم يتفوق على افتراض «لا تغيير»'};
-const estHeld = (e, unit) => { const v = e.vs_no_change;
+const estHeld = (e, unit, span = '7 أيام', f = nf0) => { const v = e.vs_no_change;
   return `<div class="est-row est-held">${'الرقم المقدَّر لا يُعرض'}. ${EST_WHY[e.reason] || 'قيد القياس'}. ${'يستمر حسابه وتسجيله.'}</div>`
-    + (v && v.mae != null ? `<div class="sub">${'متوسط الخطأ على 7 أيام'}: ${bd(nf0.format(v.mae))} ${unit}، ${'و«لا تغيير»'}: ${bd(nf0.format(v.mae_no_change))} (${bd('n=' + v.n)}، ${'خارج العينة'})</div>` : ''); };
+    + (v && v.mae != null ? `<div class="sub">${`متوسط الخطأ على ${span}`}: ${bd(f.format(v.mae))} ${unit}، ${'و«لا تغيير»'}: ${bd(f.format(v.mae_no_change))} (${bd('n=' + v.n)}، ${'خارج العينة'})</div>` : ''); };
 const estOff = (label, v, d) => `<div class="est-row"><span>${label}</span><b>${v}</b><span class="sub">${estDay(d)} · ${estAge(d)}</span></div>`;
 
 function estRealYield(){
@@ -1671,10 +1672,10 @@ function estCot(){
 }
 function estWgc(){
   const e = (EST().nowcasts || {}).wgc_global_etf_flows; if (!e) return '';
-  const o = e.official || {}, xs = e.estimates || [], usd = v => bd((v < 0 ? '−$' : '$') + nf1.format(Math.abs(v)) + 'bn');
+  const o = e.official || {}, xs = (e.estimates || []).filter(x => !estShown(e) || x.as_tested), usd = v => bd((v < 0 ? '−$' : '$') + nf1.format(Math.abs(v)) + 'bn');
   return `<div class="brief est" data-est="wgc_global_etf_flows"><h3>${'تدفقات صناديق الذهب العالمية (WGC): الأشهر التي لم تصدر'}</h3>
     <div class="est-row"><span>${'آخر شهر صدر'}</span><b>${estDay(o.as_of)}</b>${o.value == null ? '' : `<span>${usd(o.value)}</span>`}<span class="sub">${estAge(o.as_of)}</span></div>
-    ${!xs.length ? `<div class="est-row sub">${'لا تقدير الآن.'}</div>` : !estShown(e) ? estHeld(e) : xs.map(x => `<div class="est-row">${estTag(e.kind)}<span>${estDay(x.month)}</span><b>${usd(x.value)}</b>
+    ${!xs.length ? `<div class="est-row sub">${'لا تقدير الآن.'}</div>` : !estShown(e) ? estHeld(e, '$bn', 'شهر', nf1) : xs.map(x => `<div class="est-row">${estTag(e.kind)}<span>${estDay(x.month)}</span><b>${usd(x.value)}</b>
       <span>${bd('±' + nf1.format(x.error_1sd))}</span><span class="sub">${x.month_complete ? 'الشهر مكتمل' : `${'الشهر جارٍ، البيانات حتى'} ${estDay(x.data_through)}`}</span></div>`).join('') + estAcc(e.accuracy, '$bn')
       + `<p class="sub">${'تقدير من تدفق GLD وGLDM الأمريكيين في الشهر نفسه. يحل محله تقرير WGC حين يصدر.'}</p>`}</div>`;
 }
@@ -2247,8 +2248,18 @@ function liveHTML(){
   const paused = weekendPause(chk), st = paused ? 'slow' : mins > 360 ? 'late' : mins > 180 ? 'slow' : 'ok';
   return `<span class="live ${st}" dir="auto" title="${'البيانات تُحدَّث تلقائيًا'}"><i aria-hidden="true"></i><b>${paused ? 'عطلة' : 'مباشر'}</b><span>· ${'آخر تحديث'} ${rel}</span></span>`;
 }
-/* run_loop.sh يتوقف من السبت 06:00 بتوقيت فيينا حتى الإثنين: توقف مقصود إن كان آخر فحص يوم السبت نفسه (أي قبل التوقف بأقل من 6 ساعات) */
-const weekendPause = chk => isWeekend() && new Intl.DateTimeFormat('en-US', {weekday: 'short', timeZone: 'Europe/Vienna'}).format(new Date(chk)) === 'Sat';
+/* run_loop.sh يتوقف من السبت 06:00 بتوقيت فيينا حتى منتصف ليل الأحد. توقف مقصود إن كان آخر فحص قبل بدء التوقف بساعة على الأكثر
+   (التحديث كل 30 دقيقة). مهلة ساعة بعد منتصف ليل الإثنين حتى أول فحص. ?weekend=0 يلغيه و?weekend=1 يفرضه (للاختبار). */
+function weekendPause(chk, now = Date.now()){
+  const q = new URLSearchParams(location.search).get('weekend');
+  if (q === '0') return false;
+  if (q === '1') return true;
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23', timeZone: 'Europe/Vienna'})
+    .formatToParts(new Date(now)).map(x => [x.type, x.value]));
+  const h = +p.hour + p.minute / 60;
+  const into = p.weekday === 'Sat' ? h - 6 : p.weekday === 'Sun' ? 18 + h : p.weekday === 'Mon' && h < 1 ? 42 + h : -1;   // ساعات منذ بدء التوقف
+  return into >= 0 && (now - new Date(chk).getTime()) / 36e5 <= into + 2;      // ساعة للفحص الأخير، وساعة لتغيير التوقيت في العطلة
+}
 setInterval(() => { if (STATUS) renderMast(); }, 60000);
 
 /* حارس الدستور: شريط أحمر أعلى الصفحة عند أي مخالفة، وسطر في التذييل (المادة 24 مكرر) */

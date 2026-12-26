@@ -253,6 +253,13 @@ check(f"{base['up']}٪" in page["summary"] and f"{base['flat']}٪" in page["summ
 check("28٪" not in blob and "22٪" not in blob, "page: the judge's probabilities are not shown (lab only)")
 check(lab["judge"]["probabilities"] == {"up": 28, "flat": 50, "down": 22}, "lab: the judge's reading is logged")
 check(lab["fingerprint"] == ap.pipeline_fingerprint("claude-opus-5-5", "OWNER"), "lab: fingerprint logged with each report")
+import hashlib  # noqa: E402
+check(lab["input_sha256"] == hashlib.sha256(calls[0].encode("utf-8")).hexdigest()[:16], "lab: the hash of what was actually sent to the judge")
+A = lambda date, ok, fp="a", forced=False, tag="": {"date": date, "fingerprint": fp, "status": {"ok": ok}, "forced": forced, "tag": tag}
+picked = ap.scored_attempts([A("d1", False), A("d1", True, tag="first"), A("d1", True, tag="second"), A("d2", True, forced=True),
+                             A("d2", True, tag="sched"), A("d2", True, fp="b", tag="other policy")])
+check([p["tag"] for p in picked] == ["first", "sched", "other policy"],
+      "scoring rule: per policy and day, the first published report that was not forced by hand; failed attempts stay out")
 check(any(ap.EARLY_NONE in t for t in page["drivers"]), "drivers: a section without a numeric early estimate says so (item 9)")
 check(any("2026-12-09 14:30" in t and "0.3%" in t and "0.4%" in t for t in page["events"]), "events: time, forecast and previous")
 check(page["sources"][0]["host"] == "www.reuters.com" and "fact" not in page["sources"][0], "sources: host and link, no fact text")
@@ -394,7 +401,7 @@ def est(status):
         "cot_managed_money": {"kind": "estimate", "status": status, "estimate": {"as_of": "2026-12-08", "value": 95471, "change": 3177,
                               "error_1sd": 12618}, "accuracy": {"direction_hit_rate": 0.68, "n": 104}},
         "wgc_global_etf_flows": {"kind": "estimate", "status": status, "estimates": [{"month": "2026-12", "value": 3.7, "error_1sd": 3.5,
-                                 "month_complete": False, "data_through": "2026-12-07"}], "accuracy": {"direction_hit_rate": 0.86, "n": 14}}}}
+                                 "month_complete": False, "data_through": "2026-12-07", "as_tested": True}], "accuracy": {"direction_hit_rate": 0.86, "n": 14}}}}
 
 
 jo = judge_obj()

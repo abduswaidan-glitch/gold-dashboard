@@ -602,6 +602,21 @@ def test_pause_fallback(tmp, F):
     lab = json.load(open(os.path.join("data", "ai_lab_log.json"), encoding="utf-8"))[-1]
     check(lab.get("queries") == ["gold"] and lab.get("served_model") == "claude-opus-5", "pause: the search query is logged in the lab log")
     check((lab.get("usage") or {}).get("calls") == 2, f"pause: usage sums both calls of the paused request ({lab.get('usage')})")
+    # المرحلة 1: لقطة المدخلات وبصمتها، والسجل الدائم
+    import gzip
+    import hashlib
+    snap = gzip.open(os.path.join("data", "ai_inputs", lab["input_file"]), "rt", encoding="utf-8").read()
+    check(hashlib.sha256(snap.encode("utf-8")).hexdigest()[:16] == lab["input_sha256"] and json.loads(snap)["data"],
+          "snapshot: what was sent to the judge is saved, and its hash matches the lab row")
+    n0 = len(F.read_jsonl(F.AI_LAB_ARCHIVE))
+    run(F, at(17, 14, 7), reply=RuntimeError("HTTP 500 secret-body"))
+    failed = F.read_jsonl(F.AI_LAB_ARCHIVE)[n0:]
+    check(len(failed) == 1 and failed[0]["status"] == {"ok": False, "stage": "request", "errors": ["RuntimeError"]}
+          and failed[0]["input_file"] and "secret-body" not in json.dumps(failed),
+          f"archive: a request that raised is logged with its error type only, and its inputs are saved ({failed and failed[0].get('status')})")
+    arch = F.read_jsonl(F.AI_LAB_ARCHIVE)[:n0]
+    check(arch and arch[-1]["generated_utc"] == lab["generated_utc"] and arch[-1]["forced"] is False,
+          f"archive: every attempt is appended to the permanent lab log ({len(arch)} rows)")
 
 
 def main():
