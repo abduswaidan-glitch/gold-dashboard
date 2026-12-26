@@ -1458,7 +1458,8 @@ ABOUT.comex = () => [
 ];
 /* COMEX delivery pressure (phase 4 of the early-signals plan): a descriptive indicator, never a forecast.
    Open contracts of the next delivery month (100 oz each) against registered stock, read against the previous cycle
-   at the same number of sessions before first notice, because most contracts roll before that day. */
+   at the same number of working days before first notice, because most contracts roll before that day. */
+const workDaysAr = n => n === 1 ? 'يوم عمل واحد' : n === 2 ? 'يومَي عمل' : `${bd(n)} ${n >= 3 && n <= 10 ? 'أيام عمل' : 'يوم عمل'}`;
 function deliveryPressure(){
   const d = DATA.delivery_pressure;
   if (!d) return '';
@@ -1468,16 +1469,16 @@ function deliveryPressure(){
   let h = `<h4 class="layer">${'مؤشر ضغط التسليم'} <small class="muted">${'مؤشر وصفي لا توقّع'} · ${'بيانات'} ${day(d.asof)}</small></h4>`;
   h += `<div class="cells">${cell(`${'عقود'} ${name(d.contract)} ${'المفتوحة'}`, `${bd(nf0.format(d.oi))} ${'عقد'}`, `= ${moz(d.oz)} (${'العقد 100 أونصة'})`)}${
     cell('المخزون المسجَّل (Registered)', moz(d.registered_oz), `${'تقرير'} ${day(d.registered_date)}`)}${
-    cell('العقود ÷ المسجَّل', pct(d.ratio), `${'بقي'} ${bd(d.sessions_left)} ${'جلسة على أول يوم إشعار'} (${day(d.first_notice)})`)}</div>`;
+    cell('العقود ÷ المسجَّل', pct(d.ratio), `${'بقي نحو'} ${workDaysAr(d.sessions_left)} ${'على أول يوم إشعار'} (${day(d.first_notice)})`)}</div>`;
   const cmp = p.same
-    ? `${'دورة'} ${name(p.contract)} ${'عند العدد نفسه من الجلسات قبل أول إشعارها'}: ${pct(p.same[3])} (${bd(nf0.format(p.same[2]))} ${'عقد'}).`
-    : p.first
-      ? `${'المقارنة بدورة'} ${name(p.contract)} ${'غير متاحة بعد'}: ${'سجلّنا لذلك العقد يبدأ قبل أول إشعاره بـ'}${bd(p.first[1])} ${'جلسات، فتبدأ المقارنة عندما يبقى على أول إشعار'} ${name(d.contract)} ${'العدد نفسه أو أقل'}.`
-      : `${'لا سجلّ بعد لدورة سابقة تُقارَن بها'}.`;
+    ? `${'دورة'} ${name(p.contract)} ${'عند العدد نفسه من أيام العمل قبل أول إشعارها، بفارق يوم على الأكثر'}: ${pct(p.same[3])} (${bd(nf0.format(p.same[2]))} ${'عقد'}).`
+    : p.first && p.first[1] < d.sessions_left
+      ? `${'المقارنة بدورة'} ${name(p.contract)} ${'غير متاحة بعد'}: ${'سجلّنا لذلك العقد يبدأ قبل أول إشعاره بنحو'} ${workDaysAr(p.first[1])}، ${'فتبدأ المقارنة عندما يقترب المتبقي على أول إشعار'} ${name(d.contract)} ${'من هذا العدد'}.`
+      : p.first ? `${'لا قراءة لدورة'} ${name(p.contract)} ${'عند هذا العدد من أيام العمل'}.` : `${'لا سجلّ بعد لدورة سابقة تُقارَن بها'}.`;
   const eve = p.eve ? ` ${'عشية أول إشعار'} ${name(p.contract)} ${'بقي'} ${bd(nf0.format(p.eve[2]))} ${'عقد'} = ${pct(p.eve[3])} ${'من المسجَّل'}.` : '';
   h += `<p class="sub">${cmp}${eve}</p>`;
   if (f) h += `<p class="sub">${'المسجَّل بين'} ${day(f.from)} ${'و'}${day(f.to)}: ${'خرج من الخزائن'} ${oz(f.left)} ${'ودخلها'} ${oz(f.arrived)}. ${'ونُقل إلى «مؤهَّل»'} ${oz(f.to_eligible)} ${'وعاد منه'} ${oz(f.from_eligible)}؛ ${'النقل بين الفئتين يبقى داخل الخزائن ولا يُحسب سحبًا'}.</p>`;
-  h += `<p class="sub muted">${'كيف يُقرأ: معظم العقود تُرحَّل إلى شهر لاحق قبل أول يوم إشعار، فالنسبة تهبط طبيعيًا مع اقتراب الموعد. لذلك تُقارَن بالدورة السابقة عند العدد نفسه من الجلسات، لا بقيمتها المطلقة. الحدود: السجل يسمح بدورة سابقة واحدة، وعدّ الجلسات يتجاهل العطل الرسمية، والمؤشر لا يدخل التقرير الذكي.'}</p>`;
+  h += `<p class="sub muted">${'كيف يُقرأ: معظم العقود تُرحَّل إلى شهر لاحق قبل أول يوم إشعار، فالنسبة تهبط طبيعيًا مع اقتراب الموعد. لذلك تُقارَن بالدورة السابقة عند العدد نفسه من أيام العمل، لا بقيمتها المطلقة. الحدود: السجل يسمح بدورة سابقة واحدة، وعدّ أيام العمل يتجاهل العطل الرسمية فهو تقريبي وقد تنزاح المقارنة يومًا أو يومين، والمؤشر لا يدخل التقرير الذكي.'}</p>`;
   return h;
 }
 R.comex = () => {

@@ -912,7 +912,7 @@ def first_notice(year, month):
 
 
 def sessions_between(a, b):
-    """أيام العمل بعد a حتى b. shortcut: يتجاهل العطل الرسمية كما في first_notice، والدورتان تُعدّان بالطريقة نفسها."""
+    """أيام العمل بعد a حتى b. shortcut: يتجاهل العطل الرسمية كما في first_notice، فالعدد تقريبي وقد تنزاح مقارنة الدورتين يومًا أو يومين."""
     n = 0
     while a < b:
         a += dt.timedelta(days=1)
@@ -928,9 +928,15 @@ def registered_flows(deps, days=20):
         return None
     kg = {"to_eligible": 0.0, "left": 0.0, "from_eligible": 0.0, "arrived": 0.0}
     for s in deps.values():
-        rows = [r for r in s if r[0] >= dates[0]]
-        for a, b in zip(rows, rows[1:]):
-            dr, de = b[1] - a[1], b[2] - a[2]
+        s = sorted(s)
+        days = [r[0] for r in s]
+
+        def at(day):                                        # مستودع لم يظهر بعد أو اختفى من التقرير: رصيده صفر؛ ويوم ناقص في الوسط: آخر رصيد
+            i = bisect.bisect_right(days, day) - 1
+            return (0, 0) if i < 0 or day > days[-1] else s[i][1:3]
+        for d0, d1 in zip(dates, dates[1:]):
+            a, b = at(d0), at(d1)
+            dr, de = b[0] - a[0], b[1] - a[1]
             if dr < 0:
                 t = min(-dr, max(de, 0))
                 kg["to_eligible"] += t
@@ -5931,6 +5937,7 @@ def main():
             data["positioning"] = pos
     except Exception as e:
         log("positioning FAILED:", _err(e))
+    data.pop("delivery_pressure", None)                     # لا تبقى قراءة قديمة من الملف السابق إن تعذّر الحساب
     try:
         dp = delivery_pressure(load(OI_MONTHS, {}), data.get("comex") or {}, dt.datetime.fromisoformat(now).date())
         if dp:
