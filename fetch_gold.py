@@ -16,6 +16,7 @@ fetch_gold.py
 import bisect
 import csv
 import hashlib
+import html
 import datetime as dt
 import email.utils
 import io
@@ -362,6 +363,67 @@ def fetch_imf():
             "in_total": len(core),
         },
     }
+
+
+# ---------------------------------------------------------------- احتياطي الصين من SAFE مباشرة (المرحلة 3أ من «الرصد المبكر»)
+# هيئة النقد الأجنبي الصينية تنشر «官方储备资产» نحو 7 من كل شهر، قبل أن يصل الرقم عبر IMF بنحو 50 يومًا. رقم رسمي لا تقدير.
+# الفهرس يسرد صفحة لكل سنة، وفيها رابط الجدول. نقرأ صف الكمية (万盎司 = عشرة آلاف أونصة) لا صف القيمة بالدولار.
+SAFE_INDEX = "https://www.safe.gov.cn/safe/whcb/index.html"
+SAFE_HOST = "https://www.safe.gov.cn"
+
+
+def safe_gold_table(html_text):
+    """{شهر: أونصات} من جدول الاحتياطيات الرسمية. رؤوس الأعمدة 2026.01 …، وصف الكمية خلاياه «7894万盎司» مكررة مرتين
+    (عمود الدولار وعمود SDR)، فالعدد الواحد يُقرأ مرة لكل شهر."""
+    cell = lambda c: re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", c))).strip()
+    rows = [[cell(c) for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, flags=re.S)]
+            for r in re.findall(r"<tr[^>]*>(.*?)</tr>", html_text, flags=re.S)]
+    months = next(([m.replace(".", "-") for m in r if re.fullmatch(r"20\d\d\.\d\d", m)] for r in rows
+                   if sum(bool(re.fullmatch(r"20\d\d\.\d\d", m)) for m in r) >= 6), None)
+    oz_row = next((r for r in rows if any("万盎司" in c for c in r)), None)
+    if not months or not oz_row:
+        raise RuntimeError("SAFE: the reserve table or its gold quantity row was not found")
+    vals = [c for c in oz_row[1:]]                          # الخلية الأولى عنوان الصف
+    out = {}
+    for i, m in enumerate(months):
+        pair = vals[2 * i:2 * i + 2]
+        nums = {int(x.group(1)) for x in (re.fullmatch(r"(\d+)万盎司", c) for c in pair) if x}
+        if len(nums) > 1:
+            raise RuntimeError(f"SAFE: the two columns of {m} disagree {sorted(nums)}")
+        if nums:
+            out[m + "-01"] = nums.pop() * 10_000
+    if not out:
+        raise RuntimeError("SAFE: no monthly gold quantity parsed")
+    return out
+
+
+def fetch_safe():
+    idx = get(SAFE_INDEX).content.decode("utf-8", "replace")
+    year = dt.date.today().year
+    pages = {int(y): u for u, y in re.findall(r'href="(/safe/20\d\d/\d{4}/\d+\.html)"[^>]*>\s*官方储备资产（(20\d\d)年）', idx)}
+    if not pages:
+        raise RuntimeError("SAFE: the yearly reserve pages were not found in the index")
+    oz, src = {}, None
+    for y in (year - 1, year):                              # السنة السابقة تكمل ديسمبر ويناير
+        if y not in pages:
+            continue
+        page = get(SAFE_HOST + pages[y]).content.decode("utf-8", "replace")
+        link = next((u for u in re.findall(r'href="(/safe/20\d\d/\d{4}/\d+\.html)"', page) if u != pages[y]), None)
+        if "万盎司" not in page and link:                    # صفحة السنة تحيل إلى صفحة الجدول
+            page, src = get(SAFE_HOST + link).content.decode("utf-8", "replace"), SAFE_HOST + link
+        else:
+            src = SAFE_HOST + pages[y]
+        try:
+            oz.update(safe_gold_table(page))
+        except RuntimeError as e:
+            if y == max(pages):
+                raise
+            log("SAFE", y, _err(e))
+    if not oz:
+        raise RuntimeError("SAFE: no table for this year or the last")
+    series = [[m, round(v * OZ_KG)] for m, v in sorted(oz.items())]
+    log(f"SAFE ok: {len(series)} months, latest {series[-1][0][:7]}")
+    return {"china_safe": {"series": series, "oz": sorted(oz.items()), "source": src}}
 
 
 # ---------------------------------------------------------------- CFTC COT
@@ -5161,6 +5223,13 @@ def check_data(name, d):
         p += series_issues("USD COT", [r[:2] for r in nc or []], 0, 500_000, tail=12)
         if nc and min(nc[-1][1], nc[-1][2]) < 0:
             p.append("USD COT: negative positions")
+    elif name == "safe":
+        s = (d.get("china_safe") or {}).get("series")
+        p += series_issues("China SAFE", s, 1_500_000, 4_000_000, jump=0.03, max_gap=45, tail=12)
+        imf = dict((d.get("countries") or {}).get("CHN") or [])
+        for m, kg in s or []:                                # الشهر نفسه في المصدرين: الرقم واحد (فرق التقريب إلى 10 آلاف أونصة)
+            if m in imf and abs(kg - imf[m]) > 0.002 * imf[m]:
+                p.append(f"China SAFE {m[:7]} differs from IMF by {abs(kg - imf[m]) / imf[m]:.1%}")
     elif name == "imf":
         p += series_issues("central banks", (d.get("central_banks") or {}).get("series"), 10_000_000, 50_000_000, jump=0.03, max_gap=45, tail=12)
     elif name == "macro":
@@ -5341,6 +5410,7 @@ def performance_mirror():
 SECTIONS = {
     "price": (fetch_prices, ()),
     "imf": (fetch_imf, ("countries", "central_banks")),
+    "safe": (fetch_safe, ("china_safe",)),
     "cot": (fetch_cot, ("banks", "cot_disagg")),
     "cot_legacy": (fetch_cot_legacy, ("noncomm", "noncomm_source", "cot_extra", "oi_fo")),
     "cot_usd": (fetch_cot_usd, ("usd_cot",)),
@@ -5366,6 +5436,8 @@ def latest_of(name, d):
     try:
         if name == "imf":
             return max(s[-1][0] for s in (d.get("countries") or {}).values())
+        if name == "safe":
+            return d["china_safe"]["series"][-1][0]
         if name == "cot":
             return d["cot_disagg"]["swap"][-1][0]
         if name == "cot_legacy":
@@ -5448,6 +5520,11 @@ def is_due(name, st, prev, now=None):
         return now.weekday() != 6 and hours_since(st.get("checked"), now) >= 2.8      # تقارير يومية: كل 3 ساعات
     if name == "calendar":
         return hours_since(st.get("checked"), now) >= 5.5
+    if name == "safe":
+        # رقم الشهر السابق يصدر نحو 7 من الشهر: كل 3 ساعات حتى يصل، ثم مرة يوميًا
+        have = latest_of("safe", prev) or ""
+        prev_month = (now.date().replace(day=1) - dt.timedelta(days=1)).strftime("%Y-%m-01")
+        return hours_since(st.get("checked"), now) >= (23.5 if have >= prev_month else 2.8)
     if name in ("imf", "f13", "wgc"):
         return hours_since(st.get("checked"), now) >= 11.5                          # شهرية وربعية: مرتين يوميًا
     return True
@@ -5579,7 +5656,7 @@ def estimate_record(rows):
 
 
 # الإيقاع، وأقصى عمر معتاد بالأيام (يطابق شارات الحداثة في الصفحة). None: يُحكم بجدول الإصدار (COT) أو بنجاح الجلب وحده
-CLOCK = {"price": ("live", 4), "imf": ("monthly", 80), "cot": ("twice_weekly", None), "cot_legacy": ("twice_weekly", None),
+CLOCK = {"price": ("live", 4), "imf": ("monthly", 80), "safe": ("monthly", 45), "cot": ("twice_weekly", None), "cot_legacy": ("twice_weekly", None),
          "cot_usd": ("twice_weekly", None), "deliveries": ("daily", 6), "comex": ("daily", 6), "etf": ("daily", 6), "etf2": ("daily", 6),
          "physical": ("daily", 6), "f13": ("quarterly", 185), "wgc": ("monthly", 45), "macro": ("daily", 5), "gex": ("daily", 4),
          "oi_daily": ("daily", 6), "vp": ("daily", 6)}

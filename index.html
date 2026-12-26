@@ -884,6 +884,15 @@ const lsExtra = q => `<div><span>${'تغير Long'}</span><b class="up">${sCT(q.
 const R = {};
 const cName = code => `${flag(code)}<bdi>${esc(nameOf(code))}</bdi>`;
 
+/* China straight from SAFE (phase 3a of the early-signals plan): months newer than IMF's last Chinese month are appended to the
+   Chinese series for display. Once IMF carries a month, IMF's own figure is used and SAFE's is not added, so no change is counted twice. */
+function applySafe(){
+  const s = (DATA.china_safe || {}).series, c = (DATA.countries || {}).CHN;
+  DATA._safe = [];
+  if (!s || !c || !c.length) return;
+  const add = s.filter(r => r[0] > last(c)[0]);
+  if (add.length){ DATA.countries.CHN = c.concat(add); DATA._safe = add.map(r => r[0]); }
+}
 function countryChanges(period){
   const days = PERIODS[period].days;
   return Object.entries(DATA.countries || {}).map(([code, s]) => ({code, s, c: change(s, days)})).filter(r => r.c && r.c.d !== 0);
@@ -916,6 +925,8 @@ R.countries = () => {
     ['شهري', 'تأخير نحو 50 يومًا', `${entries.length} ${'دولة'}`, seenChip('imf', latest), `${'التحديث القادم'}: ${'مستمر خلال الشهر، ويُفحص مرتين يوميًا'}`], 'imf', fresh(monthEnd(latest), 80));
   h += about(id, ABOUT.countries());
   if (!entries.length) return h + noData();
+  if ((DATA._safe || []).length) h += `<p class="sub">${'الصين'}: ${DATA._safe.map(m => fMonth.format(toDate(m))).join('، ')} ${'رقم رسمي من هيئة النقد الأجنبي الصينية (SAFE) مباشرة، قبل وصوله عبر IMF'}${seenChip('safe', last(DATA._safe)) ? ` · ${seenChip('safe', last(DATA._safe))}` : ''}. ${'بقية الدول والإجمالي العالمي من IMF.'}</p>`;
+  h += sourceWarn('safe');
 
   const codes = entries.map(([c]) => c).sort((a, b) => nameOf(a).localeCompare(nameOf(b), state.lang));
   if (!state.country || !DATA.countries[state.country]) state.country = DATA.countries.CHN ? 'CHN' : codes[0];
@@ -2533,7 +2544,7 @@ window.addEventListener('hashchange', () => {
     const get = f => fetch(f + '?t=' + Date.now(), {cache:'no-store'}).then(x => x.ok ? x.json() : null).catch(() => null);
     const [d, p, s2] = await Promise.all([get('data.json'), get('prices.json'), get('status.json'), loadNews()]);
     if (!d) throw new Error('data.json');
-    DATA = d; PRICES = p; STATUS = s2 || {checked_utc: d.generated_utc, sources: d.sources || {}};
+    DATA = d; applySafe(); PRICES = p; STATUS = s2 || {checked_utc: d.generated_utc, sources: d.sources || {}};
     renderMast();
     render();
   } catch (err){
