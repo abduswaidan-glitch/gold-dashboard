@@ -214,6 +214,7 @@ def analyze(inputs, now, feed, rate, gc, trad):
         reasons.append("gc_unsynced")
     counts = Counter()
     groups = {"all": [], "near": []}
+    missing = {}  # open interest with no usable quote, by group: unknown, not zero
     totals = Counter()
     for symbol, oi in occ.items():
         if not oi:
@@ -237,22 +238,23 @@ def analyze(inputs, now, feed, rate, gc, trad):
         quote = snap.get("latestQuote") or {}
         qt = stamp(quote.get("t"), now)
         mid, width = midpoint(quote)
-        if (
-            not mid
+        k, side = int(symbol[10:]) / 1000, symbol[9]
+        why = (
+            "no_sync"
+            if not mid
             or not qt
             or age(qt) > 300
             or age(st) > 300
             or abs(age(qt) - age(st)) > 60
-        ):
-            counts["no_sync"] += 1
-            continue
-        if width > 0.20:
-            counts["wide"] += 1
-            continue
-        k, side = int(symbol[10:]) / 1000, symbol[9]
-        iv = gm.implied(mid, s, k, t, r, 0, side)
+            else "wide"
+            if width > 0.20
+            else None
+        )
+        iv = None if why else gm.implied(mid, s, k, t, r, 0, side)
         if iv is None:
-            counts["iv_unavailable"] += 1
+            counts[why or "iv_unavailable"] += 1
+            for key in keys:
+                missing.setdefault(key, []).append(dict(k=k, t=t, oi=oi, side=side, days=days))
             continue
         row = dict(
             k=k,
@@ -274,15 +276,20 @@ def analyze(inputs, now, feed, rate, gc, trad):
     summary = {}
     for key, rows in groups.items():
         used = sum(x["oi"] for x in rows)
+        values = gm.summarize(rows, s, r, 0)
         summary[key] = dict(
             contracts=len(rows),
             oi=totals[key],
             used=used,
             coverage=used / totals[key] if totals[key] else None,
-            values=gm.summarize(rows, s, r, 0),
+            values=values,
+            # beside the values, not inside them: history() and the report read `values` only
+            robust=gm.robustness(rows, missing.get(key, []), s, r, 0, values) if values else None,
         )
     if not groups["near"] or summary["near"]["coverage"] < 0.9:
         reasons.append("thin_near")
+    if totals["0"] and (summary["0"]["coverage"] or 0) < 0.9:
+        reasons.append("thin_0dte")  # today's expiry, hidden inside a high overall coverage
     checks = []
     for row in sorted(groups["all"], key=lambda x: x["oi"] * x["gamma"], reverse=True)[
         :12

@@ -1895,12 +1895,26 @@ const gexMk = g => { const m = (g || {}).market;
 /* gex.stale (fetch_gold.gex_stale): the snapshot missed 2+ weekdays, so every GEX number, "live" included, is from that session */
 const gexStale = g => (g || {}).stale ? `<span class="fresh stale">${'GEX متوقف: آخر لقطة من جلسة'} ${fDay.format(toDate(g.stale.session))}</span>` : '';
 let gxRange='near',gxSign=1;
+/* robustness of the levels (phase 7 of the early-signals plan): how many one-input changes each level survives */
+const GX_TEST = {'s-2':'السعر −2%','s-1':'السعر −1%','s-0.5':'السعر −0.5%','s+0.5':'السعر +0.5%','s+1':'السعر +1%','s+2':'السعر +2%','iv-20':'IV −20%','iv-10':'IV −10%','iv+10':'IV +10%','iv+20':'IV +20%',near:'إسقاط أقرب استحقاق',top1:'إسقاط أكبر Strike',top3:'إسقاط أكبر ثلاثة'};
+const GX_ST = {stable:['ثابت','ok'],fragile:['هش','fail'],unknown:['غير معروف','']};
+function gxRobust(rb){
+  if(!rb)return '';
+  const row=(name,r)=>{ if(!r)return ''; const [label,cls]=GX_ST[r.status]||[esc(r.status),''];
+    return `<tr><td>${name} <bdi>${nf2.format(r.level)}</bdi></td><td><span class="fresh ${cls}">${label}</span></td><td><bdi>${r.held} ${'من'} ${r.of}</bdi></td><td>${r.failed.length?r.failed.map(k=>esc(GX_TEST[k]||k)).join('، '):'—'}</td></tr>`; };
+  return `<details open><summary>متانة المستويات · عدد اختبارات، ليست احتمالًا</summary>
+  <div class="tablebox"><table><thead><tr><th>المستوى</th><th>الحكم</th><th>صمد في</th><th>لم يصمد أمام</th></tr></thead><tbody>${row('Call Wall',rb.call)}${row('Put Wall',rb.put)}${row('Zero Gamma',rb.zero)}</tbody></table></div>
+  <p>كل اختبار يغيّر مدخلًا واحدًا ويعيد حساب المستوى: سعر GLD ±0.5% و±1% و±2%، والتقلب الضمني ±10% و±20%، وإسقاط أقرب استحقاق، وإسقاط أكبر Strike، وإسقاط أكبر ثلاثة. «صمد»: بقي المستوى ضمن <bdi>${Math.round(rb.tol*100)}%</bdi> من سعر GLD.</p>
+  <p>«هش»: لم يصمد أمام إسقاط أكبر Strike، أو صمد في أقل من 80% من اختباراته. «غير معروف»: عقود لها مراكز مفتوحة وبلا سعر صالح قد تنقله لو سُعّرت، فلا تُعامَل صفرًا. العدد نتيجة اختبارات حساسية، ليست احتمالًا لبقاء المستوى.</p>
+  <p>تحريك السعر لا يُختبر على Zero Gamma لأن منحناه يُعاد حسابه عند كل سعر أصلًا، والمختبَر منه أقرب تقاطع للسعر. استحقاق واحد في النطاق: لا اختبار لإسقاط أقرب استحقاق.</p>
+  <p>التركّز: أكبر 5 عقود تحمل <bdi>${rb.top5==null?'—':nf2.format(rb.top5*100)+'%'}</bdi> من إجمالي Gamma في هذا النطاق. مراكز بلا سعر صالح: <bdi>${nf0.format(rb.missing_oi||0)}</bdi>، منها <bdi>${nf0.format(rb.lost_oi||0)}</bdi> بلا تقلب يُستعار من استحقاقها.</p></details>`;
+}
 function gammaPanel(x){
   if(!x)return '';
   const groups=x.groups||{},group=groups[gxRange]||{},v=group.values;
   const n=a=>a==null?'—':nf2.format(a), usd=a=>a==null?'—':'$'+n(a/1e6)+'M';
   const pct=a=>a==null?'—':n(a*100)+'%', tile=(title,value)=>`<div class="tile"><small>${title}</small><strong>${value}</strong></div>`;
-  const status={occ_session_unverified:'تاريخ تسوية OCC غير مثبت',dealer_inventory_unknown:'تمركز صانع السوق تقديري',spot_old:'سعر GLD قديم أو السوق مغلق',indicative:'أسعار خيارات استرشادية',thin_near:'تغطية الاستحقاقات القريبة ناقصة',gc_unsynced:'تعذّر تزامن GLD وGC',tree_uncertain:'مقارنة التسعير الأمريكي غير حاسمة',sign_conflict:'تعارض الإشارة',outside_session:'خارج الجلسة',input_failure:'تعذّر جلب المدخلات',rate_unavailable:'الفائدة غير متاحة'};
+  const status={occ_session_unverified:'تاريخ تسوية OCC غير مثبت',dealer_inventory_unknown:'تمركز صانع السوق تقديري',spot_old:'سعر GLD قديم أو السوق مغلق',indicative:'أسعار خيارات استرشادية',thin_near:'تغطية الاستحقاقات القريبة ناقصة',thin_0dte:'تغطية استحقاق اليوم (0DTE) ناقصة',gc_unsynced:'تعذّر تزامن GLD وGC',tree_uncertain:'مقارنة التسعير الأمريكي غير حاسمة',sign_conflict:'تعارض الإشارة',outside_session:'خارج الجلسة',input_failure:'تعذّر جلب المدخلات',rate_unavailable:'الفائدة غير متاحة'};
   const reasons=(x.reasons||[]).map(k=>esc(status[k]||k)).join(' · ');
   const tabs=[['all','الكل'],['near','حتى 14 يومًا'],...['0','1–3','4–7','8–14','15–30','31–60','61–90','91+'].map(k=>[k,k+' DTE'])];
   let h=`<section class="gx"><div class="line"><strong>خريطة تمركز الخيارات · GLD</strong><span class="badge">${x.archived?'أرشيف · ':''}للبحث فقط · محجوبة عن التوقع</span></div>
@@ -1908,7 +1922,7 @@ function gammaPanel(x){
   if(!x.groups)return h+'</section>';
   h+=`<div class="tags">${tabs.map(([k,t])=>`<button dir="ltr" data-gxr="${k}" aria-pressed="${gxRange===k}">${t}</button>`).join('')}</div>
   <div class="line"><span>تغطية المراكز المفتوحة المتاحة</span><bdi>${pct(group.coverage)}</bdi></div>
-  <div class="track"><i style="width:${100*(group.coverage||0)}%"></i></div><small>${nf0.format(group.used||0)} من ${nf0.format(group.oi||0)} مركز · ${group.contracts||0} سلسلة صالحة</small>`;
+  <div class="track"><i style="width:${100*(group.coverage||0)}%"></i></div><small>${nf0.format(group.used||0)} من ${nf0.format(group.oi||0)} مركز · ${group.contracts||0} سلسلة صالحة${groups['0']&&gxRange!=='0'?` · تغطية استحقاق اليوم (0DTE) <bdi>${pct(groups['0'].coverage)}</bdi>`:''}</small>`;
   if(v){
     const net=gxSign===1?v.net:v.reverse;
     const roots=a=>a.length?a.map(([p,d])=>n(p)+((d==='up')===(gxSign===1)?' ↑':' ↓')).join(' · '):'لا تقاطع مرصود';
@@ -1916,7 +1930,7 @@ function gammaPanel(x){
     h+=`<div class="line"><small>افتراض صانع السوق</small><button data-gxs>${gxSign===1?'شراء Calls وبيع Puts':'بيع Calls وشراء Puts'} ⇄</button></div>
     <div class="gridx">${tile('سعر GLD',n(x.spot))}${tile('Gross Gamma',usd(v.gross))}${tile('Net GEX المفترض',usd(net))}${tile('Call Wall',wall(v.calls))}${tile('Put Wall',wall(v.puts))}</div>
     <p>بالدولار لحركة 1% في GLD. الجداران أكبر تركّز مرجّح بغاما فوق السعر لخيارات الشراء وتحته لخيارات البيع، مع احتساب السعر نفسه.</p>
-    <p>المكافئ التقريبي على GC · ${x.gc_ratio ? 'Call '+n(v.calls[0]?.strike!=null?v.calls[0].strike*x.gc_ratio:null)+' · Put '+n(v.puts[0]?.strike!=null?v.puts[0].strike*x.gc_ratio:null):'محجوب لغياب التزامن'}</p>
+    <p>المكافئ التقريبي على GC · ${x.gc_ratio ? 'Call '+n(v.calls[0]?.strike!=null?v.calls[0].strike*x.gc_ratio:null)+' · Put '+n(v.puts[0]?.strike!=null?v.puts[0].strike*x.gc_ratio:null):'محجوب لغياب التزامن'}</p>${gxRobust(group.robust)}
     <div class="line"><strong>منحنى Gamma</strong><small>Zero Gamma · <bdi>${roots(v.roots)}</bdi></small></div>`;
     const a=v.profile, max=Math.max(1,...a.map(p=>Math.abs(p[1]))),px=p=>600*(p-a[0][0])/(a.at(-1)[0]-a[0][0]),py=g=>95-83*g*gxSign/max;
     h+=`<div dir="ltr"><svg viewBox="0 0 600 190" preserveAspectRatio="none" role="img" aria-label="Gamma عند أسعار GLD افتراضية">

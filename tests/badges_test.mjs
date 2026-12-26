@@ -104,6 +104,16 @@ check('withheld: the official figure, the count and the direction stay', ryRows(
 check('shown: the same series shows its estimate, error, surprise and average error', ['2.07%', '+3.0 bp', '+0.6σ', '3.0 bp', '5.0 bp'].every(s => ryRows(open).includes(s)), ryRows(open));
 check('hit log: a negative flow reads −$1.2bn, and an estimate above the official figure has a negative error', held.includes('−$1.2bn') && held.includes('−$0.4bn') && held.includes('−$0.8bn') && held.includes('−1.1σ'), held.slice(-900));
 check('hit log: newest target first across series', held.indexOf('2026-12-22') < held.indexOf('2026-11') && held.indexOf('2026-12-22') > 0);
+// متانة مستويات GEX (المرحلة 7): العدد «12 من 13»، وعبارة «ليست احتمالًا»، والحكم الثلاثي
+vm.runInContext('var nf2 = new Intl.NumberFormat("en", {maximumFractionDigits: 2});\n' + ['esc', 'GX_TEST', 'GX_ST', 'gxRobust'].map(grab).join('\n'), ctx);
+const gx = run(`gxRobust({tol: 0.01, top5: 0.4217, missing_oi: 7100, lost_oi: 0,
+  call: {level: 356, held: 12, of: 13, failed: ['top1'], status: 'fragile'}, put: {level: 344, held: 13, of: 13, failed: [], status: 'stable'},
+  zero: {level: 349.61, held: 5, of: 7, failed: ['iv+20', '<b>x'], status: 'unknown'}})`);
+const gxRow = name => gx.split('<tr>').find(r => r.includes(name)) || '';
+check('gex robustness: the count reads «12 من 13» and says it is not a probability', gxRow('Call Wall').includes('12 من 13') && gx.includes('ليست احتمالًا'), gxRow('Call Wall'));
+check('gex robustness: fragile, stable and unknown each read as such', gxRow('Call Wall').includes('هش') && gxRow('Call Wall').includes('إسقاط أكبر Strike') && gxRow('Put Wall').includes('ثابت') && gxRow('Zero Gamma').includes('غير معروف'));
+check('gex robustness: an unknown test key is escaped, concentration and missing interest show', gx.includes('&lt;b&gt;x') && !gx.includes('<b>x') && gx.includes('42.17%') && gx.includes('7,100'));
+check('gex robustness: no robustness data, no block; a missing level, no row', run(`gxRobust(null)`) === '' && !run(`gxRobust({tol: 0.01, call: null, put: null, zero: null})`).includes('<tr><td>'));
 check('record: nothing scored yet says so with the series name', run(`DATA = {}; estRec('cot_managed_money')`).includes('Managed Money') && run(`DATA = {}; earlyHits()`).includes('لا تقييمات بعد'));
 
 console.log(`\n${fails} failure(s)`);
