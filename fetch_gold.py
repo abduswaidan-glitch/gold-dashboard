@@ -3914,6 +3914,154 @@ def _corr_state(c, sign, n=60):
     return "normal" if c * sign >= cr else "inverted" if c * sign <= -cr else "weak"
 
 
+def _ols2(win):
+    """انحدار العمود الأول على الثاني والثالث بثابت: (b1, b2, R²)، أو None إن تعذّر."""
+    n = len(win)
+    my, m1, m2 = (sum(r[i] for r in win) / n for i in range(3))
+    v1 = sum((r[1] - m1) ** 2 for r in win) / n
+    v2 = sum((r[2] - m2) ** 2 for r in win) / n
+    c12 = sum((r[1] - m1) * (r[2] - m2) for r in win) / n
+    cy1 = sum((r[0] - my) * (r[1] - m1) for r in win) / n
+    cy2 = sum((r[0] - my) * (r[2] - m2) for r in win) / n
+    vy = sum((r[0] - my) ** 2 for r in win) / n
+    den = v1 * v2 - c12 ** 2
+    if not den or not vy:
+        return None
+    b1, b2 = (cy1 * v2 - cy2 * c12) / den, (cy2 * v1 - cy1 * c12) / den
+    return b1, b2, (b1 * cy1 + b2 * cy2) / vy
+
+
+# القوة المتبقية للذهب (المرحلة 5 من خطة «الرصد المبكر»): الجزء من حركة الذهب الذي لا يفسّره العائد الحقيقي والدولار.
+# مواصفة الاختبار أدناه كُتبت وأُودعت قبل تشغيله على البيانات الحقيقية، ولا تُغيَّر بعد رؤية النتيجة.
+RESID_FIT = 120          # جلسات تُقدَّر عليها المعاملات، كلها قبل اليوم الذي تُطبَّق عليه
+RESID_SUMS = (5, 20, 60) # 5 للعرض؛ 20 و60 هما النافذتان المختبَرتان
+RESID_MAX_GAP = 7        # أيام تقويمية: أطول عطلة بين جلستين. خطوة أطول ليست جلسة
+RESID_TEST = {
+    "windows": (20, 60),  # الإشارة: مجموع الجزء غير المفسَّر في آخر 20 جلسة، وفي آخر 60
+    "ahead_days": 14,     # النتيجة: تغير الذهب من إغلاق الدخول إلى إغلاق أول جلسة عند أو بعد 14 يومًا تقويميًا منه
+    # تعديل معلن بعد التشغيل الأول (26 ديسمبر، ملاحظة «المحاسب GOLD»، قاعدة وقت التوفر ق8 في الخطة): عائد اليوم يُنشر
+    # مساءه أو في اليوم التالي، فالإشارة حتى يوم t لا تُعرف عند إغلاقه. الدخول صار إغلاق الجلسة التالية. قُرّر قبل
+    # رؤية نتيجته، ونتيجة المواصفة الأولى (الدخول عند إغلاق t) مسجلة في docs/OPERATIONS.md.
+    # تعديل معلن ثانٍ (26 ديسمبر، ملاحظة «المبرمج GOLD» في مراجعة المرحلة 6، القاعدة نفسها): مصدر المنصة للعائد الحقيقي
+    # (FRED) يتأخر يوم عمل إلى يومين (nowcast_real_yield)، وينشر بعد إغلاق الذهب. افتراض متحفظ مكتوب، لا وقت نشر مقيس:
+    # قيمة يوم t تصل قبل إغلاق ثالث جلسة بعده. الدخول صار ذلك الإغلاق. قُرّر قبل رؤية نتيجته، والنتيجتان السابقتان مسجلتان.
+    "entry_lag": 3,
+    # حد أدنى أُضيف بعد التشغيل الأول (ملاحظة «المبرمج GOLD»: بلا حد كان الحكم ممكنًا على أربع مشاهدات). 30 هو حد
+    # «ميزة Long» في المادة 19. عيّنتا التشغيل الأول (103 و35) فوقه، فلم يغيّر نتيجة.
+    "min_n": 30,
+    # العيّنة: مشاهدة كل نافذة كاملة (كل 20 جلسة للأولى وكل 60 للثانية)، فلا تتداخل إشارتان ولا نتيجتان،
+    # ونطاق الثقة الطبيعي لا يضيق بتكرار المعلومة نفسها. الثمن عدد أقل.
+    "alpha": 0.05,        # دلالة على مستوى العائلة، بتصحيح Holm على النافذتين
+    # الإحصاء: الدقة المتوازنة = ½[نسبة ارتفاع الذهب بعد إشارة موجبة + نسبة انخفاضه بعد إشارة سالبة].
+    # فوق 50% استمرار، وتحتها انعكاس. هي مقارنة بنسبة صعود الذهب في الفترة نفسها لا بـ 50% (المادة 2 ثالثًا):
+    # بلا علاقة تساوي 50% أيًّا كان ميل الذهب العام. الحكم «استمرار» أو «انعكاس» فقط إن كانت
+    # القيمة الاحتمالية بعد Holm دون alpha والنصفان الأول والثاني من العيّنة في الجهة نفسها؛ وإلا «لم يثبت شيء».
+    # القيمة الاحتمالية من اختبار النسبتين بتباين مجمّع (يعادل اختبار الاستقلال في جدول 2×2)؛ نطاق الثقة 95% تقريب
+    # طبيعي بتباين كل مجموعة. على 2000 تاريخ عشوائي بلا علاقة أنذر التباين المجمّع كذبًا في 4.8% والآخر في 6.7%.
+}
+
+
+def residual_series(gold, ry, dxy):
+    """لكل جلسة: (التاريخ، حركة الذهب %، المفسَّر %، b1، b2، R²). معاملات اليوم من الـ RESID_FIT جلسة السابقة له فقط.
+    خطوة بين يومين مشتركين أطول من RESID_MAX_GAP يومًا ليست جلسة (سلسلة انقطعت): لا تدخل التقدير ولا المجاميع."""
+    ds = sorted(set(gold) & set(ry) & set(dxy))
+    rows = [(b, (gold[b] / gold[a] - 1) * 100, ry[b] - ry[a], (dxy[b] / dxy[a] - 1) * 100) for a, b in zip(ds, ds[1:])
+            if (dt.date.fromisoformat(b) - dt.date.fromisoformat(a)).days <= RESID_MAX_GAP]
+    out = []
+    for i in range(RESID_FIT, len(rows)):
+        bt = _ols2([r[1:] for r in rows[i - RESID_FIT:i]])
+        if bt:
+            out.append((rows[i][0], rows[i][1], bt[0] * rows[i][2] + bt[1] * rows[i][3], *bt))
+    return out
+
+
+def forward_move(dates, gold, day, lag, ahead_days):
+    """هل صعد الذهب من إغلاق الدخول (الجلسة رقم lag بعد day) إلى أول إغلاق عند أو بعد ahead_days يومًا تقويميًا منه؟
+    None إن لم تكتمل النافذة أو لم يتغير السعر. آخر يوم مخزَّن لا يُعدّ إغلاقًا: قد يكون جلسة لم تنتهِ."""
+    e = bisect.bisect_right(dates, day) + lag - 1
+    if e >= len(dates):
+        return None
+    j = bisect.bisect_left(dates, (dt.date.fromisoformat(dates[e]) + dt.timedelta(days=ahead_days)).isoformat())
+    if j >= len(dates) - 1 or gold[dates[j]] == gold[dates[e]]:
+        return None
+    return gold[dates[j]] > gold[dates[e]]
+
+
+def direction_test(named, alpha, min_n):
+    """اختبار اتجاه متكافئ لكل اسم في named = {اسم: [(إشارة موجبة؟، صعد الذهب؟، اليوم)]}: العدد، ونسبة صعود الذهب، والدقة
+    المتوازنة ونطاق ثقتها، والنصفان، والحكم بعد تصحيح Holm على كل الأسماء (ما تعذّر حسابه يبقى معدودًا في التصحيح)."""
+    def score(obs):
+        up, down = [f for s, f in obs if s], [not f for s, f in obs if not s]
+        if not up or not down:
+            return None
+        p1, p2 = sum(up) / len(up), sum(down) / len(down)
+        rose = (sum(up) + len(down) - sum(down)) / (len(up) + len(down))
+        return ((p1 + p2) / 2, math.sqrt(p1 * (1 - p1) / len(up) + p2 * (1 - p2) / len(down)) / 2,
+                math.sqrt(rose * (1 - rose) * (1 / len(up) + 1 / len(down))) / 2)
+    out = {}
+    for name, obs in named.items():
+        pairs = [(s, f) for s, f, _ in obs]
+        whole, halves = score(pairs), [score(pairs[:len(pairs) // 2]), score(pairs[len(pairs) // 2:])]
+        if len(pairs) < min_n or not whole or not all(halves):
+            out[name] = {"n": len(pairs), "verdict": "none", "why": "too_few"}
+            continue
+        ba, se, se0 = whole
+        out[name] = {"n": len(pairs), "n_up": sum(s for s, _ in pairs), "since": obs[0][2], "until": obs[-1][2],
+                     "gold_up_rate": round(sum(f for _, f in pairs) / len(pairs), 3), "balanced_accuracy": round(ba, 3),
+                     "ci95": [round(max(0.0, ba - 1.96 * se), 3), round(min(1.0, ba + 1.96 * se), 3)],
+                     "halves": [round(h[0], 3) for h in halves],
+                     "p": math.erfc(abs(ba - 0.5) / se0 / math.sqrt(2)) if se0 else 1.0}
+    scored = sorted((v["p"], k) for k, v in out.items() if "p" in v)
+    worst = 0.0
+    for rank, (p, k) in enumerate(scored):          # Holm: أصغر قيمة تُضرب في عدد الاختبارات المسجَّلة، والتالية في ما بقي
+        worst = max(worst, min(1.0, p * (len(named) - rank)))
+        v = out[k]
+        v["p"], v["p_holm"] = round(p, 4), round(worst, 4)
+        side = v["balanced_accuracy"] > 0.5
+        v["verdict"] = ("continuation" if side else "reversal") if (
+            worst < alpha and v["balanced_accuracy"] != 0.5 and all((h > 0.5) == side and h != 0.5 for h in v["halves"])) else "none"
+    return out
+
+
+def residual_test(series, gold):
+    """اختبار الاستمرار والانعكاس بمواصفة RESID_TEST. يعيد لكل نافذة العدد والدقة المتوازنة ونطاق ثقتها والنصفين والحكم."""
+    T, dates = RESID_TEST, sorted(gold)
+    first = max(T["windows"]) - 1                    # النافذتان تبدآن من اليوم نفسه: أول يوم له مجموع 60 جلسة كامل
+    named = {}
+    for w in T["windows"]:
+        named[str(w)] = obs = []
+        for i in range(first, len(series), w):
+            signal = sum(x[1] - x[2] for x in series[i - w + 1:i + 1])
+            rose = forward_move(dates, gold, series[i][0], T["entry_lag"], T["ahead_days"])
+            if signal and rose is not None:          # إشارة صفرية أو سعر لم يتغير: لا اتجاه يُحسب
+                obs.append((signal > 0, rose, series[i][0]))
+    return direction_test(named, T["alpha"], T["min_n"])
+
+
+def residual_strength(gold, ry, dxy):
+    """مؤشر، لا تقدير ولا تفسير: كم تحرك الذهب وكم يفسّر العائد الحقيقي والدولار، في 5 و20 و60 جلسة، مع R²
+    واستقرار المعاملات ونتيجة الاختبار. لا يسند الجزء غير المفسَّر إلى أي جهة."""
+    series = residual_series(gold, ry, dxy)
+    if len(series) < max(RESID_SUMS):
+        return None
+    last = series[-1]
+    sums = {}
+    for n in RESID_SUMS:
+        part = series[-n:]
+        act, expl = sum(x[1] for x in part), sum(x[2] for x in part)
+        sums[str(n)] = {"from": part[0][0], "gold_pct": round(act, 2), "explained_pct": round(expl, 2), "residual_pct": round(act - expl, 2)}
+    recent = series[-60:]
+    out = {"kind": "indicator", "as_of": last[0], "fit_sessions": RESID_FIT, "sums": sums, "r2": round(last[5], 2),
+           "betas": {"real_yield": round(last[3], 2), "dollar": round(last[4], 2)},
+           "betas_range_60d": {"real_yield": [round(min(x[3] for x in recent), 2), round(max(x[3] for x in recent), 2)],
+                               "dollar": [round(min(x[4] for x in recent), 2), round(max(x[4] for x in recent), 2)]},
+           "r2_range_60d": [round(min(x[5] for x in recent), 2), round(max(x[5] for x in recent), 2)],
+           "test": {"ahead_days": RESID_TEST["ahead_days"], "entry_lag": RESID_TEST["entry_lag"], "alpha": RESID_TEST["alpha"],
+                    "min_n": RESID_TEST["min_n"], "windows": residual_test(series, gold)}}
+    json.dumps(out, allow_nan=False)                 # سعر تالف يعطي NaN، والمتصفح لا يقرأ ملفًا فيه NaN: يُرفض هنا ويسجَّل عند المستدعي
+    return out
+
+
 def correlation_pack(d):
     """ارتباطات الذهب المخفية: تُحسب لحظة كتابة التقرير وتُرسل إلى النموذج فقط، ولا تُحفظ في أي ملف منشور.
     ١) الذهب مع محرّكاته (20/60/250 جلسة) وحالة العلاقة، ٢) القيمة العادلة: كم تفسّر العوائد الحقيقية والدولار
@@ -3954,20 +4102,7 @@ def correlation_pack(d):
     rdates = ds[1:]
     W, S = 120, 20
     if len(rows) > W + S:
-        def betas(win):
-            n = len(win)
-            my, m1, m2 = (sum(r[i] for r in win) / n for i in range(3))
-            v1 = sum((r[1] - m1) ** 2 for r in win) / n
-            v2 = sum((r[2] - m2) ** 2 for r in win) / n
-            c12 = sum((r[1] - m1) * (r[2] - m2) for r in win) / n
-            cy1 = sum((r[0] - my) * (r[1] - m1) for r in win) / n
-            cy2 = sum((r[0] - my) * (r[2] - m2) for r in win) / n
-            vy = sum((r[0] - my) ** 2 for r in win) / n
-            den = v1 * v2 - c12 ** 2
-            if not den or not vy:
-                return None
-            b1, b2 = (cy1 * v2 - cy2 * c12) / den, (cy2 * v1 - cy1 * c12) / den
-            return b1, b2, (b1 * cy1 + b2 * cy2) / vy
+        betas = _ols2
         act = expl = 0.0
         for i in range(len(rows) - S, len(rows)):
             bt = betas(rows[i - W:i])
@@ -6165,6 +6300,14 @@ def main():
             cb["coverage"] = cb_coverage(data["countries"], cb["as_of"])
     except Exception as e:
         log("central bank coverage FAILED:", _err(e))
+    data.pop("residual_strength", None)                     # مثل ما يليه: لا تبقى قراءة قديمة إن تعذّر الحساب
+    try:
+        mac = data.get("macro") or {}
+        rs = residual_strength(dict(load(PRICES_OUT, {}).get("daily") or []), dict(mac.get("real10") or []), dict(mac.get("dxy") or []))
+        if rs:
+            data["residual_strength"] = rs
+    except Exception as e:
+        log("residual strength FAILED:", _err(e))
     data.pop("delivery_pressure", None)                     # لا تبقى قراءة قديمة من الملف السابق إن تعذّر الحساب
     try:
         dp = delivery_pressure(load(OI_MONTHS, {}), data.get("comex") or {}, dt.datetime.fromisoformat(now).date())

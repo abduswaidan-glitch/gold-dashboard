@@ -46,6 +46,7 @@ jobs:
           python tests/test_logs.py            # سجل Actions العام بلا أرقام بيانات ولا كلفة (F27)
           bash tests/test_data_sync.sh         # البيانات في gold-data: سحب ودفع وتشغيلان متداخلان، بمستودعات محلية
           python tests/test_tv_code.py         # سطر TradingView بعد الدليل 2.1، ومحاكاة قراءة المؤشر القديم له
+          python tests/test_residual.py        # القوة المتبقية للذهب: لا نظر للأمام، واختبار متكافئ بنصفين وتصحيح Holm
           python tests/test_f13_early.py       # إفصاحات 13F المفردة: التعديلات، والسعر ليس شراءً، والمطابقة مع الملف المجمّع
           python tests/test_delivery.py        # ضغط تسليم COMEX: الوحدات، والمقارنة بالدورة السابقة، والنقل ليس سحبًا
           python tests/test_safe.py            # احتياطي الصين من SAFE: قراءة الكمية، والمسار، ورفض التعارض مع IMF
