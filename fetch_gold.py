@@ -3850,6 +3850,12 @@ def is_session(day, market="nyse"):
     return day.weekday() < 5 and day.isoformat()[:10] not in MARKET_HOLIDAYS[market]
 
 
+def upcoming_holidays(today):
+    """لشريط العطلة في الصفحة (data.market_holidays): أقرب ثلاث عطل في كل سوق، من اليوم فصاعدًا. ثلاث لا واحدة كي تبقى
+    القائمة صالحة إن تأخر التحديث أيامًا."""
+    return {m: sorted(d for d in days if d >= today.isoformat())[:3] for m, days in MARKET_HOLIDAYS.items()}
+
+
 class _AIWait(Exception):
     pass
 
@@ -6271,6 +6277,8 @@ def main():
     data["releases"] = releases
     try:                                   # جدول CFTC: تاريخ المراكز منفصل عن تاريخ الإصدار، والموعد القادم (كل تحديث)
         data["cot_schedule"] = cot_schedule_info(data, dt.datetime.fromisoformat(now))
+        # اليوم بتوقيت نيويورك: أبعد المناطق الثلاث غربًا، فلا تسقط عطلة ما زالت «اليوم» في سوق منها
+        data["market_holidays"] = upcoming_holidays(dt.datetime.fromisoformat(now).astimezone(NEW_YORK).date())
         nxt = (data["cot_schedule"].get("next") or {}).get("release")
         if not nxt or nxt >= (dt.date.fromisoformat(COT_RELEASES[-1]) - dt.timedelta(days=60)).isoformat():
             log(f"COT schedule: the listed releases end {COT_RELEASES[-1]}; copy the new ones from {COT_SCHEDULE_URL}")
@@ -6516,7 +6524,7 @@ def main():
     except Exception as e:
         log("scorecard FAILED:", _err(e))
     if gamma_enabled and "gamma_lab" not in status["sources"]:
-        if ny.weekday()<5 and (7,30) <= (ny.hour,ny.minute) < (16,15):
+        if is_session(ny.date()) and (7,30) <= (ny.hour,ny.minute) < (16,15):
             refresh_gamma(data, status)
         elif prev.get("gamma_lab",{}).get("groups"):
             data["gamma_lab"] = {**prev["gamma_lab"], "archived":True}

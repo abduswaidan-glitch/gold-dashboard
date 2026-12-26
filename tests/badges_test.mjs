@@ -18,7 +18,7 @@ function grab(name) {
 let fails = 0;
 const check = (name, cond, got) => { if (!cond) { fails++; console.log('FAIL', name, got === undefined ? '' : JSON.stringify(got)); } };
 const ctx = vm.createContext({ location: { search: '' }, URLSearchParams, Intl });
-vm.runInContext(['toDate', 'daysAr', 'monthEnd', 'fresh', 'hoursAr', 'untilText', 'weekendPause'].map(grab).join('\n'), ctx);
+vm.runInContext(['toDate', 'daysAr', 'monthEnd', 'fresh', 'hoursAr', 'untilText', 'weekendPause', 'HOL_MKT', 'holidayNotice'].map(grab).join('\n'), ctx);
 const at = iso => vm.runInContext(`Date.now = () => ${Date.parse(iso)}`, ctx);
 const run = code => vm.runInContext(code, ctx);
 
@@ -133,6 +133,18 @@ check('residual: the sample period, the drift inside the unexplained part, and t
 check('residual: states its limits and names no actor', rs.includes('لا ينسبه إلى أي جهة') && !/البنوك|الصين|مركزي|ملاذ|آسيو/.test(rs));
 check('residual: no data, no card; an unknown verdict is escaped', run(`DATA = {}; residHTML()`) === '' &&
   run(`DATA = {residual_strength: {kind: 'indicator', as_of: '2026-12-24', r2: 0.1, sums: {}, test: {windows: {'20': {n: 1, verdict: '<b>'}}}}}; residHTML()`).includes('&lt;b&gt;'));
+
+// شريط العطلة الرسمية: لكل سوق تاريخ اليوم في منطقته الزمنية؛ عطلة اليوم، أو عطلة في يوم العمل التالي
+const HOL = {nyse: ['2026-12-25', '2027-01-01', '2027-01-18'], us_bank: ['2026-12-25', '2027-01-01', '2027-01-18'], uk_bank: ['2026-12-25', '2026-12-28', '2027-01-01']};
+const notice = (now, hol = HOL) => JSON.stringify(run(`holidayNotice(${JSON.stringify(hol)}, ${Date.parse(now)})`));
+check('holiday: the day before, all three markets are announced for the 25th', notice('2026-12-24T15:00:00Z') === '{"today":[],"next":[["2026-12-25",["nyse","us_bank","uk_bank"]]]}', notice('2026-12-24T15:00:00Z'));
+check('holiday: on the day all three are closed, and London is closed again on Monday', notice('2026-12-25T15:00:00Z') === '{"today":["nyse","us_bank","uk_bank"],"next":[["2026-12-28",["uk_bank"]]]}', notice('2026-12-25T15:00:00Z'));
+check('holiday: the weekend before a Monday holiday still announces it', notice('2026-12-27T12:00:00Z') === '{"today":[],"next":[["2026-12-28",["uk_bank"]]]}', notice('2026-12-27T12:00:00Z'));
+check('holiday: London closed, New York open', notice('2026-12-28T15:00:00Z') === '{"today":["uk_bank"],"next":[]}', notice('2026-12-28T15:00:00Z'));
+check('holiday: an ordinary day shows nothing', notice('2026-12-29T15:00:00Z') === '{"today":[],"next":[]}', notice('2026-12-29T15:00:00Z'));
+check('holiday: each market by its own clock (03:00 UTC on 1 January is still 31 December in New York)', notice('2027-01-01T03:00:00Z') === '{"today":["uk_bank"],"next":[["2027-01-01",["nyse","us_bank"]]]}', notice('2027-01-01T03:00:00Z'));
+check('holiday: the Friday before a Monday holiday', notice('2027-01-15T15:00:00Z') === '{"today":[],"next":[["2027-01-18",["nyse","us_bank"]]]}', notice('2027-01-15T15:00:00Z'));
+check('holiday: no list in the data, no strip', run(`JSON.stringify(holidayNotice(undefined, ${Date.parse('2026-12-25T15:00:00Z')}))`) === '{"today":[],"next":[]}');
 
 console.log(`\n${fails} failure(s)`);
 process.exit(fails ? 1 : 0);
