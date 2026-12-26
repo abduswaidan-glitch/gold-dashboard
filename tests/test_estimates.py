@@ -128,8 +128,8 @@ def kinds_and_accuracy(ep):
               f"{k}: accuracy with n, window and in/out of sample ({a})")
         check((e.get("official") or {}).get("as_of"), f"{k}: last official figure carries its date")
     check(n["real_yield"]["accuracy"]["out_of_sample"] and n["cot_managed_money"]["accuracy"]["out_of_sample"]
-          and not n["wgc_global_etf_flows"]["accuracy"]["out_of_sample"],
-          "accuracy says honestly which is out of sample (real yield, COT) and which is not (WGC)")
+          and n["wgc_global_etf_flows"]["accuracy"]["out_of_sample"],
+          "accuracy is out of sample for all three (WGC month by month since phase 1)")
     check(n["central_banks"]["kind"] == "base_rate", "central banks: labelled base rate, not estimate")
     c = ep.get("correlations") or {}
     check(c.get("kind") == "measurement" and c.get("thresholds") == {"r20": 0.44, "r60": 0.25, "r250": 0.12},
@@ -195,7 +195,16 @@ def gate(d, prices, yahoo):
           "real yield: accuracy is measured two sessions ahead, as shown, not one day scaled up")
     check(n["cot_managed_money"]["status"] == "research" and n["cot_managed_money"]["estimate"]["value"] is not None,
           f"COT: withheld ({n['cot_managed_money']['reason']}), and still computed and stored")
-    check((n["wgc_global_etf_flows"]["status"], n["wgc_global_etf_flows"]["reason"]) == ("research", "in_sample"), "WGC: withheld, in-sample accuracy")
+    w = n["wgc_global_etf_flows"]
+    check(w["vs_no_change"]["n"] == 16 and w["accuracy"]["n"] == 16 and w["reason"] in (None, "not_better"),
+          f"WGC: scored out of sample month by month against last month's flow, 16 of 24 months ({w['status']}, {w['vs_no_change']})")
+    short = {**d, "wgc_etf": d["wgc_etf"][-14:]}
+    ws = F.estimates_pack(short)["nowcasts"]["wgc_global_etf_flows"]
+    check((ws["status"], ws["reason"], ws["vs_no_change"]["n"]) == ("research", "small_sample", 6),
+          f"WGC: 14 months give 6 tested months, under the monthly minimum of 12 -> withheld ({ws['status']}, {ws['reason']})")
+    check(F.eligibility("x", F.estimate_score([(10.0, 9.0), (-8.0, -7.0)] * 6), min_n=F.ELIG_MIN_N_MONTHLY)["status"] == "display_only"
+          and F.eligibility("x", F.estimate_score([(10.0, 9.0), (-8.0, -7.0)] * 6))["reason"] == "small_sample",
+          "gate: 12 readings are enough for a monthly estimate only")
 
     # لا تسرب من المستقبل: تغيير الأرقام الرسمية التي لم تكن معروفة عند التقدير لا يغيّر التقدير نفسه (وهو يغيّر الفعلي)
     def last_pair(fn, dd):

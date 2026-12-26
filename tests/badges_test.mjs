@@ -1,0 +1,65 @@
+// node tests/badges_test.mjs — شارات الحداثة وعدّاد الموعد ورأس الصفحة في index.html، بلا متصفح (المرحلة 1 من «الرصد المبكر»).
+// يقتطع الدوال من الصفحة نفسها ويشغّلها بساعة وهمية: عمر بيانات IMF من آخر الشهر، وحد 13F، والعدّ بالعربية،
+// وتوقف العطلة الأسبوعية كما في run_loop.sh (السبت 06:00 بتوقيت فيينا حتى منتصف ليل الأحد).
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+function grab(name) {
+  let i = html.indexOf(`function ${name}(`);
+  if (i >= 0) {                                    // دالة: حتى القوس الذي يغلق جسمها
+    let d = 0, j = html.indexOf('{', html.indexOf(')', i));
+    for (; j < html.length; j++) { if (html[j] === '{') d++; else if (html[j] === '}' && --d === 0) break; }
+    return html.slice(i, j + 1);
+  }
+  i = html.indexOf(`const ${name} = `);
+  if (i < 0) throw new Error('not found in index.html: ' + name);
+  return html.slice(i, html.indexOf('\n', i)).replace(/^const /, 'var ');
+}
+let fails = 0;
+const check = (name, cond, got) => { if (!cond) { fails++; console.log('FAIL', name, got === undefined ? '' : JSON.stringify(got)); } };
+const ctx = vm.createContext({ location: { search: '' }, URLSearchParams, Intl });
+vm.runInContext(['toDate', 'daysAr', 'monthEnd', 'fresh', 'hoursAr', 'untilText', 'weekendPause'].map(grab).join('\n'), ctx);
+const at = iso => vm.runInContext(`Date.now = () => ${Date.parse(iso)}`, ctx);
+const run = code => vm.runInContext(code, ctx);
+
+// عمر البيانات الشهرية من آخر يوم في الشهر
+check('monthEnd', JSON.stringify(run(`['2026-09-01','2026-02-01','2024-02-01','2026-12-01'].map(monthEnd)`)) === '["2026-09-30","2026-02-28","2024-02-29","2026-12-31"]');
+at('2026-12-26T12:00:00Z');
+check('IMF: October data on 26 Dec is on time when aged from month end', run(`fresh(monthEnd('2026-10-01'), 80)`).includes('fresh ok'));
+check('IMF: the same month aged from its first day was the false alarm', run(`fresh('2026-10-01', 80)`).includes('fresh stale'));
+check('IMF: a month really late is flagged', run(`fresh(monthEnd('2026-08-01'), 80)`).includes('fresh stale'));
+at('2026-12-12T12:00:00Z');
+check('13F: the June quarter is on time in mid December (limit 185 days)', run(`fresh('2026-06-30', 185)`).includes('fresh ok'));
+at('2027-01-05T12:00:00Z');
+check('13F: flagged once past 185 days', run(`fresh('2026-06-30', 185)`).includes('fresh stale'));
+check('fresh: no date, no badge', run(`fresh('', 6)`) === '');
+
+// العدّ بالعربية
+check('hoursAr', run(`[1,2,3,10,11,23].map(hoursAr).join('|')`) === 'ساعة|ساعتين|3 ساعات|10 ساعات|11 ساعة|23 ساعة', run(`[1,2,3,10,11,23].map(hoursAr)`));
+at('2026-12-26T12:00:00Z');
+const until = ms => run(`untilText(Date.now() + ${ms})`);
+check('countdown: under an hour is not "in an hour"', until(20 * 6e4) === 'بعد أقل من ساعة', until(20 * 6e4));
+check('countdown: 2 hours', until(2 * 36e5 + 6e4) === 'بعد ساعتين', until(2 * 36e5 + 6e4));
+check('countdown: 6 days 10 hours', until((6 * 24 + 10) * 36e5 + 6e4) === 'بعد 6 أيام و10 ساعات', until((6 * 24 + 10) * 36e5 + 6e4));
+check('countdown: exactly 2 days has no zero hours', until(48 * 36e5 + 6e4) === 'بعد يومين', until(48 * 36e5 + 6e4));
+check('countdown: due now', until(-1).startsWith('متوقع الآن'));
+
+// توقف العطلة: فيينا = UTC+1 شتاءً وUTC+2 صيفًا
+const paused = (chk, now) => run(`weekendPause('${chk}', ${Date.parse(now)})`);
+const LAST = '2026-12-26T04:37:00Z';                                             // السبت 05:37 فيينا: آخر فحص قبل التوقف
+check('weekend: Saturday noon after the 05:37 check is a planned pause', paused(LAST, '2026-12-26T11:00:00Z') === true);
+check('weekend: Sunday night still paused', paused(LAST, '2026-12-27T22:00:00Z') === true);
+check('weekend: Monday 00:30 Vienna, grace until the first check', paused(LAST, '2026-12-27T23:30:00Z') === true);
+check('weekend: Monday 01:30 Vienna with no check is a real stop', paused(LAST, '2026-12-28T00:30:00Z') === false);
+check('weekend: Saturday 01:00 Vienna the loop still runs, no pause yet', paused('2026-12-25T23:37:00Z', '2026-12-26T00:00:00Z') === false);
+check('weekend: a loop that died before the pause is not hidden', paused('2026-12-26T03:37:00Z', '2026-12-26T11:00:00Z') === false);
+check('weekend: last check on Thursday is a real stop', paused('2026-12-24T12:00:00Z', '2026-12-26T11:00:00Z') === false);
+check('weekend: a weekday is never a pause', paused('2026-12-23T04:37:00Z', '2026-12-23T11:00:00Z') === false);
+check('weekend: summer time (UTC+2)', paused('2026-07-11T03:37:00Z', '2026-07-11T10:00:00Z') === true && paused('2026-07-11T03:37:00Z', '2026-07-12T23:30:00Z') === false);
+ctx.location.search = '?weekend=0';
+check('weekend: ?weekend=0 switches it off', paused(LAST, '2026-12-26T11:00:00Z') === false);
+ctx.location.search = '?weekend=1';
+check('weekend: ?weekend=1 forces it', paused(LAST, '2026-12-23T11:00:00Z') === true);
+
+console.log(`\n${fails} failure(s)`);
+process.exit(fails ? 1 : 0);

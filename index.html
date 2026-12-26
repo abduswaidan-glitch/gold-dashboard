@@ -620,6 +620,7 @@ function seenAt(src, d){ const s = ((DATA.releases || {})[src] || {})[d]; return
 function untilText(t){
   const ms = t - Date.now(); if (ms <= 0) return 'متوقع الآن؛ يُفحص كل ساعة حتى يظهر';
   const h = Math.floor(ms / 36e5), d = Math.floor(h / 24);
+  if (!h) return 'بعد أقل من ساعة';
   return d ? `بعد ${daysAr(d, true)}${h % 24 ? ` و${hoursAr(h % 24)}` : ''}` : `بعد ${hoursAr(h)}`;
 }
 const hoursAr = n => n <= 1 ? 'ساعة' : n === 2 ? 'ساعتين' : `${n} ${n <= 10 ? 'ساعات' : 'ساعة'}`;
@@ -2247,8 +2248,18 @@ function liveHTML(){
   const paused = weekendPause(chk), st = paused ? 'slow' : mins > 360 ? 'late' : mins > 180 ? 'slow' : 'ok';
   return `<span class="live ${st}" dir="auto" title="${'البيانات تُحدَّث تلقائيًا'}"><i aria-hidden="true"></i><b>${paused ? 'عطلة' : 'مباشر'}</b><span>· ${'آخر تحديث'} ${rel}</span></span>`;
 }
-/* run_loop.sh يتوقف من السبت 06:00 بتوقيت فيينا حتى الإثنين: توقف مقصود إن كان آخر فحص يوم السبت نفسه (أي قبل التوقف بأقل من 6 ساعات) */
-const weekendPause = chk => isWeekend() && new Intl.DateTimeFormat('en-US', {weekday: 'short', timeZone: 'Europe/Vienna'}).format(new Date(chk)) === 'Sat';
+/* run_loop.sh يتوقف من السبت 06:00 بتوقيت فيينا حتى منتصف ليل الأحد. توقف مقصود إن كان آخر فحص قبل بدء التوقف بساعة على الأكثر
+   (التحديث كل 30 دقيقة). مهلة ساعة بعد منتصف ليل الإثنين حتى أول فحص. ?weekend=0 يلغيه و?weekend=1 يفرضه (للاختبار). */
+function weekendPause(chk, now = Date.now()){
+  const q = new URLSearchParams(location.search).get('weekend');
+  if (q === '0') return false;
+  if (q === '1') return true;
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23', timeZone: 'Europe/Vienna'})
+    .formatToParts(new Date(now)).map(x => [x.type, x.value]));
+  const h = +p.hour + p.minute / 60;
+  const into = p.weekday === 'Sat' ? h - 6 : p.weekday === 'Sun' ? 18 + h : p.weekday === 'Mon' && h < 1 ? 42 + h : -1;   // ساعات منذ بدء التوقف
+  return into >= 0 && (now - new Date(chk).getTime()) / 36e5 <= into + 1;
+}
 setInterval(() => { if (STATUS) renderMast(); }, 60000);
 
 /* حارس الدستور: شريط أحمر أعلى الصفحة عند أي مخالفة، وسطر في التذييل (المادة 24 مكرر) */

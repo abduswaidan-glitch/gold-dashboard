@@ -666,6 +666,18 @@ def writer_model_payload(judge, table, max_tokens=16000):
             "fallbacks": "default"}
 
 
+def scored_attempts(rows):
+    """قاعدة اليوم المكرر (المرحلة 1): لكل بصمة ويوم يُقيَّم أول تقرير نُشر ولم يُفرض يدويًا. المحاولات الفاشلة والمفروضة
+    تبقى في السجل لتقييم التشغيل، لا لأداء التوقعات. rows بترتيب الزمن (سجل المختبر الدائم)."""
+    out, taken = [], set()
+    for r in rows:
+        key = (r.get("fingerprint"), r.get("date"))
+        if (r.get("status") or {}).get("ok") and not r.get("forced") and key not in taken:
+            taken.add(key)
+            out.append(r)
+    return out
+
+
 # ---------------------------------------------------------------- التشغيل الكامل
 
 def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searches=5, now_utc=None, estimates=None):
@@ -682,6 +694,7 @@ def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searc
     user = json.dumps({"today": today.isoformat(), "data": digest, "code_audit": audit, "base_rate_14d": base},
                       ensure_ascii=False)
     rejected = []
+    input_sha = hashlib.sha256(user.encode("utf-8")).hexdigest()[:16]      # بصمة ما أُرسل فعلًا، تُطابَق مع اللقطة المحفوظة
     # الحكم يرى الملخص لا الجدول: دليل السبب أي مسار موجود في قسم عام، رقمًا أو نصًّا (قراءة oi_daily_reads[i].read مثلًا)؛
     # المعرّفات لا تُعرض في الصفحة، والحزمة المخفية خارج الأقسام (8 ديسمبر)
     leaves = {p: {} for sec in sections for p, _, _ in _leaves(digest[sec], sec, None)}
@@ -691,7 +704,7 @@ def run(digest, daily, today, call, model, owner_prompt="", prev=None, max_searc
     judge, errs, calls = run_judge(call, system, user, {**leaves, **table}, sections, rejected)
     stamp = (now_utc or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
     lab = {"date": today.isoformat(), "generated_utc": stamp, "model": model, "fingerprint": fp, "writer": AI_WRITER,
-           "judge_calls": calls, "baseline": base, "gate_judge": errs, "judge": judge, "rejected": rejected}
+           "judge_calls": calls, "input_sha256": input_sha, "baseline": base, "gate_judge": errs, "judge": judge, "rejected": rejected}
     if judge is None:
         return None, lab, {"ok": False, "stage": "gate_judge", "errors": errs, "calls": calls}
     ext = {**extend_table(table, audit, base), **early_table(estimates)}
