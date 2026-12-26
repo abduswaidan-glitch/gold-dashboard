@@ -212,6 +212,11 @@ def _walls(rows, s, r, q, at=None, scale=1):
     ], levels
 
 
+def verdict(failed, n):
+    """Fragile: the level falls with its own largest strike, or holds in under HOLD of its tests."""
+    return "fragile" if "top1" in failed or n - len(failed) < HOLD * n else "stable"
+
+
 def robustness(rows, missing, s, r, q, values):
     """How many one-input changes each level survives. A count of tests, never a probability.
     `missing`: contracts with open interest and no usable quote, as dict(k, t, oi, side, days)."""
@@ -243,14 +248,18 @@ def robustness(rows, missing, s, r, q, values):
         for i in (0, 1):
             held[i]["near"] = same(w[i], base[i])
         held[2]["near"] = same(zero_of(curve(later, s, r, q)[0], base[2] or s), base[2])
-    for i, side in ((0, "C"), (1, "P")):  # drop the wall's own strike, then its three largest
+    # "Largest" is the level's own: a wall loses its strike, then the three largest strikes of its side;
+    # zero gamma loses the strikes with the largest gross gamma. Dropping three that leaves nothing is no test.
+    for i, side in ((0, "C"), (1, "P")):
         top = [x["strike"] for x in values["calls" if i == 0 else "puts"]]
         for key, n in (("top1", 1), ("top3", 3)):
-            rest = [x for x in rows if not (x["side"] == side and x["k"] in top[:n])]
-            held[i][key] = same(_walls(rest, s, r, q)[0][i], base[i])
-    for key, n in (("top1", 1), ("top3", 3)):  # zero gamma: drop the strikes with the largest gross gamma
+            w = _walls([x for x in rows if not (x["side"] == side and x["k"] in top[:n])], s, r, q)[0][i]
+            if w is not None or n == 1:
+                held[i][key] = same(w, base[i])
+    for key, n in (("top1", 1), ("top3", 3)):
         rest = [x for x in rows if x["k"] not in gross[:n]]
-        held[2][key] = bool(rest) and same(zero_of(curve(rest, s, r, q)[0], base[2] or s), base[2])
+        if rest or n == 1:
+            held[2][key] = bool(rest) and same(zero_of(curve(rest, s, r, q)[0], base[2] or s), base[2])
     # A contract with open interest and no usable quote is unknown, not zero: price it with the volatility of the
     # nearest strike of its own expiry and see whether the level would move. No such strike: the contract is lost.
     by = defaultdict(list)
@@ -259,20 +268,20 @@ def robustness(rows, missing, s, r, q, values):
     filled, lost = [], 0
     for x in missing:
         if by[x["days"]]:
-            filled.append({**x, "iv": min(by[x["days"]], key=lambda y: abs(y["k"] - x["k"]))["iv"]})
+            near = min(by[x["days"]], key=lambda y: (abs(y["k"] - x["k"]), y["side"] != x["side"]))
+            filled.append({**x, "iv": near["iv"]})
         else:
             lost += x["oi"]
     moved = [False] * 3
-    if filled:
-        w = _walls(rows + filled, s, r, q)[0]
-        moved = [not same(w[0], base[0]), not same(w[1], base[1]),
-                 not same(zero_of(curve(rows + filled, s, r, q)[0], base[2] or s), base[2])]
+    if filled:  # a level the priced contracts do not show at all counts as moved when the filled ones create it
+        new = _walls(rows + filled, s, r, q)[0] + [zero_of(curve(rows + filled, s, r, q)[0], base[2] or s)]
+        moved = [b is not None if a is None else not same(a, b) for a, b in zip(base, new)]
     total = sum(x["oi"] for x in rows) + sum(x["oi"] for x in missing)
     blind = lost > LOST * total
     out = {}
     for i, name in enumerate(("call", "put", "zero")):
-        if base[i] is None:
-            out[name] = None
+        if base[i] is None:  # no level among the priced contracts: unknown if the unpriced ones could hold one
+            out[name] = dict(level=None, held=0, of=0, failed=[], status="unknown") if blind or moved[i] else None
             continue
         failed = [k for k, ok in held[i].items() if not ok]
         n = len(held[i])
@@ -281,9 +290,7 @@ def robustness(rows, missing, s, r, q, values):
             held=n - len(failed),
             of=n,
             failed=failed,
-            status="unknown" if blind or moved[i]
-            else "fragile" if "top1" in failed or n - len(failed) < HOLD * n
-            else "stable",
+            status="unknown" if blind or moved[i] else verdict(failed, n),
         )
     sizes = sorted((x["gamma"] * x["oi"] for x in rows), reverse=True)
     return dict(

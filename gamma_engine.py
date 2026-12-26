@@ -223,9 +223,6 @@ def analyze(inputs, now, feed, rate, gc, trad):
         days = (expiry - today).days
         # GLD trades until 16:15 normally. Use the regular close as a conservative
         # expiry cutoff; never extrapolate a same-day series past that time.
-        if days <= 14 and expiry not in calendar:
-            counts["unknown_calendar"] += 1
-            continue
         end = dt.datetime.combine(expiry, calendar.get(expiry, dt.time(16)), NY)
         t = (end.astimezone(UTC) - now.astimezone(UTC)).total_seconds() / (365 * 86400)
         if t <= 0:
@@ -240,7 +237,9 @@ def analyze(inputs, now, feed, rate, gc, trad):
         mid, width = midpoint(quote)
         k, side = int(symbol[10:]) / 1000, symbol[9]
         why = (
-            "no_sync"
+            "unknown_calendar"  # a near expiry on no known session: its open interest is unknown, not absent
+            if days <= 14 and expiry not in calendar
+            else "no_sync"
             if not mid
             or not qt
             or age(qt) > 300

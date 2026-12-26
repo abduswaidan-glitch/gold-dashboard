@@ -113,6 +113,7 @@ const gxRow = name => gx.split('<tr>').find(r => r.includes(name)) || '';
 check('gex robustness: the count reads «12 من 13» and says it is not a probability', gxRow('Call Wall').includes('12 من 13') && gx.includes('ليست احتمالًا'), gxRow('Call Wall'));
 check('gex robustness: fragile, stable and unknown each read as such', gxRow('Call Wall').includes('هش') && gxRow('Call Wall').includes('إسقاط أكبر Strike') && gxRow('Put Wall').includes('ثابت') && gxRow('Zero Gamma').includes('غير معروف'));
 check('gex robustness: an unknown test key is escaped, concentration and missing interest show', gx.includes('&lt;b&gt;x') && !gx.includes('<b>x') && gx.includes('42.17%') && gx.includes('7,100'));
+check('gex robustness: a level only the unpriced contracts could hold reads unknown with no count', (() => { const t = run(`gxRobust({tol: 0.01, call: {level: null, held: 0, of: 0, failed: [], status: 'unknown'}, put: null, zero: null})`).split('<tr>').find(r => r.includes('Call Wall')) || ''; return t.includes('غير معروف') && !t.includes('0 من 0') && !t.includes('NaN'); })());
 check('gex robustness: no robustness data, no block; a missing level, no row', run(`gxRobust(null)`) === '' && !run(`gxRobust({tol: 0.01, call: null, put: null, zero: null})`).includes('<tr><td>'));
 check('record: nothing scored yet says so with the series name', run(`DATA = {}; estRec('cot_managed_money')`).includes('Managed Money') && run(`DATA = {}; earlyHits()`).includes('لا تقييمات بعد'));
 
