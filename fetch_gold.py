@@ -3989,8 +3989,10 @@ def estimates_pack(d):
             "kind": "estimate", **(wgc.get("eligibility") or {}), "official": {"as_of": wgc.get("last_wgc_month"), "value": wgc.get("last_wgc_flow_usd_bn")},
             "estimates": [{"month": e.get("month"), "value": e.get("global_flow_usd_bn_estimate"),
                            "error_1sd": e.get("global_error_1sd_usd_bn"), "p_outflow": e.get("global_p_outflow"),
-                           "month_complete": e.get("month_complete"), "data_through": e.get("us_funds_through")}
-                          for e in wgc.get("estimates") or []],
+                           "month_complete": e.get("month_complete"), "data_through": e.get("us_funds_through"),
+                           # المقيس شهر مكتمل يلي آخر شهر رسمي مباشرة؛ الشهر الجاري أو الأبعد أفق لم يُقَس، فلا يُعرض
+                           "as_tested": bool(i == 0 and e.get("month_complete"))}
+                          for i, e in enumerate(wgc.get("estimates") or [])],
             "accuracy": {"direction_hit_rate": round(hits / n, 2) if n else None, "n": n, "window": f"{n}m" if n else None,
                          "out_of_sample": False, "error_1sd": g.get("error_1sd_usd_bn"), "unit": "usd_bn"}}
         oos = wgc.get("oos") or {}
@@ -4793,9 +4795,35 @@ def ai_pipeline_report(data, prev, new_major):
         return resp
 
     prev_latest = (prev.get("ai") or {}).get("latest") or {}
-    page, lab, st = AP.run(report_digest(data), load(PRICES_OUT, {}).get("daily") or [], now.date(), call, AI_MODEL,
-                           _owner_prompt(), prev=prev_latest.get("state") if prev_latest.get("page") else None,
-                           max_searches=AI_SEARCHES, now_utc=now, estimates=data.get("estimates"))
+    def snapshot():
+        """ما أُرسل إلى الحكم في الطلب الأول، مضغوطًا في gold-data. ملاحظة الإعادة تُشتق من الرد المرفوض المحفوظ في سجل المختبر."""
+        if not sent:
+            return None
+        try:
+            import gzip
+            name = now.strftime("%Y-%m-%dT%H%M%S") + ".json.gz"
+            os.makedirs(AI_INPUTS, exist_ok=True)
+            with gzip.open(os.path.join(AI_INPUTS, name), "wt", encoding="utf-8") as f:
+                f.write(sent[0])
+            return name
+        except Exception as e:
+            log("AI inputs snapshot FAILED:", _err(e))
+            return None
+
+    try:
+        page, lab, st = AP.run(report_digest(data), load(PRICES_OUT, {}).get("daily") or [], now.date(), call, AI_MODEL,
+                               _owner_prompt(), prev=prev_latest.get("state") if prev_latest.get("page") else None,
+                               max_searches=AI_SEARCHES, now_utc=now, estimates=data.get("estimates"))
+    except Exception as e:                            # فشل الطلب نفسه: يُسجَّل في السجل الدائم باسم نوع الخطأ وحده، ثم يُرفع كما هو
+        try:
+            append_jsonl(AI_LAB_ARCHIVE, [{"date": now.date().isoformat(), "generated_utc": now.isoformat(timespec="seconds"),
+                                           "model": AI_MODEL, "fingerprint": AP.pipeline_fingerprint(AI_MODEL, _owner_prompt()),
+                                           "status": {"ok": False, "stage": "request", "errors": [type(e).__name__]},
+                                           "input_file": snapshot(),
+                                           "forced": os.environ.get("AI_FORCE", "").strip().lower() in ("1", "true", "yes")}])
+        except Exception as e2:
+            log("AI lab archive FAILED:", _err(e2))
+        raise
     model = AI_MODEL
     queries, sources = [], []
     for r in served:                                  # من كتب فعلًا (fallback)، وما بحث عنه
@@ -4813,16 +4841,7 @@ def ai_pipeline_report(data, prev, new_major):
                 "usage": _usage_sum([r.get("usage") or {} for r in served])})
     # المرحلة 1: كل تقرير مربوط بمدخلاته الفعلية (لقطة خاصة في gold-data ببصمتها)، وسجل المختبر الدائم لا يُقصّ
     lab["forced"] = os.environ.get("AI_FORCE", "").strip().lower() in ("1", "true", "yes")
-    if sent:
-        try:
-            import gzip
-            name = now.strftime("%Y-%m-%dT%H%M%S") + ".json.gz"
-            os.makedirs(AI_INPUTS, exist_ok=True)
-            with gzip.open(os.path.join(AI_INPUTS, name), "wt", encoding="utf-8") as f:
-                f.write(sent[0])
-            lab["input_file"] = name
-        except Exception as e:
-            log("AI inputs snapshot FAILED:", _err(e))
+    lab["input_file"] = snapshot()
     save(AI_LAB_LOG, (load(AI_LAB_LOG, []) + [lab])[-60:])
     try:
         append_jsonl(AI_LAB_ARCHIVE, [lab])
@@ -5441,11 +5460,18 @@ AI_INPUTS = os.path.join("data", "ai_inputs")
 
 
 def read_jsonl(path):
+    out = []
     try:
         with open(path, encoding="utf-8") as f:
-            return [json.loads(x) for x in f if x.strip()]
+            for i, x in enumerate(f, 1):
+                if x.strip():
+                    try:
+                        out.append(json.loads(x))
+                    except ValueError:                      # سطر تالف لا يوقف السجل: يُتخطى مع تحذير
+                        log(f"{os.path.basename(path)}: line {i} is not valid JSON, skipped")
     except OSError:
-        return []
+        pass
+    return out
 
 
 def append_jsonl(path, rows):
@@ -5459,13 +5485,14 @@ def append_jsonl(path, rows):
 
 
 def ledger_forecasts(est, now):
-    """أسطر التقدير من الحزمة الظاهرة: المعرّف = السلسلة | تاريخ الهدف | آخر تاريخ في المدخلات، فلا يتكرر سطر."""
+    """أسطر التقدير من الحزمة الظاهرة. المعرّف = السلسلة | تاريخ الهدف | وقت الإصدار. تقدير COT يُسجَّل من جلسات مكتملة فقط:
+    سعر اليوم الجاري يتغير كل تحديث، وتسجيله يملأ السجل بأسطر لا تُقارن."""
     n, out = (est or {}).get("nowcasts") or {}, []
 
     def row(series, e, target, through, value, err, horizon, **more):
         if value is None or not target:
             return
-        out.append({"type": "forecast", "id": f"{series}|{target}|{through}", "series": series, "target": target, "issued_utc": now,
+        out.append({"type": "forecast", "id": f"{series}|{target}|{now}", "series": series, "target": target, "issued_utc": now,
                     "inputs_through": through, "value": value, "error_1sd": err, "baseline": (e.get("official") or {}).get("value"),
                     "horizon": horizon, "status": e.get("status"), "reason": e.get("reason"),
                     "code": os.environ.get("GITHUB_SHA", "")[:7] or None, **more})
@@ -5475,8 +5502,9 @@ def ledger_forecasts(est, now):
         round(x["error_1sd_bp"] / 100, 4) if x.get("error_1sd_bp") is not None else None, f"{x.get('sessions_ahead')}s")
     e = n.get("cot_managed_money") or {}
     x = e.get("estimate") or {}
-    row("cot_managed_money", e, x.get("as_of"), x.get("data_through"), x.get("value"), x.get("error_1sd"),
-        f"{x.get('horizon_days')}d", complete=bool(x.get("covers_full_week")))
+    if x.get("data_through") and _session_done(x["data_through"], dt.datetime.fromisoformat(now)):
+        row("cot_managed_money", e, x.get("as_of"), x.get("data_through"), x.get("value"), x.get("error_1sd"),
+            f"{x.get('horizon_days')}d", complete=bool(x.get("covers_full_week")))
     e = n.get("wgc_global_etf_flows") or {}
     for x in e.get("estimates") or []:
         row("wgc_global_etf_flows", e, x.get("month"), x.get("data_through"), x.get("value"), x.get("error_1sd"), "1m",
@@ -5499,10 +5527,12 @@ def update_ledger(data, now):
     """يضيف تقديرات اليوم، ويحاسب كل هدف صدر رقمه الرسمي: يُقيَّم آخر تقدير سُجّل قبل وصول الرسمي، مرة واحدة، بأول قيمة
     رسمية. مراجعة لاحقة للرقم الرسمي سطر جديد (revision) لا يمحو التقييم. ولا يُسجَّل تقدير لهدف صدر رقمه."""
     rows = read_jsonl(EST_LEDGER)
-    have = {r["id"] for r in rows if r.get("type") == "forecast"}
-    new = [f for f in ledger_forecasts(data.get("estimates"), now)
-           if f["id"] not in have and ledger_actual(f["series"], f["target"], data) is None]
     fc = [r for r in rows if r.get("type") == "forecast"]
+    last = {(r["series"], r["target"]): (r.get("inputs_through"), r.get("value")) for r in fc}     # آخر سطر لكل هدف
+    # سطر جديد حين تتغير المدخلات أو القيمة (مثلًا يصل OI اليومي بعد الإغلاق)، فآخر سطر هو فعلًا آخر تقدير قبل الرسمي
+    new = [f for f in ledger_forecasts(data.get("estimates"), now)
+           if last.get((f["series"], f["target"])) != (f["inputs_through"], f["value"])
+           and ledger_actual(f["series"], f["target"], data) is None]
     seen = {}                                               # (السلسلة، الهدف) -> آخر قيمة رسمية مسجلة
     for r in rows:
         if r.get("type") in ("eval", "revision"):
@@ -5555,13 +5585,13 @@ CLOCK = {"price": ("live", 4), "imf": ("monthly", 80), "cot": ("twice_weekly", N
          "oi_daily": ("daily", 6), "vp": ("daily", 6)}
 
 
-def _age_days(latest, now):
-    """عمر آخر قراءة بالأيام. الشهر (2026-11 أو 2026-11-01 في بيانات IMF) يُقاس من آخر يوم فيه."""
+def _age_days(latest, now, monthly=False):
+    """عمر آخر قراءة بالأيام. الشهر (2026-11، أو 2026-11-01 في مصدر شهري مثل IMF) يُقاس من آخر يوم فيه."""
     if not latest:
         return None
     s = str(latest)
     try:
-        if len(s) == 7 or s.endswith("-01"):
+        if len(s) == 7 or monthly:
             y, m = int(s[:4]), int(s[5:7])
             d = dt.date(y + (m == 12), m % 12 + 1, 1) - dt.timedelta(days=1)
         else:
@@ -5572,14 +5602,16 @@ def _age_days(latest, now):
 
 
 def source_clock(data, sources, now):
-    """ساعة المصادر: لكل مصدر آخر فترة وعمرها، وأول رصد، وآخر محاولة وآخر نجاح، وحالته وسببها.
+    """ساعة المصادر: لكل مصدر آخر فترة وعمرها، وأول رصد، وحالته وسببها (آخر محاولة وآخر نجاح في status.json).
     ok في موعده؛ overdue المصدر لم يحدّث (الجلب ناجح والقراءة أقدم من المعتاد، أو فات إصدار في جدول CFTC)؛
     failing الجلب يفشل؛ bad وصلت بيانات رفضها الفحص. within_horizon: القراءة داخل أفق التوقع (14 يومًا)."""
     sched, out = data.get("cot_schedule") or {}, {}
     for name, st in (sources or {}).items():
         cad, max_age = CLOCK.get(name, (None, None))
         latest = latest_of(name, data) or st.get("latest")
-        age = _age_days(latest if name != "price" else (latest or now.date().isoformat()), now)
+        if name == "price":                                 # آخر يوم له سعر في prices.json
+            latest = ((load(PRICES_OUT, {}).get("daily") or [[None]])[-1] or [None])[0]
+        age = _age_days(latest, now, cad == "monthly")
         if st.get("ok") is False:
             state, why = ("bad", "data_check") if str(st.get("error") or "").startswith("data check") else ("failing", "fetch")
         elif (sched.get(name) or {}).get("missed"):
@@ -5588,8 +5620,9 @@ def source_clock(data, sources, now):
             state, why = "overdue", "older_than_usual"
         else:
             state, why = "ok", None
+        # آخر محاولة وآخر نجاح في status.json (يتغيران كل دورة): لا يُكرَّران هنا كي لا يُكتب data.json بلا تغيّر في البيانات
         row = {"cadence": cad, "latest": latest, "age_days": age, "max_age_days": max_age, "first_seen": st.get("new"),
-               "checked": st.get("checked"), "last_ok": st.get("last_ok"), "state": state, "why": why,
+               "state": state, "why": why,
                "within_horizon": age is not None and age <= OUTLOOK_DAYS}
         if cad == "twice_weekly" and sched.get("next"):
             row["next_expected"] = sched["next"].get("utc")

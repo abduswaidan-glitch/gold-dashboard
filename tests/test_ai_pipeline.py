@@ -401,7 +401,7 @@ def est(status):
         "cot_managed_money": {"kind": "estimate", "status": status, "estimate": {"as_of": "2026-12-08", "value": 95471, "change": 3177,
                               "error_1sd": 12618}, "accuracy": {"direction_hit_rate": 0.68, "n": 104}},
         "wgc_global_etf_flows": {"kind": "estimate", "status": status, "estimates": [{"month": "2026-12", "value": 3.7, "error_1sd": 3.5,
-                                 "month_complete": False, "data_through": "2026-12-07"}], "accuracy": {"direction_hit_rate": 0.86, "n": 14}}}}
+                                 "month_complete": False, "data_through": "2026-12-07", "as_tested": True}], "accuracy": {"direction_hit_rate": 0.86, "n": 14}}}}
 
 
 jo = judge_obj()

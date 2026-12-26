@@ -52,7 +52,10 @@ check('weekend: Sunday night still paused', paused(LAST, '2026-12-27T22:00:00Z')
 check('weekend: Monday 00:30 Vienna, grace until the first check', paused(LAST, '2026-12-27T23:30:00Z') === true);
 check('weekend: Monday 01:30 Vienna with no check is a real stop', paused(LAST, '2026-12-28T00:30:00Z') === false);
 check('weekend: Saturday 01:00 Vienna the loop still runs, no pause yet', paused('2026-12-25T23:37:00Z', '2026-12-26T00:00:00Z') === false);
-check('weekend: a loop that died before the pause is not hidden', paused('2026-12-26T03:37:00Z', '2026-12-26T11:00:00Z') === false);
+check('weekend: a loop that died before the pause is not hidden', paused('2026-12-26T02:37:00Z', '2026-12-26T11:00:00Z') === false);
+const DST = '2026-10-24T03:37:00Z';                                              // السبت 05:37 فيينا (UTC+2)، والتوقيت يتغير فجر الأحد
+check('weekend: the autumn clock change does not show a false stop', ['2026-10-25T01:30:00Z', '2026-10-25T12:00:00Z', '2026-10-25T22:30:00Z'].every(t => paused(DST, t) === true));
+check('weekend: the spring clock change does not show a false stop', ['2027-03-28T02:30:00Z', '2027-03-28T20:00:00Z'].every(t => paused('2027-03-27T04:37:00Z', t) === true));
 check('weekend: last check on Thursday is a real stop', paused('2026-12-24T12:00:00Z', '2026-12-26T11:00:00Z') === false);
 check('weekend: a weekday is never a pause', paused('2026-12-23T04:37:00Z', '2026-12-23T11:00:00Z') === false);
 check('weekend: summer time (UTC+2)', paused('2026-07-11T03:37:00Z', '2026-07-11T10:00:00Z') === true && paused('2026-07-11T03:37:00Z', '2026-07-12T23:30:00Z') === false);

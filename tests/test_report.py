@@ -608,7 +608,13 @@ def test_pause_fallback(tmp, F):
     snap = gzip.open(os.path.join("data", "ai_inputs", lab["input_file"]), "rt", encoding="utf-8").read()
     check(hashlib.sha256(snap.encode("utf-8")).hexdigest()[:16] == lab["input_sha256"] and json.loads(snap)["data"],
           "snapshot: what was sent to the judge is saved, and its hash matches the lab row")
-    arch = F.read_jsonl(F.AI_LAB_ARCHIVE)
+    n0 = len(F.read_jsonl(F.AI_LAB_ARCHIVE))
+    run(F, at(17, 14, 7), reply=RuntimeError("HTTP 500 secret-body"))
+    failed = F.read_jsonl(F.AI_LAB_ARCHIVE)[n0:]
+    check(len(failed) == 1 and failed[0]["status"] == {"ok": False, "stage": "request", "errors": ["RuntimeError"]}
+          and failed[0]["input_file"] and "secret-body" not in json.dumps(failed),
+          f"archive: a request that raised is logged with its error type only, and its inputs are saved ({failed and failed[0].get('status')})")
+    arch = F.read_jsonl(F.AI_LAB_ARCHIVE)[:n0]
     check(arch and arch[-1]["generated_utc"] == lab["generated_utc"] and arch[-1]["forced"] is False,
           f"archive: every attempt is appended to the permanent lab log ({len(arch)} rows)")
 

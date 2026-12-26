@@ -198,6 +198,8 @@ def gate(d, prices, yahoo):
     w = n["wgc_global_etf_flows"]
     check(w["vs_no_change"]["n"] == 16 and w["accuracy"]["n"] == 16 and w["reason"] in (None, "not_better"),
           f"WGC: scored out of sample month by month against last month's flow, 16 of 24 months ({w['status']}, {w['vs_no_change']})")
+    check([x["as_tested"] for x in w["estimates"]] == [True] + [False] * (len(w["estimates"]) - 1) and len(w["estimates"]) >= 2,
+          f"WGC: only the complete month right after the last official one matches what was tested ({[x['month'] for x in w['estimates']]})")
     short = {**d, "wgc_etf": d["wgc_etf"][-14:]}
     ws = F.estimates_pack(short)["nowcasts"]["wgc_global_etf_flows"]
     check((ws["status"], ws["reason"], ws["vs_no_change"]["n"]) == ("research", "small_sample", 6),

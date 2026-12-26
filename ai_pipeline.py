@@ -465,7 +465,7 @@ def early_table(estimates):
         t["early.cot.hit"] = {"v": round(100 * (tr.get("direction_hit_rate") or 0)), "date": None, "kind": "num"}
         t["early.cot.n"] = {"v": tr["n"], "date": None, "kind": "num"}
     w = shown("wgc_global_etf_flows")
-    e = next((x for x in w.get("estimates") or [] if isinstance(x.get("value"), (int, float))), None)
+    e = next((x for x in w.get("estimates") or [] if x.get("as_tested") and isinstance(x.get("value"), (int, float))), None)
     g = w.get("accuracy") or {}
     if e and e.get("error_1sd") is not None and g.get("n"):
         t["early.wgc.month"] = {"v": str(e.get("month") or ""), "date": None, "kind": "text"}
