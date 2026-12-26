@@ -365,6 +365,24 @@ def fetch_imf():
     }
 
 
+def cb_coverage(countries, as_of, months=24):
+    """كم يغطي ما وصل من بيانات البنوك المركزية، لآخر شهر مكتمل ولكل شهر بعده، بثلاثة قياسات (المرحلة 3ب من «الرصد المبكر»):
+    عدد الدول، ونسبة ما تحوزه من الاحتياطي، ونسبة نشاطها التاريخي (مجموع تغيّراتها الشهرية المطلقة في آخر `months` شهرًا).
+    المرجع: الدول التي أفصحت في أي من الأشهر الستة المنتهية بآخر شهر مكتمل. قياس وصفي للتغطية لا تقدير للشهر."""
+    floor = add_months(dt.date.fromisoformat(as_of), -5).isoformat()
+    upto = {c: [r for r in s if r[0] <= as_of] for c, s in countries.items()}
+    uni = [c for c, s in upto.items() if s and s[-1][0] >= floor]
+    held = {c: upto[c][-1][1] for c in uni}
+    act = {c: sum(abs(b[1] - a[1]) for a, b in zip(upto[c][-(months + 1):], upto[c][-(months + 1):][1:])) for c in uni}
+    th, ta = sum(held.values()), sum(act.values())
+    out = []
+    for m in sorted({r[0] for s in countries.values() for r in s if r[0] >= as_of}):
+        rep = [c for c in uni if any(r[0] == m for r in countries[c])]
+        out.append({"month": m, "countries": len(rep), "of": len(uni), "reserves": round(sum(held[c] for c in rep) / th, 4) if th else None,
+                    "activity": round(sum(act[c] for c in rep) / ta, 4) if ta else None})
+    return out
+
+
 # ---------------------------------------------------------------- احتياطي الصين من SAFE مباشرة (المرحلة 3أ من «الرصد المبكر»)
 # هيئة النقد الأجنبي الصينية تنشر «官方储备资产» نحو 7 من كل شهر، قبل أن يصل الرقم عبر IMF بنحو 50 يومًا. رقم رسمي لا تقدير.
 # الفهرس يسرد صفحة لكل سنة، وفيها رابط الجدول. نقرأ صف الكمية (万盎司 = عشرة آلاف أونصة) لا صف القيمة بالدولار.
@@ -3519,6 +3537,207 @@ def fetch_f13():
     return {"f13": out}
 
 
+# ---------------------------------------------------------------- إفصاحات 13F المفردة فور نشرها (المرحلة 3ب من «الرصد المبكر»)
+# الملف المجمّع يصل بعد نهاية موسم الإفصاح بأسابيع. هنا نقرأ إفصاحات المؤسسات المتتبَّعة نفسها من فهرس EDGAR اليومي
+# وقت نشرها. أرقام رسمية لا تقدير، لكنها جزئية: من لم يودع بعد لا يُحسب خارجًا من الذهب.
+# الطريقة تتحقق من نفسها: الربع الذي وصل ملفه المجمّع يُعاد بناؤه من الإفصاحات المفردة ويُقارن به مؤسسةً مؤسسة.
+F13_EARLY = os.path.join("data", "f13_early.json")
+EDGAR = "https://www.sec.gov/Archives/"
+F13_EARLY_BUDGET = 60                                       # طلبات SEC في التشغيل الواحد
+F13_EARLY_MATCH = (0.95, 0.02)                              # بوابة العرض: حصة المؤسسات المطابقة للملف المجمّع، وأقصى فرق في مجموع الكيلوغرام
+
+
+def sec_text(url):
+    """نص من أرشيف EDGAR بتعريف المنصة المعلن (sec_ua). يعيد None حين لا يوجد الملف، ويرفع خطأ يشرح أي رفض آخر.
+    «لا يوجد» = 404، أو 403 بجسم XML من مخزن الملفات (AccessDenied/NoSuchKey). صفحة حظر SEC نفسها HTML وتبقى خطأ."""
+    r = requests.get(url, headers={"User-Agent": sec_ua(), "Accept-Encoding": "gzip, deflate"}, timeout=300)
+    if r.status_code == 404 or (r.status_code == 403 and re.search(rb"<Code>\s*(AccessDenied|NoSuchKey)\s*</Code>", r.content[:2000])):
+        return None
+    if r.status_code != 200:
+        raise RuntimeError(f"SEC HTTP {r.status_code} [{sec_hint(r.content)}]")
+    return r.content.decode("latin-1")
+
+
+def edgar_daily_13f(text, tracked):
+    """صفوف 13F-HR و13F-HR/A للمؤسسات المتتبَّعة من فهرس EDGAR اليومي: [CIK، تاريخ الإيداع، مسار الملف، النوع]."""
+    if "Form Type" not in text or "File Name" not in text:
+        raise RuntimeError("EDGAR daily index: unexpected layout")
+    rows = []
+    for line in text.splitlines():
+        m = re.match(r"(13F-HR(?:/A)?)\s+.*?\s+(\d+)\s+(\d{8})\s+(edgar/data/\S+\.txt)\s*$", line)
+        if m and m[2] in tracked:
+            rows.append([m[2], f"{m[3][:4]}-{m[3][4:6]}-{m[3][6:]}", m[4], m[1]])
+    return rows
+
+
+def parse_13f_filing(text):
+    """ملف الإيداع الكامل لإفصاح 13F → (ربع التقرير، نوع التعديل، نوع التقرير، {صندوق: أسهم}، عدد صفوف الجدول).
+    القواعد نفسها في الملف المجمّع (process_f13_zip): أسهم فقط (SH)، بلا عقود خيارات، وصناديق الذهب المعروفة."""
+    def tag(name, s):
+        m = re.search(rf"<(?:\w+:)?{name}>\s*([^<]*?)\s*</(?:\w+:)?{name}>", s, re.I)
+        return m[1] if m else ""
+    m = re.search(r"CONFORMED PERIOD OF REPORT:\s*(\d{8})", text)
+    period = f"{m[1][:4]}-{m[1][4:6]}-{m[1][6:]}" if m else None
+    funds, n = {}, 0
+    for row in re.findall(r"<(?:\w+:)?infoTable>(.*?)</(?:\w+:)?infoTable>", text, re.S | re.I):
+        n += 1
+        f = fund_of(tag("cusip", row), html.unescape(tag("nameOfIssuer", row)), html.unescape(tag("titleOfClass", row)))
+        if not f or tag("putCall", row) or tag("sshPrnamtType", row).upper() != "SH":
+            continue
+        sh = num(tag("sshPrnamt", row))
+        if sh and sh > 0:
+            funds[f] = funds.get(f, 0) + int(sh)
+    cover = text[:text.find("INFORMATION TABLE")] if "INFORMATION TABLE" in text else text[:200_000]   # صفحة الغلاف تسبق الجدول
+    return period, tag("amendmentType", cover).upper(), tag("reportType", cover).upper(), funds, n
+
+
+def f13_apply(job, cik, date, form, text):
+    """يطبّق إفصاحًا على حيازات الربع: الأصل و«إعادة البيان» يحلان محل ما قبلهما، و«حيازات جديدة» تُضاف.
+    تعديل بلا أصل مقروء قبله (حيازات جديدة، أو إعادة بيان بلا صناديق ذهب) لا يجعل المؤسسة «مودِعة»: حيازتها ناقصة
+    وكانت ستظهر بائعة. يُسجَّل تعذّرًا وتبقى المؤسسة في عداد من لم يودع."""
+    period, amend, rtype, funds, n = parse_13f_filing(text)
+    if not period:
+        return "no report period"
+    if period != job["quarter"] or "NOTICE" in rtype:
+        return None                                         # ربع آخر، أو إشعار بأن مديرًا آخر يفصح عن الحيازات
+    if not n and form == "13F-HR":
+        return "no holdings table parsed"
+    if form != "13F-HR" and cik not in job["filed"] and not ("RESTAT" in amend and funds):
+        return "amendment without a readable original"
+    job["filed"][cik] = max(job["filed"].get(cik, ""), date)
+    if form == "13F-HR" or "RESTAT" in amend:
+        if form == "13F-HR" or funds:
+            job["hold"][cik] = funds
+    elif "NEW HOLD" in amend and funds:
+        cur = job["hold"].setdefault(cik, {})
+        for k, v in funds.items():
+            cur[k] = cur.get(k, 0) + v
+    return None
+
+
+def f13_window(quarter, today):
+    """أيام العمل التي يُفحص فهرسها لربع ما: من اليوم التالي لنهايته حتى نهاية الشهر الثاني بعده (نافذة الملف المجمّع)، وحتى أمس."""
+    d = dt.date.fromisoformat(quarter) + dt.timedelta(days=1)
+    end = min(add_months(d, 2) - dt.timedelta(days=1), today - dt.timedelta(days=1))
+    out = []
+    while d <= end:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d += dt.timedelta(days=1)
+    return out
+
+
+def f13_early_step(state, quarters, tracked, today, get, budget=F13_EARLY_BUDGET):
+    """يتقدّم بعدد محدود من الطلبات: ملف في الطابور أولًا ثم فهرس اليوم التالي، فيبقى التطبيق بترتيب الإيداع.
+    `quarters` = (الربع الذي وصل ملفه المجمّع، الربع الجاري)، والجاري يُخدم أولًا. `get(url)` يعيد النص أو None عند 404.
+    خطأ في ملف واحد يُسجَّل ولا يوقف الباقي؛ رفض SEC يرفع خطأ ويوقف التشغيل."""
+    jobs = state.setdefault("jobs", {})
+    for q in list(jobs):
+        if q not in quarters:
+            del jobs[q]
+    for q in reversed(quarters):
+        # قائمة المتتبَّعين تُثبَّت عند بدء الربع: من يُضاف لاحقًا لم تُفحص أيامه السابقة، فلا يُحسب فرقًا
+        job = jobs.setdefault(q, {"quarter": q, "tracked": sorted(tracked), "days": [], "missing": [], "queue": [], "seen": [],
+                                  "filed": {}, "hold": {}, "failed": []})
+        mine, todo = set(job["tracked"]), [d for d in f13_window(q, today) if d not in job["days"]]
+        while budget > 0 and (job["queue"] or todo):
+            budget -= 1
+            if job["queue"]:
+                cik, date, path, form = job["queue"][0]
+                text = get(EDGAR + path)                    # رفض SEC أو انقطاع يوقف التشغيل هنا ويُعاد الملف نفسه في التشغيل التالي
+                try:
+                    why = "file not found" if text is None else f13_apply(job, cik, date, form, text)
+                except Exception as e:                      # ملف ببنية غير متوقعة لا يسدّ الطابور
+                    why = "unreadable: " + _err(e)
+                if why:
+                    job["failed"] = (job["failed"] + [[cik, date, path, why]])[-40:]
+                job["queue"].pop(0)
+                continue
+            day = todo[0]
+            text = get(f"{EDGAR}edgar/daily-index/{day[:4]}/QTR{(int(day[5:7]) - 1) // 3 + 1}/form.{day.replace('-', '')}.idx")
+            if text is None:
+                if (today - dt.date.fromisoformat(day)).days < 4:
+                    break                                   # فهرس الأيام الأخيرة قد يتأخر: يُعاد في تشغيل لاحق
+                job["missing"].append(day)                  # عطلة رسمية بلا فهرس
+                if len(job["missing"]) >= 6 and len(job["missing"]) > len(job["days"]):
+                    job["days"], job["missing"] = [], []    # كل الأيام بلا فهرس: العنوان تغيّر على الأرجح، فلا يُعتمد شيء
+                    raise RuntimeError("EDGAR daily index: not found for 6 business days in a row, the address may have changed")
+            else:
+                for row in edgar_daily_13f(text, mine):
+                    if row[2] not in job["seen"]:
+                        job["seen"].append(row[2])
+                        job["queue"].append(row)
+            job["days"].append(day)
+            todo.pop(0)
+    return state
+
+
+def f13_early_view(state, quarters, hist, conv, today):
+    """ما يُعرض: تغطية الربع الجاري بالعدد وبالحجم، وتغيّر حيازة من أودعوا بالأسهم محوَّلة إلى كيلوغرام بمعامل ثابت
+    لكل صندوق، فارتفاع السعر وحده لا يظهر شراءً؛ ومعه نتيجة مطابقة آخر ربع وصل ملفه المجمّع."""
+    kg = lambda funds: sum(sh * conv.get(f, 0) * OZ_KG for f, sh in (funds or {}).items())
+    names = hist.get("names") or {}
+    base_q, live_q = quarters
+    base, live = state["jobs"][base_q], state["jobs"][live_q]
+    bulk = (hist.get("periods") or {}).get(base_q) or {"filers": {}, "hold": {}}
+
+    def progress(job, q):
+        return {"days_done": len(job["days"]), "days": len(f13_window(q, today)), "queue": len(job["queue"]), "failed": len(job["failed"])}
+
+    p = progress(base, base_q)
+    check = {"quarter": base_q, **p, "done": p["days_done"] >= p["days"] > 0 and not p["queue"]}
+    if check["done"]:
+        both = [c for c in base["tracked"] if c in base["filed"] or c in bulk["filers"]]
+        diffs = []
+        for c in both:
+            a, b = base["hold"].get(c) or {}, bulk["hold"].get(c) or {}
+            if a != b:
+                why = "not_in_index" if c not in base["filed"] else "not_in_bulk" if c not in bulk["filers"] else "shares_differ"
+                diffs.append({"c": c, "n": names.get(c, c), "why": why, "early_kg": round(kg(a)), "bulk_kg": round(kg(b))})
+        diffs.sort(key=lambda x: -abs(x["early_kg"] - x["bulk_kg"]))
+        ek, bk = sum(kg(base["hold"].get(c)) for c in both), sum(kg(bulk["hold"].get(c)) for c in both)
+        # البوابة بالعدد وبالحجم معًا: 95% من المؤسسات لا تكفي إن كان الفرق في أكبرها
+        check.update(compared=len(both), equal=len(both) - len(diffs), diffs=diffs[:15], early_kg=round(ek), bulk_kg=round(bk),
+                     why={w: sum(x["why"] == w for x in diffs) for w in ("not_in_index", "not_in_bulk", "shares_differ")},
+                     ok=bool(both) and (len(both) - len(diffs)) / len(both) >= F13_EARLY_MATCH[0] and bk > 0 and abs(ek - bk) / bk <= F13_EARLY_MATCH[1])
+    tracked = live["tracked"]
+    prev = {c: kg(bulk["hold"].get(c)) for c in tracked}
+    filed, total_prev = [c for c in tracked if c in live["filed"]], sum(prev.values())
+    # من لم يفصح في الربع السابق حيازته السابقة مجهولة لا صفر: لا يدخل حساب التغيّر، وإلا ظهرت حيازته كلها شراءً
+    rows = [{"c": c, "n": names.get(c, c), "a": round(prev[c]), "b": round(kg(live["hold"].get(c))), "d": live["filed"][c]}
+            for c in filed if c in bulk["filers"]]
+    rows.sort(key=lambda r: -abs(r["b"] - r["a"]))
+    shown = bool(check.get("ok"))                           # قبل نجاح المطابقة لا يُكتب أي رقم حيازة للربع الجاري، لا في الصفحة ولا في الملف
+    return {"quarter": live_q, "base": base_q, "tracked": len(tracked), "filed": len(filed), "no_prev": len(filed) - len(rows),
+            "latest_filed": max(live["filed"].values(), default=None),
+            "filed_share": round(sum(prev[c] for c in filed) / total_prev, 4) if total_prev else None,
+            "prev_kg": sum(r["a"] for r in rows) if shown else None, "now_kg": sum(r["b"] for r in rows) if shown else None,
+            "movers": rows[:12] if shown else [], **progress(live, live_q), "check": check}
+
+
+def fetch_f13_early():
+    import time
+    f13 = load(OUT, {}).get("f13") or {}
+    tracked, periods = sorted(f13.get("managers") or {}), f13.get("periods") or []
+    if not tracked or not periods:
+        raise RuntimeError("13F early: no tracked institutions yet (the quarterly file comes first)")
+    base_q = periods[-1]["p"]
+    live_q = (add_months(dt.date.fromisoformat(base_q) + dt.timedelta(days=1), 3) - dt.timedelta(days=1)).isoformat()
+    state, today = load(F13_EARLY, {}), dt.date.today()
+
+    def get(url):
+        time.sleep(0.2)                                     # أقل بكثير من حد SEC (10 طلبات في الثانية)
+        return sec_text(url)
+    try:
+        f13_early_step(state, (base_q, live_q), set(tracked), today, get)
+    finally:
+        save(F13_EARLY, state)                              # ما أُنجز يبقى ولو رُفض طلب في منتصف التشغيل
+    out = f13_early_view(state, (base_q, live_q), load(F13_HIST, {}), (f13.get("conv") or {}).get(base_q) or {}, today)
+    log(f"13F early ok: {live_q} filed {out['filed']}/{out['tracked']}; check {base_q} days {out['check']['days_done']}/{out['check']['days']}"
+        + (f", equal {out['check']['equal']}/{out['check']['compared']}" if out["check"]["done"] else ""))
+    return {"f13_early": {"asof": today.isoformat(), **out}}
+
+
 F13_KINDS = ("bank", "asset_manager", "hedge_fund", "private_equity", "wealth", "broker", "insurance", "pension",
              "sovereign", "endowment", "family_office", "other")
 F13_TYPE_SYSTEM = """Classify each institution that files SEC Form 13F by its main business, from its name and your knowledge.
@@ -5519,6 +5738,7 @@ SECTIONS = {
     "etf2": (fetch_etfs, ("etf2", "etf2_errors")),
     "physical": (fetch_physical, ("physical",)),
     "f13": (fetch_f13, ("f13",)),
+    "f13_early": (fetch_f13_early, ("f13_early",)),
     "wgc": (fetch_wgc, ("wgc_etf",)),
     "macro": (fetch_macro, ("macro", "liquidation")),
     "gex": (fetch_gex, ("gex",)),
@@ -5555,6 +5775,8 @@ def latest_of(name, d):
             return max(v[-1][0] for k, v in d["physical"].items() if k in ("efp", "sh") and v)
         if name == "f13":
             return d["f13"]["periods"][-1]["p"]
+        if name == "f13_early":
+            return d["f13_early"]["latest_filed"]           # None قبل أول إيداع في الربع الجاري
         if name == "wgc":
             return d["wgc_etf"][-1]["data_month"]
         if name == "macro":
@@ -5624,7 +5846,7 @@ def is_due(name, st, prev, now=None):
         have = latest_of("safe", prev) or ""
         prev_month = (now.date().replace(day=1) - dt.timedelta(days=1)).strftime("%Y-%m-01")
         return hours_since(st.get("checked"), now) >= (23.5 if have >= prev_month else 2.8)
-    if name in ("imf", "f13", "wgc"):
+    if name in ("imf", "f13", "f13_early", "wgc"):
         return hours_since(st.get("checked"), now) >= 11.5                          # شهرية وربعية: مرتين يوميًا
     return True
 
@@ -5937,6 +6159,12 @@ def main():
             data["positioning"] = pos
     except Exception as e:
         log("positioning FAILED:", _err(e))
+    try:
+        cb = data.get("central_banks") or {}
+        if cb.get("as_of") and data.get("countries"):
+            cb["coverage"] = cb_coverage(data["countries"], cb["as_of"])
+    except Exception as e:
+        log("central bank coverage FAILED:", _err(e))
     data.pop("delivery_pressure", None)                     # لا تبقى قراءة قديمة من الملف السابق إن تعذّر الحساب
     try:
         dp = delivery_pressure(load(OI_MONTHS, {}), data.get("comex") or {}, dt.datetime.fromisoformat(now).date())

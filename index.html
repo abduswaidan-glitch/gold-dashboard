@@ -976,6 +976,15 @@ ABOUT.cb = () => [
   ['الحدود', 'يغطي البنوك المركزية التي ترفع بياناتها شهريًا فقط، لذلك يقل الإجمالي عن الاحتياطي الرسمي العالمي الكامل.'],
 ];
 
+/* How much of the central banks' data has arrived, by three measures (phase 3b). Descriptive, not an estimate of the month. */
+function cbCoverage(){
+  const rows = (DATA.central_banks || {}).coverage || [];
+  if (!rows.length) return '';
+  const pc = r => r == null ? '' : bd(nf0.format(r * 100) + '%');
+  return `<h4 class="layer">${'تغطية ما وصل من بيانات'} <small class="muted">${'قياس وصفي'}</small></h4><div class="tablebox"><table><thead><tr><th>${'الشهر'}</th><th class="n">${'الدول'}</th><th class="n">${'نسبة الاحتياطي'}</th><th class="n">${'نسبة النشاط التاريخي'}</th></tr></thead><tbody>${
+    rows.map(r => `<tr><td>${fMonth.format(toDate(r.month))}</td><td class="n">${bd(r.countries + ' / ' + r.of)}</td><td class="n">${pc(r.reserves)}</td><td class="n">${pc(r.activity)}</td></tr>`).join('')}</tbody></table></div>
+  <p class="sub muted">${'عدد الدول وحده يضلّل: قد تفصح دول قليلة تحوز أغلب الاحتياطي أو أغلب الشراء. نسبة الاحتياطي = حصة من أفصحوا من ذهب الدول المرجعية. نسبة النشاط = حصتهم من مجموع التغيّرات الشهرية في آخر 24 شهرًا. المرجع: الدول التي أفصحت خلال الأشهر الستة الأخيرة. لا يُشتق من هذه النسب تقدير لإجمالي الشهر.'}</p>`;
+}
 R.cb = () => {
   const id = 'cb', p = state.period[id], cb = DATA.central_banks || {}, s = cb.series || [];
   let h = head('البنوك المركزية: الإجمالي العالمي', '',
@@ -999,6 +1008,7 @@ R.cb = () => {
   const maxAbs = Math.max(1, ...buyers.concat(sellers).map(r => Math.abs(r.c.d)));
   const nm = r => cName(r.code);
   h += `<div class="cols">${rankedList('أكبر 5 مشترين خلال' + ' ' + pLabel(p), buyers, 'up', maxAbs, true, nm)}${rankedList('أكبر 5 بائعين خلال' + ' ' + pLabel(p), sellers, 'down', maxAbs, true, nm)}</div>`;
+  h += cbCoverage();
   return h;
 };
 
@@ -1387,9 +1397,31 @@ function f13List(title, rows, k){
       <span class="det">${badge(m.s)} ${sKG(d)}${pct == null ? '' : ' ' + sPCT(pct)}${'، من'} ${TN(m.a)} ${'إلى'} ${TN(m.b)}</span></div>`; }).join('')}</div>`;
 }
 
+/* 13F filings read one by one as they are published (phase 3b of the early-signals plan). Official figures, but partial:
+   whoever has not filed yet is never counted as a seller. Figures are held back until the method has matched the quarterly file. */
+const F13_WHY = {not_in_index: 'لم يظهر في الفهارس اليومية ضمن النافذة', not_in_bulk: 'غير موجود في الملف المجمّع', shares_differ: 'عدد الأسهم مختلف'};
+function f13Early(){
+  const e = DATA.f13_early;
+  if (!e) return '';
+  const c = e.check || {}, q = s => fDay.format(toDate(s)), pc = r => bd(nf0.format(r * 100) + '%');
+  const ok = c.done && c.ok;
+  let h = `<h4 class="layer">${'إفصاحات مبكرة قبل الملف المجمّع'} <small class="muted">${'رسمي جزئي'} · ${'ربع'} ${q(e.quarter)}</small></h4>${sourceWarn('f13_early')}`;
+  h += !c.done
+    ? `<p class="sub">${'التحقق من الطريقة جارٍ'}: ${'يُعاد بناء ربع'} ${q(c.quarter)} ${'من الإفصاحات المفردة ليُقارَن بالملف المجمّع'} (${bd(c.days_done)} ${'من'} ${bd(c.days)} ${'يوم إيداع'}${c.queue ? `، ${'ملفات في الانتظار'}: ${bd(c.queue)}` : ''}). ${'أرقام الربع الجاري لا تُعرض قبل اكتمال المطابقة.'}</p>`
+    : `<p class="sub">${'تحقق الطريقة'}: ${'ربع'} ${q(c.quarter)} ${'من الإفصاحات المفردة طابق الملف المجمّع في'} ${bd(c.equal)} ${'من'} ${bd(c.compared)} ${'مؤسسة'} (${TN(c.early_kg)} ${'مقابل'} ${TN(c.bulk_kg)})${c.failed ? `، ${'وملفات تعذّرت قراءتها'}: ${bd(c.failed)}` : ''}.${ok ? '' : ` ${'المطابقة دون الحد (95% من المؤسسات وفرق لا يتجاوز 2% في المجموع)، فأرقام الربع الجاري محجوبة.'}`}</p>`;
+  if (c.done && (c.diffs || []).length) h += `<details class="sub"><summary>${'الفروق'} (${bd(c.compared - c.equal)}): ${Object.keys(F13_WHY).filter(k => (c.why || {})[k]).map(k => `${F13_WHY[k]} ${bd(c.why[k])}`).join('، ')}${c.compared - c.equal > c.diffs.length ? ` · ${'الجدول يعرض أكبر'} ${bd(c.diffs.length)}` : ''}</summary><div class="tablebox"><table><thead><tr><th>${'المؤسسة'}</th><th>${'السبب'}</th><th class="n">${'من الإفصاحات'}</th><th class="n">${'من الملف المجمّع'}</th></tr></thead><tbody>${
+    c.diffs.map(d => `<tr><td><bdi>${esc(d.n)}</bdi></td><td>${F13_WHY[d.why] || esc(d.why)}</td><td class="n">${KG(d.early_kg)}</td><td class="n">${KG(d.bulk_kg)}</td></tr>`).join('')}</tbody></table></div></details>`;
+  if (!e.filed) return h + `<p class="sub">${'لم يودع أحد من المؤسسات المتتبَّعة'} (${bd(e.tracked)}) ${'إفصاح هذا الربع بعد. الإيداع يبدأ بعد نهاية الربع ومهلته 45 يومًا.'}</p>`;
+  h += `<p class="sub">${'أودع'} ${bd(e.filed)} ${'من'} ${bd(e.tracked)} ${'مؤسسة'}${e.filed_share == null ? '' : `، ${'يمثلون'} ${pc(e.filed_share)} ${'من حيازة المتتبَّعين في الربع السابق'}`}. ${'من لم يودع بعد لا يُحسب خارجًا من الذهب.'}</p>`;
+  if (!ok) return h;
+  h += `<p class="sub">${'حيازة من أودعوا'}: ${TN(e.prev_kg)} ← ${TN(e.now_kg)} (${sTN(e.now_kg - e.prev_kg)}). ${e.no_prev ? `${'خارج الحساب'} ${bd(e.no_prev)} ${'بلا إفصاح في الربع السابق: حيازتهم السابقة مجهولة.'} ` : ''}${'التغيّر محسوب بعدد الأسهم بمعامل ذهب ثابت لكل صندوق، فارتفاع السعر وحده لا يظهر شراءً.'}</p>`;
+  h += `<div class="tablebox"><table><thead><tr><th>${'المؤسسة'}</th><th class="n">${'الربع السابق'}</th><th class="n">${'هذا الربع'}</th><th class="n">${'التغيّر'}</th><th class="n">${'أودع'}</th></tr></thead><tbody>${
+    (e.movers || []).map(r => `<tr><td><bdi>${esc(r.n)}</bdi></td><td class="n">${KG(r.a)}</td><td class="n">${KG(r.b)}</td><td class="n">${sKG(r.b - r.a)}</td><td class="n">${dm(r.d)}</td></tr>`).join('')}</tbody></table></div>`;
+  return h;
+}
 R.f13 = () => {
   const f = DATA.f13;
-  let h = f13Intro() + sourceWarn('f13');
+  let h = f13Intro() + sourceWarn('f13') + f13Early();
   if (!f || !f.periods || !f.periods.length) return h + `<p class="empty">${'يُنزَّل أرشيف SEC في أول تشغيل، وقد يستغرق عدة دقائق. أعد تحميل الصفحة بعد انتهائه.'}</p>`;
   const P = f.periods;
   h += `<div class="meta" style="margin-bottom:10px"><span class="chip">${f13Next(last(P).p)}</span>${seenChip('f13', last(P).p) ? `<span class="chip">${seenChip('f13', last(P).p)}</span>` : ''}${fresh(last(P).p, 185)}</div>`;   // ملف SEC للربع التالي يصل بعد نحو 167 يومًا (f13Next)، ومهلة أسبوعين
